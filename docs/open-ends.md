@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-28, after the application run policy.
+Last updated 2026-11-28, after `ask`'s stored runs and `--session-id`.
 
 ## Needs you
 
@@ -28,11 +28,6 @@ Last updated 2026-11-28, after the application run policy.
   switch to a case-insensitive sort that comes close to dsh. Skill
   discovery follows the same order, where dsh sorts a root's entries with
   `localeCompare`.
-- **Should `ask` store its session in Postgres?** With a
-  `session-postgres` row, `ask` keeps nothing, as it ignores
-  `KARAKA_SESSIONS`, and mounts no store. Storing it would make every
-  `ask` carry on the one session `ask`. Say if it should be stored, or
-  given an id of its own each time. (Session storage in Postgres)
 - **Service tokens between the app and Karaka.** The proposed changes to
   `@karaka-ai/server-auth`, the SDK and `delegated-access` need your
   approval under founder-game-todo's `AGENTS.md`. Nothing has been
@@ -101,6 +96,17 @@ Last updated 2026-11-28, after the application run policy.
   usage records serialize the events of the types they read, each time,
   to keep the plugin's JavaScript semantics. A long session would want
   typed reads. (Application run policy)
+- **`ask` against dsh's headless runner, what isn't ported:**
+  - `--json`'s event stream, which is also the only place dsh reports a
+    fresh run's id: without it, `ask` prints none, so a fresh run's id is
+    found in the store;
+  - streaming reasoning to stderr under `dsh: reasoning:`, and printing
+    the final text at the end rather than as it is written;
+  - waiting for subagents' settlement before the run ends;
+  - two of its task rules: a lone `-` mixed with other words is a usage
+    error, and a piped task is sent verbatim, where `ask` trims it.
+
+  (`ask`, as dsh's headless runner)
 - **Piped answers aren't echoed.** With `printf '2\n' | karaka ask …`,
   the model's reply starts on the question's `> ` prompt line, because
   nothing ends that line. In a terminal, the Enter key does. The terminal

@@ -8,6 +8,7 @@
 //! and runs until it is stopped. `karaka provision-postgres` makes the
 //! restricted login Postgres session storage signs in as.
 
+mod adopt;
 mod answer;
 mod chat;
 mod config;
@@ -27,6 +28,7 @@ use karaka_agent::Agents;
 use karaka_kernel::Runtime;
 use karaka_model::{Model, ModelRegistry};
 use karaka_session::{SessionEvent, SessionId, SessionStore, UserMessage, UserSource};
+use karaka_session_persistence::DurableSessions;
 use karaka_startup::KarakaStartup;
 use karaka_webserver::WebServer;
 
@@ -44,7 +46,11 @@ Usage: karaka ask [options] <question...>
 
 ask asks a model one question and prints the answer as it is written.
 With no question, or with -, the question is read from stdin. A request
-that fails for a reason worth retrying is tried again first.
+that fails for a reason worth retrying is tried again first. With
+KARAKA_SESSIONS or a session-postgres row, each ask is stored as a run of
+its own, under a fresh session-<uuid>, and --session-id <id> carries a
+stored run on: one made from this directory, not a subagent's or a fork,
+under no preset KARAKA_PRESETS lacks. Without a store, ask keeps nothing.
 
 chat reads messages from stdin, one per line, and answers each through
 the agent loop and its tools. Each tool call is printed on a line of its
@@ -158,6 +164,8 @@ Options, before the question:
                             every approval without asking
   --preset <id>             the preset the session runs, from
                             KARAKA_PRESETS; only before its first turn
+  --session-id <id>         ask only: carry on the stored run <id>,
+                            exactly as given; an unknown id is an error
 
 Settings come from the environment:
   KARAKA_PROVIDER     anthropic (the default), deepseek or openai. deepseek
@@ -259,6 +267,9 @@ fn parse_args(args: &[String]) -> Command {
         ("ask", []) => Command::AskFromStdin(parsed),
         ("ask", [dash]) if dash == "-" => Command::AskFromStdin(parsed),
         ("ask", words) => Command::Ask(words.join(" "), parsed),
+        (_, _) if command != "ask" && parsed.session_id.is_some() => Command::Invalid(
+            "--session-id is for ask; chat names its session with KARAKA_SESSION".into(),
+        ),
         ("chat", []) => Command::Chat(parsed),
         ("serve", []) if parsed.preset.is_some() || !parsed.approvals.ask_before.is_empty() => {
             Command::Invalid(
@@ -282,7 +293,11 @@ fn options(mut args: &[String]) -> Result<(Options, &[String]), String> {
         if name == "--" {
             return Ok((parsed, rest));
         }
-        if name != "--ask-before" && name != "--approval-policy" && name != "--preset" {
+        if name != "--ask-before"
+            && name != "--approval-policy"
+            && name != "--preset"
+            && name != "--session-id"
+        {
             break;
         }
         let (value, rest) = match inline {
@@ -292,12 +307,18 @@ fn options(mut args: &[String]) -> Result<(Options, &[String]), String> {
                 None => return Err(format!("{name} needs a value")),
             },
         };
+        // A session id is opaque, so whitespace is part of it: only a blank
+        // one is refused, as dsh headless refuses it.
+        if name == "--session-id" && value.trim().is_empty() {
+            return Err("--session-id requires a non-empty session id".into());
+        }
         if value.is_empty() {
             return Err(format!("{name} needs a value"));
         }
         match name {
             "--ask-before" => parsed.approvals.ask_before.push(value),
             "--preset" => parsed.preset = Some(value),
+            "--session-id" => parsed.session_id = Some(value),
             _ => {
                 parsed.approvals.policy = value.parse().map_err(|error| format!("{error}"))?;
             }
@@ -348,7 +369,11 @@ async fn main() -> ExitCode {
 /// Asks the model one question and prints the answer. With no question, it
 /// is read from stdin.
 async fn ask(question: Option<String>, options: Options) -> Result<(), String> {
-    let Options { approvals, preset } = options;
+    let Options {
+        approvals,
+        preset,
+        session_id,
+    } = options;
     // The settings are read before stdin, so a mistake in them shows at once,
     // not after someone has typed out a question.
     let config = Config::from_env(|name| std::env::var(name).ok())?;
@@ -366,7 +391,9 @@ async fn ask(question: Option<String>, options: Options) -> Result<(), String> {
     // The answer is printed from the loop's live frames as it is written.
     let route = config.provider.route().to_owned();
     let owner = config.owner.clone();
-    let (plugins, _) = chat::loop_plugins(config, &approvals, chat::Mode::Ask)?;
+    // With a store, the run is stored, as dsh's headless runner stores
+    // every one-shot run; without one, it stays in memory, as before.
+    let (plugins, storage) = chat::loop_plugins(config, &approvals, chat::Mode::Ask)?;
     let runtime = Runtime::start(plugins)
         .await
         .map_err(|error| error.to_string())?;
@@ -382,15 +409,74 @@ async fn ask(question: Option<String>, options: Options) -> Result<(), String> {
         &approvals,
     );
 
-    let id = SessionId::new("ask");
-    if let Some(owner) = &owner {
-        chat::admit(&runtime, &id, owner, None, None).await?;
+    let result = run_ask(
+        &runtime,
+        storage,
+        question,
+        owner.as_ref(),
+        preset.as_deref(),
+        session_id,
+    )
+    .await;
+    // What the run said is written, and a store's lock let go, before the
+    // process exits, as dsh's runner exits once the tree is disposed.
+    let closed = storage.close(&runtime).await;
+    result.and(closed)
+}
+
+/// One `ask` run on its session: a fresh one, or the stored one
+/// `session_id` names, adopted under dsh headless's checks. It ends with a
+/// flush of the session, as dsh's runner ends with `sessions.flush`, so
+/// what each listener keeps, the usage a run policy delivers included, is
+/// done before the process exits.
+async fn run_ask(
+    runtime: &Runtime,
+    storage: chat::Storage,
+    question: &str,
+    owner: Option<&karaka_identity::ApplicationOwner>,
+    preset: Option<&str>,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    let durable = storage.durable().then(|| runtime.get::<DurableSessions>());
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|dir| dir.to_str().map(str::to_owned));
+    let id = match (&session_id, durable.is_some()) {
+        (Some(id), _) => SessionId::new(id.as_str()),
+        (None, true) => adopt::fresh_id()?,
+        // No store: one session in memory, as before.
+        (None, false) => SessionId::new("ask"),
+    };
+    if session_id.is_some() {
+        adopt::check_stored(runtime, durable.as_deref(), &id, cwd.as_deref()).await?;
+    }
+    if let Some(owner) = owner {
+        chat::admit(runtime, &id, owner, durable.as_deref(), cwd.clone()).await?;
+    }
+    if let Some(durable) = &durable {
+        let session = durable
+            .open(id.clone(), cwd.clone())
+            .await
+            .map_err(|error| error.to_string())?;
+        if session_id.is_some() {
+            // The check read a snapshot; check what was opened, now that no
+            // one else can write it.
+            adopt::assert_adoptable(
+                runtime,
+                session.header(),
+                &session.events(),
+                &id,
+                cwd.as_deref(),
+            )?;
+        }
     }
     let agent = runtime
         .get::<dyn Agents>()
         .open(id.clone())
         .map_err(|error| error.to_string())?;
-    chat::select_preset(&runtime, &id, preset.as_deref())?;
+    chat::select_preset(runtime, &id, preset)?;
+    let store = runtime.get::<SessionStore>();
+    let start = store.get(&id).map_or(0, |session| session.len());
     let printer = Arc::new(Mutex::new(Printer::new(io::stderr().is_terminal())));
     let printing = Arc::clone(&printer);
     let _subscription = agent.subscribe(Arc::new(move |frame| {
@@ -400,13 +486,19 @@ async fn ask(question: Option<String>, options: Options) -> Result<(), String> {
             .frame(frame);
     }));
     agent
-        .followup(UserMessage::text("user-0", UserSource::user(), question))
+        .followup(UserMessage::text(
+            format!("user-{start}"),
+            UserSource::user(),
+            question,
+        ))
         .map_err(|error| format!("couldn't send the question: {error}"))?;
     agent.when_idle().await;
+    store.flush(&id).await.map_err(|error| error.to_string())?;
 
-    let ending = runtime
-        .get::<SessionStore>()
-        .events(&id)
+    // The run's own events: an adopted session's earlier turns aren't this
+    // run's outcome. (dsh: `summarize` from `firstSeq`.)
+    let ending = store
+        .events_since(&id, karaka_session::Seq(start as u64))
         .map_err(|error| error.to_string())?
         .into_iter()
         .rev()
@@ -587,6 +679,7 @@ mod tests {
                 ask_before: vec!["working_directory".into(), "todo_write".into()],
             },
             preset: None,
+            session_id: None,
         };
         assert_eq!(
             parse(&[
@@ -668,6 +761,7 @@ mod tests {
                     ask_before: Vec::new(),
                 },
                 preset: None,
+                session_id: None,
             })
         );
         assert_eq!(parse(&["serve", "now"]), Command::Usage);
@@ -679,6 +773,32 @@ mod tests {
                 parse(args),
                 Command::Invalid(
                     "serve takes no --preset or --ask-before: it opens no session, and has no terminal to ask on".into()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_id_is_ask_only_and_kept_exactly() {
+        assert_eq!(
+            parse(&["ask", "--session-id", " s 1 ", "hi"]),
+            Command::Ask(
+                "hi".into(),
+                Options {
+                    session_id: Some(" s 1 ".into()),
+                    ..Options::default()
+                }
+            )
+        );
+        assert_eq!(
+            parse(&["ask", "--session-id= ", "hi"]),
+            Command::Invalid("--session-id requires a non-empty session id".into())
+        );
+        for command in ["chat", "serve"] {
+            assert_eq!(
+                parse(&[command, "--session-id", "s"]),
+                Command::Invalid(
+                    "--session-id is for ask; chat names its session with KARAKA_SESSION".into()
                 )
             );
         }

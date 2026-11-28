@@ -2558,6 +2558,225 @@ fn serve_drives_a_browser_chat_over_the_socket() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The ids of the sessions stored under `root`, in no order.
+fn stored_ids(root: &Path) -> Vec<String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let persistence = JsonlPersistence::new(JsonlConfig::new(root)).unwrap();
+            persistence
+                .list()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|snapshot| snapshot.header.id.as_str().to_owned())
+                .collect()
+        })
+}
+
+/// Stores a session `header` with `events` under `root`, as another run
+/// would have.
+fn store_session(root: &Path, header: karaka_session::SessionHeader, events: Value) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let persistence = JsonlPersistence::new(JsonlConfig::new(root)).unwrap();
+            let handle = persistence
+                .create(header, karaka_session_persistence::CreateOptions::default())
+                .await
+                .unwrap();
+            handle
+                .append(serde_json::from_value(events).unwrap())
+                .await
+                .unwrap();
+            handle.flush().await.unwrap();
+            handle.close().await.unwrap();
+        });
+}
+
+// With a store, each `ask` is stored as a run of its own under a fresh
+// `session-<uuid>`, recording where it ran, and prints only the answer, as
+// dsh's headless runner does without `--json`. `--session-id` carries a
+// stored run on, from the same directory.
+#[test]
+fn ask_stores_each_run_and_a_session_id_carries_one_on() {
+    let root = scratch("ask-store");
+    let work = scratch("ask-work");
+    let settings = |address: SocketAddr| {
+        vec![
+            ("ANTHROPIC_API_KEY", "test-key".to_owned()),
+            ("ANTHROPIC_BASE_URL", format!("http://{address}")),
+            ("KARAKA_SESSIONS", root.display().to_string()),
+        ]
+    };
+    let (address, server) = serve(vec![streamed(&anthropic_text("Noted: teal."))]);
+    let output = run_in(
+        Some(&work),
+        &["ask", "my colour is teal"],
+        &settings(address),
+        "",
+    );
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    // The id isn't printed: dsh reports it only in `--json`'s `session`
+    // event.
+    assert_eq!(stderr, "stop: finished · in 40 · out 8 tokens\n");
+    assert_eq!(text(&output.stdout), "Noted: teal.\n");
+    server.join().unwrap();
+    let (address, server) = serve(vec![streamed(&anthropic_text("Fine."))]);
+    let output = run_in(Some(&work), &["ask", "another"], &settings(address), "");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    server.join().unwrap();
+    let ids = stored_ids(&root);
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert!(
+        ids.iter()
+            .all(|id| id.starts_with("session-") && id.len() == 44),
+        "{ids:?}"
+    );
+    assert_ne!(ids[0], ids[1]);
+    check_stored_streams(&root);
+
+    // The first run, found by its question, carries on.
+    let teal = ids
+        .iter()
+        .find(|id| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let persistence = JsonlPersistence::new(JsonlConfig::new(&root)).unwrap();
+                    let handle = persistence
+                        .open(
+                            &karaka_session::SessionId::new(id.as_str()),
+                            SessionAccess::Read,
+                        )
+                        .await
+                        .unwrap();
+                    let events = handle.read(0, None).await.unwrap();
+                    handle.close().await.unwrap();
+                    serde_json::to_string(&events).unwrap().contains("teal")
+                })
+        })
+        .unwrap()
+        .clone();
+    let (address, server) = serve(vec![streamed(&anthropic_text("Teal."))]);
+    let output = run_in(
+        Some(&work),
+        &["ask", "--session-id", &teal, "what is my colour?"],
+        &settings(address),
+        "",
+    );
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(text(&output.stdout), "Teal.\n");
+    let sent = server.join().unwrap();
+    assert!(
+        body(&sent[0]).contains("my colour is teal"),
+        "{}",
+        body(&sent[0])
+    );
+    assert!(body(&sent[0]).contains("Noted: teal."));
+    assert_eq!(stored_ids(&root).len(), 2);
+    check_stored_streams(&root);
+
+    // From another directory, it is refused before the model is asked.
+    let elsewhere = scratch("ask-elsewhere");
+    let unreachable: SocketAddr = "127.0.0.1:1".parse().unwrap();
+    let output = run_in(
+        Some(&elsewhere),
+        &["ask", "--session-id", &teal, "hi"],
+        &settings(unreachable),
+        "",
+    );
+    assert!(!output.status.success());
+    assert_eq!(
+        text(&output.stderr),
+        format!(
+            "karaka: session \"{teal}\" was recorded in \"{}\", not \"{}\"\n",
+            work.display(),
+            elsewhere.display()
+        )
+    );
+    for dir in [root, work, elsewhere] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+// dsh headless's other refusals, each before the model is asked.
+#[test]
+fn a_session_id_ask_cannot_adopt_is_refused_with_dshs_words() {
+    let root = scratch("ask-refusals");
+    let work = scratch("ask-refusals-work");
+    let cwd = work.display().to_string();
+    let env = vec![
+        ("ANTHROPIC_API_KEY", "test-key".to_owned()),
+        ("ANTHROPIC_BASE_URL", "http://127.0.0.1:1".to_owned()),
+        ("KARAKA_SESSIONS", root.display().to_string()),
+    ];
+    let header = |id: &str| {
+        let mut header = karaka_session::SessionHeader::new(karaka_session::SessionId::new(id), 1);
+        header.cwd = Some(cwd.clone());
+        header
+    };
+    let mut fork = header("fork");
+    fork.parent_session = Some(karaka_session::SessionId::new("parent"));
+    store_session(&root, fork, serde_json::json!([]));
+    let mut nowhere = header("nowhere");
+    nowhere.cwd = None;
+    store_session(&root, nowhere, serde_json::json!([]));
+    let mut coached = header("coached");
+    coached.agent_preset = Some("coach".into());
+    store_session(&root, coached, serde_json::json!([]));
+    store_session(
+        &root,
+        header("malformed"),
+        serde_json::json!([{ "type": "agent-preset/selected", "seq": 0, "time": 1, "data": {} }]),
+    );
+    for (id, message) in [
+        ("nope", "session \"nope\" does not exist; omit --session-id to start a new Session".to_owned()),
+        ("fork", "session \"fork\" is a subagent or forked session and cannot be driven directly".to_owned()),
+        ("nowhere", "session \"nowhere\" recorded no working directory, so it cannot be adopted".to_owned()),
+        ("coached", "session \"coached\" runs under agent preset \"coach\", which the one-shot runner does not compose".to_owned()),
+        ("malformed", "session \"malformed\" records a malformed agent-preset/selected event and cannot be adopted".to_owned()),
+    ] {
+        let output = run_in(Some(&work), &["ask", "--session-id", id, "hi"], &env, "");
+        assert!(!output.status.success(), "{id}");
+        assert_eq!(text(&output.stderr), format!("karaka: {message}\n"), "{id}");
+    }
+    // Without a store, there is nothing to adopt.
+    let output = run_in(
+        Some(&work),
+        &["ask", "--session-id", "fork", "hi"],
+        &env[..2],
+        "",
+    );
+    assert_eq!(
+        text(&output.stderr),
+        "karaka: ask --session-id requires a session store (KARAKA_SESSIONS or a session-postgres row); the Session would not survive this process\n"
+    );
+    // A blank id, and one given to chat, are usage errors.
+    let output = run(&["ask", "--session-id", "  ", "hi"], &env, "");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        text(&output.stderr)
+            .starts_with("karaka: --session-id requires a non-empty session id\nUsage:")
+    );
+    let output = run(&["chat", "--session-id", "x"], &env, "");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output.stderr).starts_with(
+        "karaka: --session-id is for ask; chat names its session with KARAKA_SESSION\nUsage:"
+    ));
+    for dir in [root, work] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 // With an application-run-policy row, a chat its application owns posts
 // each answer's usage to the usage endpoint, with the stand-in bearer, as
 // the turn is stored; accounting and identity only, never what was said.
@@ -2566,13 +2785,13 @@ fn a_run_policy_posts_an_owned_chats_usage() {
     let (usage_address, usage) = serve(vec![http_response("200 OK", &[], "")]);
     let dir = scratch("run-policy");
     let plugins = dir.join("plugins.yml");
-    std::fs::write(
-        &plugins,
+    let row = |address: SocketAddr| {
+        let usage_address = address;
         format!(
             "- id: application-run-policy\n  config:\n    applicationId: app\n    usageUrl: http://{usage_address}/api/agent/usage\n    maxSteps: 5\n    maxDurationMs: 60000\n    applicationTools: []\n    requestIdTools: []\n    usageCredential: APP_USAGE\n"
-        ),
-    )
-    .unwrap();
+        )
+    };
+    std::fs::write(&plugins, row(usage_address)).unwrap();
     let (address, server) = serve(vec![streamed(&anthropic_text("Counted."))]);
     let mut env = owned_by("app");
     env.extend([
@@ -2630,6 +2849,20 @@ fn a_run_policy_posts_an_owned_chats_usage() {
     assert_eq!(record["sourceKind"], "assistant");
     assert_eq!(record["usage"]["inputTokens"], 40);
     assert!(!posted[0].contains("private thought") && !posted[0].contains("Counted"));
+
+    // `ask` flushes its session before it exits, as dsh's runner does, so
+    // its usage is delivered first, once.
+    let (usage_address, usage) = serve(vec![http_response("200 OK", &[], "")]);
+    std::fs::write(&plugins, row(usage_address)).unwrap();
+    let (address, server) = serve(vec![streamed(&anthropic_text("Counted."))]);
+    env[4].1 = format!("http://{address}");
+    let output = karaka(&["ask", "a passing thought"], &env, "");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    server.join().unwrap();
+    let posted = usage.join().unwrap();
+    assert_eq!(posted.len(), 1);
+    let record: Value = serde_json::from_str(body(&posted[0])).unwrap();
+    assert_eq!(record["chatId"], "ask");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2678,8 +2911,8 @@ mod postgres {
     }
 
     #[test]
-    fn a_chat_kept_in_postgres_carries_on_and_ask_keeps_nothing() {
-        let Some(url) = admin_url("a_chat_kept_in_postgres_carries_on_and_ask_keeps_nothing")
+    fn a_chat_kept_in_postgres_carries_on_and_ask_stores_its_run() {
+        let Some(url) = admin_url("a_chat_kept_in_postgres_carries_on_and_ask_stores_its_run")
         else {
             return;
         };
@@ -2738,14 +2971,20 @@ mod postgres {
         assert_eq!(second[..first.len()], first[..]);
         check_assistant_streams(&second).unwrap();
 
-        // `ask` keeps nothing, with the row as without.
+        // `ask` stores its run under a fresh `session-<uuid>`, as dsh's
+        // headless runner does.
         let (address, server) = serve(vec![streamed(&anthropic_text("Four."))]);
         let output = run(&["ask", "2 + 2?"], &settings(address), "");
         assert!(output.status.success(), "{}", text(&output.stderr));
         assert_eq!(text(&output.stdout), "Four.\n");
         server.join().unwrap();
-        let ids = runtime.block_on(db.texts(&format!("select id from {sessions}")));
-        assert_eq!(ids, [[Some("notes".to_owned())]]);
+        let ids = runtime.block_on(db.texts(&format!("select id from {sessions} order by id")));
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert_eq!(ids[0][0].as_deref(), Some("notes"));
+        assert!(
+            ids[1][0].as_deref().unwrap().starts_with("session-"),
+            "{ids:?}"
+        );
 
         // The row and KARAKA_SESSIONS together are refused, by every command.
         let mut both = settings("127.0.0.1:1".parse().unwrap());

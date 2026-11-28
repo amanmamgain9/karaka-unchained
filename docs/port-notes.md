@@ -5728,7 +5728,7 @@ Small and exact, so it is ported.
     in the list.
   - Both at once fail every command: `…: keeps the sessions in Postgres, so
     KARAKA_SESSIONS (<dir>) must not be set too`.
-  - `ask` keeps nothing, so it mounts neither (open ends).
+  - `ask` keeps nothing, so it mounts neither (since changed: see "`ask`, as dsh's headless runner").
   - The `application-http` row's message now names the row too.
 - **Closing:** `chat` and `serve` end with `Storage::close`, which closes
   `DurableSessions`, then the Postgres store. A second `serve` waiting
@@ -5985,9 +5985,9 @@ owned elsewhere.
   `ServiceCredentialsPlugin::fixed` and `RunPolicyPlugin`. The policy's
   lines go to stderr, prefixed `karaka:`.
 - `chat` flushes each turn, so its usage is delivered before the answer
-  shows. `ask` doesn't flush, and the process may end before the turn's
-  spawned checkpoint delivers. The plugin's disposer doesn't deliver
-  either.
+  shows. `ask` didn't flush, so the process could end before the turn's
+  spawned checkpoint delivered. It now ends with a flush, as dsh's
+  headless runner does ("`ask`, as dsh's headless runner").
 
 ### Tests
 
@@ -6042,3 +6042,107 @@ owned elsewhere.
   provides nothing.
 - **A redirect** isn't followed and fails as a non-2xx status, where
   `fetch` with `redirect: "error"` rejects. Both fail the flush.
+
+## `ask`, as dsh's headless runner
+
+This step makes `karaka ask` choose and keep its session as dsh's
+one-shot runner does (`bundle/headless`: `src/index.ts`, `src/startup.ts`,
+README "Choosing the session identity"). dsh's headless profile rides on
+`dsh-base`, which always mounts JSONL persistence, so every one-shot run
+is stored. It closes the open end "Should `ask` store its session in
+Postgres?", settled by the standing rule that dsh answers behaviour
+questions.
+
+### Identity
+
+- **With a store** (`KARAKA_SESSIONS` or a `session-postgres` row), `ask`
+  now mounts it, as `chat` and `serve` do. Each run is a session of its
+  own, `session-<uuid>`: a version 4 UUID from ring's system random
+  source, as dsh's `session-${randomUUID()}`. A new session records the
+  working directory, as dsh's `meta: { cwd }`.
+- **Without a store**, `ask` keeps today's behaviour: one session `ask`,
+  in memory. dsh has no such mode, since it always has persistence;
+  Karaka has no default sessions directory.
+- **The id isn't printed.** dsh's default mode prints only the final
+  text; the id is in `--json`'s opening `session` event, which isn't
+  ported (open ends).
+
+### `--session-id <id>`
+
+The id is kept exactly, whitespace included. Only a blank one is refused,
+as dsh's startup refuses it: `--session-id requires a non-empty session
+id`, a usage error. It is `ask`'s alone; `chat` and `serve` refuse it,
+since `chat` names its session with `KARAKA_SESSION`.
+
+Before the question is sent, in `resolveAgent`'s order (`adopt.rs`):
+
+1. A store is required: `ask --session-id requires a session store
+   (KARAKA_SESSIONS or a session-postgres row); the Session would not
+   survive this process`. This is dsh's text, in Karaka's terms where dsh
+   names its `sessionPersistence` service. dsh also requires its
+   `sessionQuery` service, the way a later process finds the session;
+   here the persistence is read directly, so that check has nothing to
+   check.
+2. An agent live under the id is refused, after the adoption checks so a
+   real mismatch is named first: `session "<id>" is live in this process,
+   so the one-shot runner cannot own an exclusive run interval`. A fresh
+   `ask` process never has one; the check is kept as dsh has it.
+3. The stored session is read: `session "<id>" does not exist; omit
+   --session-id to start a new Session`.
+4. `assertAdoptable`, on what is stored:
+   - the current preset (the header's, advanced by each
+     `agent-preset/selected`): a malformed selection is `session "<id>"
+     records a malformed agent-preset/selected event and cannot be
+     adopted`. A preset this runtime doesn't compose is `session "<id>"
+     runs under agent preset "<p>", which the one-shot runner does not
+     compose`. dsh's headless composes no presets, so it refuses any;
+     Karaka's `ask` composes `KARAKA_PRESETS`, so one the registry can run
+     is allowed;
+   - `session "<id>" is a subagent or forked session and cannot be driven
+     directly`;
+   - `session "<id>" recorded no working directory, so it cannot be
+     adopted`;
+   - `session "<id>" was recorded in "<cwd>", not "<cwd>"`.
+5. The owner is admitted, if one is set, and the session is opened for
+   writing, which resumes and repairs it. The checks run again on what
+   was opened, now that no one else can write it, as dsh checks again
+   after `resume`.
+
+### The run, and its end
+
+- The question's message id is `user-<seq>`, so a carried-on run's prompt
+  doesn't repeat the first's id.
+- The outcome is read from the run's own events, from where it started,
+  as dsh's `summarize` from `firstSeq`, so an adopted session's earlier
+  turns can't stand in for this one's.
+- **It ends with a flush of the session**, as dsh's runner ends with
+  `await sessions.flush(agent.session)` before it requests exit. Every
+  listener's flush is waited for, the run policy's usage delivery
+  included, so `ask` no longer exits before its usage is posted. As in
+  dsh, a listener's failure fails the run (`karaka: <message>`, exit 1):
+  dsh's `SessionStore.flush` rethrows the first rejection
+  (`core/session/src/index.ts:1319-1336`). So a usage endpoint that
+  refuses fails `ask`.
+- Then the store is closed (`Storage::close`), as dsh exits once its tree
+  is disposed. That covers writers, and a Postgres store's lock.
+
+### Tests
+
+- **Unit, 2:** a fresh id is a version 4 UUID, and two differ;
+  `--session-id` is kept exactly, a blank one is refused, and `chat` and
+  `serve` refuse it.
+- **CLI, 2 new, 2 changed:**
+  - Two `ask`s with `KARAKA_SESSIONS` are stored as two `session-<uuid>`
+    runs, and no id is printed. `--session-id` carries the first on from
+    its directory: the request holds the earlier question and answer, and
+    no new session is made. From another directory it is refused with
+    dsh's words.
+  - Every other refusal: unknown, a fork, no working directory, a preset
+    not composed, a malformed selection, no store, a blank id, and `chat`
+    with the flag.
+  - The run-policy case now also runs `ask`: one usage POST, `chatId`
+    `ask`, delivered before the process exits.
+  - The Postgres chat case now expects `ask` to store its run as
+    `session-…`. It needs `KARAKA_TEST_POSTGRES_URL`, so it skipped here:
+    the throwaway server is gone.
+- The workspace: 1543 passed and 1 ignored.

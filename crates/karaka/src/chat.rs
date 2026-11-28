@@ -108,9 +108,9 @@ const SHORT_RESULT: usize = 80;
 /// row, as dsh's web bundle disables the host row when presets own local
 /// discovery (`bundle/web-app/cordis.patch.yml`).
 ///
-/// `chat` and `serve` keep their sessions in `KARAKA_SESSIONS`, or in
-/// Postgres with a `session-postgres` row; `ask` keeps nothing. The
-/// [`Storage`] returned says which.
+/// Every command keeps its sessions in `KARAKA_SESSIONS`, or in Postgres
+/// with a `session-postgres` row, when one is configured. The [`Storage`]
+/// returned says which.
 ///
 /// # Errors
 ///
@@ -141,9 +141,9 @@ pub fn loop_plugins(
             sessions.display()
         ));
     }
-    // `ask` keeps nothing, so it mounts neither store.
+    // Every command stores its sessions when a store is configured; `ask`
+    // stores its one run, as dsh's headless runner does.
     let storage = match (&mode, &config.sessions, &global.postgres) {
-        (Mode::Ask, _, _) => Storage::Memory,
         (_, Some(_), _) => Storage::Jsonl,
         (_, None, Some(_)) => Storage::Postgres,
         (_, None, None) => Storage::Memory,
@@ -362,7 +362,8 @@ impl Storage {
 /// Which command the plugins are for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// `karaka ask`: one question, nothing kept, nothing watched.
+    /// `karaka ask`: one question, nothing watched; stored as one run when
+    /// a store is configured.
     Ask,
     /// `karaka chat`: a conversation, its skills watched.
     Chat,
@@ -378,6 +379,9 @@ pub struct Options {
     /// `--preset`: the preset the session runs, selected before its first
     /// turn.
     pub preset: Option<String>,
+    /// `--session-id`: the stored session `ask` carries on, exactly as
+    /// given. (dsh headless: `--session-id`.)
+    pub session_id: Option<String>,
 }
 
 /// Makes the session `id` run `preset`, if one was asked for, through the
@@ -534,7 +538,9 @@ impl PreExecuteListener for AskBefore {
 
 /// Runs the chat until stdin ends.
 pub async fn chat(config: Config, options: Options) -> Result<(), String> {
-    let Options { approvals, preset } = options;
+    let Options {
+        approvals, preset, ..
+    } = options;
     let id = SessionId::new(config.session.as_deref().unwrap_or(SESSION));
     let owner = config.owner.clone();
     // With `KARAKA_SESSIONS` or a session-postgres row, the plugins keep
