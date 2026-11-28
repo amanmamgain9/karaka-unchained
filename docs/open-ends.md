@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-28, after browser access (step 4, the last of the HTTP ingress).
+Last updated 2026-11-28, after session storage in Postgres.
 
 ## Needs you
 
@@ -28,6 +28,11 @@ Last updated 2026-11-28, after browser access (step 4, the last of the HTTP ingr
   switch to a case-insensitive sort that comes close to dsh. Skill
   discovery follows the same order, where dsh sorts a root's entries with
   `localeCompare`.
+- **Should `ask` store its session in Postgres?** With a
+  `session-postgres` row, `ask` keeps nothing, as it ignores
+  `KARAKA_SESSIONS`, and mounts no store. Storing it would make every
+  `ask` carry on the one session `ask`. Say if it should be stored, or
+  given an id of its own each time. (Session storage in Postgres)
 - **Service tokens between the app and Karaka.** The proposed changes to
   `@karaka-ai/server-auth`, the SDK and `delegated-access` need your
   approval under founder-game-todo's `AGENTS.md`. Nothing has been
@@ -57,6 +62,26 @@ Last updated 2026-11-28, after browser access (step 4, the last of the HTTP ingr
   newest catalog still on the surface over a copy of every event, as dsh
   does. A long session would want the latest catalog kept as the log
   grows. (Skills, step C)
+- **Unverified: a switchover with Node's runtime.** The lock key and the
+  rows match the plugin's source, but no Node runtime has shared a store
+  with this one, since running dsh's TypeScript wasn't allowed. A run
+  against the test server, Node's plugin and `karaka serve` on one
+  schema, would settle it. (Session storage in Postgres)
+- **Postgres storage, small differences from the plugin:**
+  - a seeded `create` without a count passes, since `CreateOptions`
+    can't tell "not given" from 0;
+  - snapshots have no `eventCount`;
+  - a URL query parameter tokio-postgres doesn't know is refused, where
+    postgres.js passes it on;
+  - the default roots are the system's, not Node's bundled list;
+  - a row Node wrote with a lone surrogate (`\udXXX`) doesn't read.
+
+  (Session storage in Postgres)
+- **Background write failures aren't logged.** The `LiveWriter` keeps a
+  failed batch for the next drain, silently. dsh warns through its
+  logger, and the Postgres plugin logs `Karaka session background drain
+  failed; buffered events retained.` (Durable sessions; Session storage
+  in Postgres)
 - **Piped answers aren't echoed.** With `printf '2\n' | karaka ask …`,
   the model's reply starts on the question's `> ` prompt line, because
   nothing ends that line. In a terminal, the Enter key does. The terminal
@@ -75,7 +100,13 @@ Last updated 2026-11-28, after browser access (step 4, the last of the HTTP ingr
     `ToolRegistration`, as the MCP bridge does for each generation;
   - `WorkingDirectory::stop()` and `UserQuestions::close()` have to be
     called by hand;
-  - session-postgres will need a drain on dispose;
+  - session-postgres's drain on dispose is done by hand: `chat` and
+    `serve` end with `Storage::close`, which drains every writer, then
+    closes the store and lets its lock go. A runtime stopped any other way
+    loses what wasn't drained, and holds the lock until its connection
+    drops. There is no `session/disposed`, so one session's handle stays
+    open until then, and its final drain failure (`Karaka session final
+    drain failed.`) isn't logged; (Session storage in Postgres)
   - a broken preset's plugins keep what they registered before failing:
     under its scope, where no chain reaches it, and anything registered
     globally, which stays live. dsh disposes the preset's scope.
@@ -386,7 +417,9 @@ From Play This Life's plugin list:
 - **Play This Life's own global rows** that `KARAKA_PLUGINS` can't name
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,
-  `application-http` and `browser-auth`.
+  `application-http`, `browser-auth` and `session-postgres`. Play This
+  Life's own file can't be read as it is: it names its plugins by path
+  and computes values with `!!js` tags.
 
 Karaka's own: `token-meter`, `compaction-basic`,
 `compaction-tool-result-pruner`, `session-checkpoint-policy`,

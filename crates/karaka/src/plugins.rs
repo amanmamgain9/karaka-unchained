@@ -31,7 +31,11 @@
 //!   `applications` with `id`, `chatCredential` and `toolCredential`, each
 //!   credential an environment variable's name, read at every use;
 //! - `mcp-application` (`@karaka-ai/mcp-application`): one application's
-//!   endpoint, with Karaka's config.
+//!   endpoint, with Karaka's config;
+//! - `session-postgres` (`session-persistence-postgres`, the row's id in
+//!   Play This Life, or `@play-this-life/session-postgres`, the plugin's
+//!   package): the sessions kept in Postgres, with the plugin's config, in
+//!   place of `KARAKA_SESSIONS`.
 //!
 //! Anything else, an unknown key included, fails the start with a message
 //! that says where, and so do rows that don't fit together: an endpoint
@@ -45,6 +49,7 @@ use karaka_credentials::EnvCredentials;
 use karaka_mcp_application::{ApplicationCatalog, ApplicationConfig};
 use karaka_mcp_client::McpServerConfig;
 use karaka_server_auth::{BearerConfig, BearerServerAuth};
+use karaka_session_postgres::PostgresConfig;
 use karaka_transport_http::{BrowserConfig, TransportConfig, normalize_base};
 use serde_json::{Map, Value};
 use yaml_rust2::YamlLoader;
@@ -66,6 +71,8 @@ pub struct GlobalPlugins {
     pub transport: Option<TransportConfig>,
     /// The `browser-auth` row's verifier.
     pub browser_auth: Option<BrowserAuthConfig>,
+    /// The `session-postgres` row's store, and where the row is.
+    pub postgres: Option<(PostgresConfig, String)>,
     /// The file, for errors that name it.
     pub at: String,
 }
@@ -167,6 +174,16 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 plugins.browser_auth = Some(config);
                 browser_auth_at = Some(place);
             }
+            "session-postgres"
+            | "session-persistence-postgres"
+            | "@play-this-life/session-postgres" => {
+                if plugins.postgres.is_some() {
+                    return Err(format!(
+                        "{place}: only one session-postgres row may be given"
+                    ));
+                }
+                plugins.postgres = Some((PostgresConfig::from_json(config, &place)?, place));
+            }
             "application-http" | "@karaka-ai/transport-http" => {
                 if transport_at.is_some() {
                     return Err(format!(
@@ -179,7 +196,8 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
             other => {
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
-                     application-catalog, server-auth, mcp-application, application-http and browser-auth"
+                     application-catalog, server-auth, mcp-application, application-http, browser-auth \
+                     and session-postgres"
                 ));
             }
         }
@@ -349,7 +367,17 @@ mod tests {
         assert_eq!(plugins.applications[0].allow, ["mcp__app__read"]);
         assert_eq!(plugins.mcp_servers.len(), 1);
         assert!(plugins.server_auth.is_some());
+        assert!(plugins.postgres.is_none());
         assert!(parse("", "plugins.yml").unwrap().applications.is_empty());
+        // Play This Life's row, by its id, with its config.
+        let plugins = parse(
+            "- id: session-persistence-postgres\n  config:\n    urlEnvironment: KARAKA_DATABASE_URL\n    caFile: /etc/ca.pem\n",
+            "plugins.yml",
+        )
+        .unwrap();
+        let (config, at) = plugins.postgres.unwrap();
+        assert_eq!(config.ca_file.unwrap().to_str(), Some("/etc/ca.pem"));
+        assert_eq!(at, "plugins.yml: plugin 1 (session-persistence-postgres)");
     }
 
     #[test]
@@ -359,7 +387,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http and browser-auth",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth and session-postgres",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),
@@ -416,6 +444,14 @@ mod tests {
             (
                 "- name: browser-auth\n  config: { applicationId: app, issuer: i, audience: a, maxTokenAgeSeconds: 60, keys: [{ id: k, algorithm: ES256, publicKey: invalid }] }\n".to_owned(),
                 "plugins.yml: plugin 1 (browser-auth): browser-auth: key \"k\": \"spki\" must be SPKI formatted string",
+            ),
+            (
+                "- id: session-persistence-postgres\n- name: session-postgres\n".to_owned(),
+                "plugins.yml: plugin 2 (session-postgres): only one session-postgres row may be given",
+            ),
+            (
+                "- name: session-postgres\n  config: { database: x }\n".to_owned(),
+                "plugins.yml: plugin 1 (session-postgres): unknown key \"database\"; it may have urlEnvironment, caEnvironment, caFile, schema, prefix, role, ssl",
             ),
             (
                 format!("{CATALOG}- name: server-auth\n  config:\n    applications: [{{ id: other, chatCredential: C, toolCredential: T }}]\n{ENDPOINT}"),

@@ -39,6 +39,14 @@ const VARIABLES: &[&str] = &[
     "KARAKA_USER_ID",
     "KARAKA_HOST",
     "KARAKA_PORT",
+    // Postgres session storage and `provision-postgres`, so no test ever
+    // reaches a real database; and the test server's own URL, which only
+    // the tests read.
+    "KARAKA_DATABASE_URL",
+    "KARAKA_DATABASE_SSL_CA",
+    "KARAKA_DATABASE_SSL_CA_FILE",
+    "DATABASE_URL",
+    "KARAKA_TEST_POSTGRES_URL",
     // The credential references the application tests' plugin files name.
     "APP_CHAT",
     "APP_TOOLS",
@@ -2293,7 +2301,7 @@ fn an_application_http_row_needs_stored_sessions() {
     assert_eq!(
         text(&output.stderr),
         format!(
-            "karaka: KARAKA_PLUGINS ({}): the application-http row needs KARAKA_SESSIONS: a chat is acknowledged once it is stored\n",
+            "karaka: KARAKA_PLUGINS ({}): the application-http row needs KARAKA_SESSIONS or a session-postgres row: a chat is acknowledged once it is stored\n",
             plugins.display()
         )
     );
@@ -2547,4 +2555,435 @@ fn serve_drives_a_browser_chat_over_the_socket() {
     let sent = model.join().expect("the model ran");
     assert!(sent[0].contains("Hi from the browser"), "{}", sent[0]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A database of a test's own, shared with karaka-session-postgres's tests.
+#[path = "../../karaka-session-postgres/tests/common/db.rs"]
+mod db;
+
+/// Sessions kept in Postgres, with a `session-postgres` row, and the login
+/// `provision-postgres` makes. They need `KARAKA_TEST_POSTGRES_URL`, a
+/// throwaway server's admin URL; without it they say they were skipped.
+mod postgres {
+    use std::io::BufRead;
+    use std::os::unix::fs::PermissionsExt;
+
+    use karaka_session::{Entry, check_assistant_streams};
+
+    use super::*;
+    use db::{TestDb, TlsProxy, admin_url, server_address, with_address};
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Runtime::new().unwrap()
+    }
+
+    /// A plugins file of its own with `row`.
+    fn plugins_file(name: &str, row: &str) -> PathBuf {
+        let dir = scratch(name);
+        let file = dir.join("plugins.yml");
+        std::fs::write(&file, row).unwrap();
+        file
+    }
+
+    /// The stored events of session `id`, read as the administrator.
+    fn stored_events(
+        runtime: &tokio::runtime::Runtime,
+        db: &TestDb,
+        table: &str,
+        id: &str,
+    ) -> Vec<Entry> {
+        runtime
+            .block_on(db.texts(&format!(
+                "select event::text from {table} where session_id = '{id}' order by seq"
+            )))
+            .into_iter()
+            .map(|row| serde_json::from_str(row[0].as_deref().unwrap()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_chat_kept_in_postgres_carries_on_and_ask_keeps_nothing() {
+        let Some(url) = admin_url("a_chat_kept_in_postgres_carries_on_and_ask_keeps_nothing")
+        else {
+            return;
+        };
+        let runtime = runtime();
+        let db = runtime.block_on(TestDb::new(&url, "cli_chat"));
+        let plugins = plugins_file(
+            "pg-chat",
+            &format!(
+                "- id: session-persistence-postgres\n  config:\n    schema: {}\n    role: {}\n    ssl: false\n",
+                db.schema, db.role
+            ),
+        );
+        let settings = |address: SocketAddr| {
+            vec![
+                ("ANTHROPIC_API_KEY", "test-key".to_owned()),
+                ("ANTHROPIC_BASE_URL", format!("http://{address}")),
+                ("KARAKA_PLUGINS", plugins.display().to_string()),
+                ("KARAKA_DATABASE_URL", db.url()),
+                ("KARAKA_SESSION", "notes".to_owned()),
+            ]
+        };
+        let sessions = db.table("sessions");
+        let events = db.table("events");
+
+        let (address, server) = serve(vec![streamed(&anthropic_text("Nice to meet you, Ada."))]);
+        let output = run(&["chat"], &settings(address), "my name is Ada\n");
+        let stderr = text(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(stderr, "");
+        assert_eq!(text(&output.stdout), "Nice to meet you, Ada.\n");
+        server.join().unwrap();
+        let header = runtime.block_on(db.texts(&format!("select header::text from {sessions}")));
+        assert_eq!(header.len(), 1);
+        let header = header[0][0].clone().unwrap();
+        assert!(
+            header.starts_with(r#"{"version":4,"id":"notes","createdAt":"#),
+            "{header}"
+        );
+        let first = stored_events(&runtime, &db, &events, "notes");
+        check_assistant_streams(&first).unwrap();
+
+        // A second chat carries the conversation on.
+        let (address, server) = serve(vec![streamed(&anthropic_text("Your name is Ada."))]);
+        let output = run(&["chat"], &settings(address), "what is my name?\n");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert_eq!(text(&output.stdout), "Your name is Ada.\n");
+        let sent = server.join().unwrap();
+        assert!(
+            body(&sent[0]).contains("my name is Ada"),
+            "{}",
+            body(&sent[0])
+        );
+        assert!(body(&sent[0]).contains("Nice to meet you, Ada."));
+        let second = stored_events(&runtime, &db, &events, "notes");
+        assert!(second.len() > first.len());
+        assert_eq!(second[..first.len()], first[..]);
+        check_assistant_streams(&second).unwrap();
+
+        // `ask` keeps nothing, with the row as without.
+        let (address, server) = serve(vec![streamed(&anthropic_text("Four."))]);
+        let output = run(&["ask", "2 + 2?"], &settings(address), "");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert_eq!(text(&output.stdout), "Four.\n");
+        server.join().unwrap();
+        let ids = runtime.block_on(db.texts(&format!("select id from {sessions}")));
+        assert_eq!(ids, [[Some("notes".to_owned())]]);
+
+        // The row and KARAKA_SESSIONS together are refused, by every command.
+        let mut both = settings("127.0.0.1:1".parse().unwrap());
+        both.push(("KARAKA_SESSIONS", scratch("pg-both").display().to_string()));
+        for args in [&["chat"][..], &["ask", "hi"]] {
+            let output = run(args, &both, "");
+            assert!(!output.status.success());
+            assert_eq!(
+                text(&output.stderr),
+                format!(
+                    "karaka: KARAKA_PLUGINS ({}): plugin 1 (session-persistence-postgres): keeps the sessions in Postgres, so KARAKA_SESSIONS ({}) must not be set too\n",
+                    plugins.display(),
+                    both.last().unwrap().1
+                )
+            );
+        }
+
+        // A login that isn't the restricted one fails the start.
+        let mut admin = settings("127.0.0.1:1".parse().unwrap());
+        admin[3].1 = url.clone();
+        let output = run(&["chat"], &admin, "");
+        assert!(!output.status.success());
+        assert_eq!(
+            text(&output.stderr),
+            "karaka: plugin \"session-persistence-postgres\" failed to start: Karaka requires its restricted database login, not application or administrator credentials.\n"
+        );
+    }
+
+    /// Starts `karaka serve` with `env`, and reads its stderr until it
+    /// says where it listens, keeping the lines before.
+    // The child goes back to the caller, which waits for it; a serve that
+    // ended before listening has already exited.
+    #[allow(clippy::zombie_processes)]
+    fn start_serve(
+        env: &[(&str, String)],
+    ) -> (
+        std::process::Child,
+        std::io::BufReader<std::process::ChildStderr>,
+        Vec<String>,
+    ) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_karaka"));
+        command
+            .arg("serve")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for name in VARIABLES {
+            command.env_remove(name);
+        }
+        let nowhere =
+            std::env::temp_dir().join(format!("karaka-cli-no-skills-{}", std::process::id()));
+        for name in ["DSH_HOME", "DSH_AGENTS_HOME", "DSH_BUNDLED_SKILL_DIR"] {
+            command.env(name, nowhere.join(name));
+        }
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let mut child = command.spawn().expect("the binary runs");
+        let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+        let mut lines = Vec::new();
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                stderr.read_line(&mut line).unwrap(),
+                0,
+                "serve ended: {lines:?}"
+            );
+            let listening = line.starts_with("karaka: listening on ");
+            lines.push(line);
+            if listening {
+                return (child, stderr, lines);
+            }
+        }
+    }
+
+    fn sigterm(child: &std::process::Child) {
+        let killed = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+    }
+
+    #[test]
+    fn a_second_serve_waits_for_the_store_and_takes_it_over() {
+        let Some(url) = admin_url("a_second_serve_waits_for_the_store_and_takes_it_over") else {
+            return;
+        };
+        let runtime = runtime();
+        let db = runtime.block_on(TestDb::new(&url, "cli_serve"));
+        let plugins = plugins_file(
+            "pg-serve",
+            &format!(
+                "- name: session-postgres\n  config: {{ schema: {}, role: {}, ssl: false }}\n",
+                db.schema, db.role
+            ),
+        );
+        let env = vec![
+            ("ANTHROPIC_API_KEY", "test-key".to_owned()),
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:1".to_owned()),
+            ("KARAKA_PORT", "0".to_owned()),
+            ("KARAKA_PLUGINS", plugins.display().to_string()),
+            ("KARAKA_DATABASE_URL", db.url()),
+        ];
+        let (first, mut first_err, lines) = start_serve(&env);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        // The second starts and listens, and says it waits.
+        let (second, mut second_err, mut lines) = start_serve(&env);
+        while !lines.iter().any(|line| line.contains("waiting")) {
+            let mut line = String::new();
+            second_err.read_line(&mut line).unwrap();
+            lines.push(line);
+        }
+        assert!(
+            lines.contains(
+                &"karaka: Another Karaka runtime owns the session store; waiting for it to stop.\n"
+                    .to_owned()
+            ),
+            "{lines:?}"
+        );
+        sigterm(&first);
+        let mut rest = String::new();
+        first_err.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "karaka: stopped\n");
+        let mut line = String::new();
+        second_err.read_line(&mut line).unwrap();
+        assert_eq!(line, "karaka: Karaka took over the session store.\n");
+        sigterm(&second);
+        let mut rest = String::new();
+        second_err.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "karaka: stopped\n");
+        let mut first = first;
+        let mut second = second;
+        assert!(first.wait().unwrap().success());
+        assert!(second.wait().unwrap().success());
+    }
+
+    /// Drops what `provision-postgres` made in the server's `public`
+    /// schema, however the test ends.
+    struct Provisioned {
+        url: String,
+    }
+
+    impl Provisioned {
+        const CLEANUP: &str = "select pg_terminate_backend(pid) from pg_stat_activity where usename = 'karaka_runtime';\n\
+             drop table if exists public.karaka_events;\n\
+             drop table if exists public.karaka_sessions;\n\
+             do $$ begin if exists (select 1 from pg_roles where rolname = 'karaka_runtime') then \
+             revoke all on schema public from karaka_runtime; drop role karaka_runtime; end if; end $$;";
+    }
+
+    impl Drop for Provisioned {
+        fn drop(&mut self) {
+            let url = self.url.clone();
+            let _ = std::thread::spawn(move || {
+                runtime().block_on(async {
+                    let _ = db::admin(&url).await.batch_execute(Self::CLEANUP).await;
+                })
+            })
+            .join();
+        }
+    }
+
+    #[test]
+    fn provision_postgres_makes_the_login_a_chat_then_signs_in_as() {
+        let Some(url) = admin_url("provision_postgres_makes_the_login_a_chat_then_signs_in_as")
+        else {
+            return;
+        };
+        let runtime = runtime();
+        let Some(proxy) = runtime.block_on(TlsProxy::start(server_address(&url))) else {
+            eprintln!(
+                "skipped provision_postgres_makes_the_login_a_chat_then_signs_in_as: no openssl"
+            );
+            return;
+        };
+        // The production names, in `public`: this is the one test that
+        // uses them, and it drops them again.
+        let admin = runtime.block_on(db::admin(&url));
+        runtime
+            .block_on(admin.batch_execute(Provisioned::CLEANUP))
+            .unwrap();
+        let _cleanup = Provisioned { url: url.clone() };
+        let tables = include_str!("../../karaka-session-postgres/tests/fixtures/tables.sql")
+            .replace("{schema}", "public")
+            .replace("{prefix}", "karaka")
+            .replace("{role}", "karaka_runtime");
+        runtime.block_on(admin.batch_execute(&tables)).unwrap();
+
+        let dir = scratch("pg-provision");
+        let destination = dir.join("karaka.env");
+        let ca_file = proxy.dir.join("ca.pem");
+        let owner = with_address(&url, proxy.address);
+        let env = vec![
+            ("DATABASE_URL", owner.clone()),
+            ("KARAKA_DATABASE_SSL_CA_FILE", ca_file.display().to_string()),
+        ];
+        let path = destination.display().to_string();
+
+        let output = run(&["provision-postgres"], &[], "");
+        assert!(!output.status.success());
+        assert_eq!(
+            text(&output.stderr),
+            "karaka: Supply DATABASE_URL and a new output .env path.\n"
+        );
+
+        let output = run(&["provision-postgres", &path], &env, "");
+        let stderr = text(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(stderr, "");
+        assert_eq!(
+            text(&output.stdout),
+            format!("Created the restricted Karaka login. Credentials saved to {path}.\n")
+        );
+        let written = std::fs::read_to_string(&destination).unwrap();
+        let mode = std::fs::metadata(&destination)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let login = written
+            .strip_prefix("KARAKA_DATABASE_URL=")
+            .and_then(|line| line.strip_suffix('\n'))
+            .unwrap_or_else(|| panic!("{written:?}"));
+        let password = login
+            .strip_prefix("postgres://karaka_runtime:")
+            .and_then(|rest| rest.split_once('@'))
+            .map(|(password, _)| password.to_owned())
+            .unwrap_or_else(|| panic!("{login:?}"));
+        assert_eq!(password.len(), 64);
+        assert!(password.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(
+            login,
+            with_address(
+                &db::with_login(&url, "karaka_runtime", &password),
+                proxy.address
+            )
+        );
+        // Only the file holds the password.
+        assert!(!text(&output.stdout).contains(&password));
+        let role = runtime.block_on(admin.query(
+            "select rolinherit, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, \
+             rolconnlimit, has_table_privilege('karaka_runtime', 'public.karaka_sessions', 'UPDATE'), \
+             has_column_privilege('karaka_runtime', 'public.karaka_sessions', 'next_seq', 'UPDATE'), \
+             has_table_privilege('karaka_runtime', 'public.karaka_events', 'DELETE') \
+             from pg_roles where rolname = 'karaka_runtime'",
+            &[],
+        ))
+        .unwrap();
+        let flags: Vec<bool> = (0..6).map(|i| role[0].get(i)).collect();
+        assert_eq!(flags, [false; 6]);
+        assert_eq!(role[0].get::<_, i32>(6), 6);
+        assert!(!role[0].get::<_, bool>(7));
+        assert!(role[0].get::<_, bool>(8));
+        assert!(!role[0].get::<_, bool>(9));
+
+        // A chat signs in as it, with the plugin's defaults, over verified
+        // TLS with the CA from its variable.
+        let plugins = plugins_file("pg-provisioned", "- id: session-persistence-postgres\n");
+        let (address, server) = serve(vec![streamed(&anthropic_text("Stored."))]);
+        let output = run(
+            &["chat"],
+            &[
+                ("ANTHROPIC_API_KEY", "test-key".to_owned()),
+                ("ANTHROPIC_BASE_URL", format!("http://{address}")),
+                ("KARAKA_PLUGINS", plugins.display().to_string()),
+                ("KARAKA_DATABASE_URL", login.to_owned()),
+                ("KARAKA_DATABASE_SSL_CA", proxy.ca.replace('\n', "\\n")),
+            ],
+            "remember this\n",
+        );
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert_eq!(text(&output.stdout), "Stored.\n");
+        server.join().unwrap();
+        let stored = runtime
+            .block_on(admin.query(
+                "select count(*) from public.karaka_events where session_id = 'chat'",
+                &[],
+            ))
+            .unwrap();
+        assert!(stored[0].get::<_, i64>(0) > 0);
+
+        // A second run changes nothing, and writes no file.
+        let again = dir.join("again.env");
+        let output = run(
+            &["provision-postgres", &again.display().to_string()],
+            &env,
+            "",
+        );
+        assert!(!output.status.success());
+        assert_eq!(text(&output.stdout), "");
+        assert_eq!(
+            text(&output.stderr),
+            "Karaka login provisioning did not finish. Any generated credential file was retained. Check the role before retrying.\n\
+             The Karaka login already exists; this command does not rotate credentials.\n"
+        );
+        assert!(!again.exists());
+        // A database error says only its code.
+        runtime
+            .block_on(admin.batch_execute(Provisioned::CLEANUP))
+            .unwrap();
+        let output = run(
+            &["provision-postgres", &again.display().to_string()],
+            &env,
+            "",
+        );
+        assert!(!output.status.success());
+        assert_eq!(
+            text(&output.stderr),
+            "Karaka login provisioning did not finish. Any generated credential file was retained. Check the role before retrying.\n\
+             Database error code: 42P01\n"
+        );
+        // The file was written before the grants failed, and kept.
+        assert!(again.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -89,4 +89,5 @@ karaka-openai = { path = "crates/karaka-openai" }
 karaka-agent-loop = { path = "crates/karaka-agent-loop" }
 karaka-retry = { path = "crates/karaka-retry" }
 karaka-session-jsonl = { path = "crates/karaka-session-jsonl" }
+karaka-session-postgres = { path = "crates/karaka-session-postgres" }
 karaka-fs-local = { path = "crates/karaka-fs-local" }

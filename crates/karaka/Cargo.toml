@@ -75,6 +75,9 @@ yaml-rust2 = { version = "=0.13.0", default-features = false }
 # Durable chats: the persistence seam, and its JSONL backend.
 karaka-session-persistence.workspace = true
 karaka-session-jsonl.workspace = true
+# Or in Postgres, with a session-postgres row in `KARAKA_PLUGINS`, and
+# `provision-postgres`, which makes the restricted login it signs in as.
+karaka-session-postgres.workspace = true
 # The arguments a tool takes.
 serde_json.workspace = true
 # Writes the time `current_time` answers with.
@@ -89,3 +92,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "si
 # The CLI tests sign a browser credential, and drive the socket.
 ring = "0.17"
 tokio = { workspace = true, features = ["rt", "net", "io-util", "time"] }
+# The Postgres tests set up a database of their own, and put TLS in front
+# of it, as karaka-session-postgres's tests do; the same pinned versions.
+tokio-postgres = { version = "=0.7.18", default-features = false, features = ["runtime"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "aws-lc-rs"] }
+tokio-rustls = { version = "=0.26.6", default-features = false }

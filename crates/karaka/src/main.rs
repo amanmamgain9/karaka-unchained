@@ -5,7 +5,8 @@
 //! question in a turn of its own and prints the answer as it is written.
 //! `karaka chat` adds one tool and holds a conversation read line by line
 //! from stdin. `karaka serve` starts the same plugins with the webserver,
-//! and runs until it is stopped.
+//! and runs until it is stopped. `karaka provision-postgres` makes the
+//! restricted login Postgres session storage signs in as.
 
 mod answer;
 mod chat;
@@ -26,7 +27,6 @@ use karaka_agent::Agents;
 use karaka_kernel::Runtime;
 use karaka_model::{Model, ModelRegistry};
 use karaka_session::{SessionEvent, SessionId, SessionStore, UserMessage, UserSource};
-use karaka_session_persistence::DurableSessions;
 use karaka_startup::KarakaStartup;
 use karaka_webserver::WebServer;
 
@@ -40,6 +40,7 @@ Usage: karaka ask [options] <question...>
        karaka ask [options] [-]
        karaka chat [options]
        karaka serve [--approval-policy <p>]
+       karaka provision-postgres <out.env>
 
 ask asks a model one question and prints the answer as it is written.
 With no question, or with -, the question is read from stdin. A request
@@ -49,16 +50,27 @@ chat reads messages from stdin, one per line, and answers each through
 the agent loop and its tools. Each tool call is printed on a line of its
 own, then the answer. A request that fails for a reason worth retrying,
 such as a rate limit, is tried again first. With KARAKA_SESSIONS set, the
-chat is stored there, and the next chat in the same session carries on
-the conversation.
+chat is stored there, or in Postgres with a session-postgres row, and the
+next chat in the same session carries on the conversation.
 
 serve starts the same runtime with an HTTP server on KARAKA_HOST and
 KARAKA_PORT, says where on stderr, and runs until Ctrl-C or SIGTERM,
-which close every connection and write every chat before it exits. With
+which close every connection and write every chat before it exits.
+With a session-postgres row, one runtime owns the store at a time: a
+second starts, says it waits, and takes over when the first stops. With
 an application-http row in KARAKA_PLUGINS it serves Karaka's application
 chat routes, which @karaka-ai/sdk calls; anything else is answered 404.
 
-All three load skills: a directory holding a SKILL.md file, under the
+provision-postgres makes the restricted login, karaka_runtime, that a
+session-postgres row signs in as, with the database owner's URL in
+DATABASE_URL, over verified TLS (KARAKA_DATABASE_SSL_CA, a PEM, or
+KARAKA_DATABASE_SSL_CA_FILE; the system's roots otherwise). It grants
+the login public.karaka_sessions and public.karaka_events only, and
+writes its URL, password and all, to <out.env>, a new file only you can
+read. The password is never printed. It doesn't change a login that
+exists.
+
+ask, chat and serve load skills: a directory holding a SKILL.md file, under the
 project's .dsh/skills or .agents/skills, or ~/.dsh/skills or
 ~/.agents/skills. The model is shown each skill's name and description
 and loads the ones a task needs; /name in a message loads that skill for
@@ -105,6 +117,15 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        issuer, audience, maxTokenAgeSeconds, and keys,
                        each an id, an algorithm (ES256, RS256 or EdDSA)
                        and an SPKI PEM publicKey
+  session-postgres     chat's and serve's sessions in Postgres, in Play
+                       This Life's tables, in place of KARAKA_SESSIONS
+                       (never both): urlEnvironment (KARAKA_DATABASE_URL),
+                       caEnvironment (KARAKA_DATABASE_SSL_CA, a PEM with
+                       \n for newlines), caFile, schema (public), prefix
+                       (karaka), role (karaka_runtime), ssl (true; false
+                       only for localhost). The URL must sign in as the
+                       restricted role; session-persistence-postgres
+                       names it too
 Karaka's package names, such as @karaka-ai/mcp-application, work too.
 An application's tools reach a session only when the application owns
 it (KARAKA_APPLICATION_ID and the rest), and only the names both its
@@ -195,6 +216,8 @@ enum Command {
     Chat(Options),
     /// Serve HTTP until stopped.
     Serve(Options),
+    /// Make the restricted Postgres login, writing its URL to this file.
+    ProvisionPostgres(Option<String>),
     /// Print the usage text: for `--help`, or a command line that isn't right.
     Usage,
     /// Print this, then the usage text.
@@ -206,6 +229,13 @@ fn parse_args(args: &[String]) -> Command {
     let Some((command, rest)) = args.split_first() else {
         return Command::Usage;
     };
+    if command == "provision-postgres" {
+        return match rest {
+            [] => Command::ProvisionPostgres(None),
+            [path] => Command::ProvisionPostgres(Some(path.clone())),
+            _ => Command::Usage,
+        };
+    }
     if command != "ask" && command != "chat" && command != "serve" {
         return Command::Usage;
     }
@@ -280,6 +310,9 @@ async fn main() -> ExitCode {
             Err(message) => Err(message),
         },
         Ok(Command::Serve(options)) => serve(options).await,
+        Ok(Command::ProvisionPostgres(destination)) => {
+            return provision_postgres(destination).await;
+        }
         Ok(Command::Invalid(message)) => {
             eprintln!("karaka: {message}");
             eprint!("{USAGE}");
@@ -321,7 +354,8 @@ async fn ask(question: Option<String>, options: Options) -> Result<(), String> {
     // The answer is printed from the loop's live frames as it is written.
     let route = config.provider.route().to_owned();
     let owner = config.owner.clone();
-    let runtime = Runtime::start(chat::loop_plugins(config, &approvals, chat::Mode::Ask)?)
+    let (plugins, _) = chat::loop_plugins(config, &approvals, chat::Mode::Ask)?;
+    let runtime = Runtime::start(plugins)
         .await
         .map_err(|error| error.to_string())?;
     // Checked before the turn, so an unknown route lists the routes there
@@ -380,8 +414,8 @@ async fn serve(options: Options) -> Result<(), String> {
     let lookup = |name: &str| std::env::var(name).ok();
     let config = Config::from_env(lookup)?;
     let listen = config::listen(lookup)?;
-    let durable = config.sessions.is_some();
-    let plugins = chat::loop_plugins(config, &options.approvals, chat::Mode::Serve(listen))?;
+    let (plugins, storage) =
+        chat::loop_plugins(config, &options.approvals, chat::Mode::Serve(listen))?;
     let runtime = Runtime::start(plugins)
         .await
         .map_err(|error| error.to_string())?;
@@ -406,16 +440,57 @@ async fn serve(options: Options) -> Result<(), String> {
     }
     startup.withdraw();
     server.close().await;
-    // What the chats said is written before the process exits.
-    if durable {
-        runtime
-            .get::<DurableSessions>()
-            .close()
-            .await
-            .map_err(|error| error.to_string())?;
-    }
+    // What the chats said is written before the process exits, and a
+    // runtime waiting for the Postgres store takes it over.
+    storage.close(&runtime).await?;
     eprintln!("karaka: stopped");
     Ok(())
+}
+
+/// Makes the restricted login a session-postgres row signs in as, as Play
+/// This Life's `provision.mjs` does, with its messages. Its URL goes only
+/// to `destination`; nothing printed holds the password.
+async fn provision_postgres(destination: Option<String>) -> ExitCode {
+    let failed = |message: &str| {
+        eprintln!("karaka: {message}");
+        ExitCode::FAILURE
+    };
+    let url = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|url| !url.is_empty());
+    let (Some(destination), Some(url)) = (destination, url) else {
+        return failed("Supply DATABASE_URL and a new output .env path.");
+    };
+    let ca = match std::env::var("KARAKA_DATABASE_SSL_CA") {
+        Ok(ca) => Some(ca),
+        Err(_) => match std::env::var("KARAKA_DATABASE_SSL_CA_FILE") {
+            Ok(file) if !file.is_empty() => match std::fs::read_to_string(&file) {
+                Ok(ca) => Some(ca),
+                Err(error) => return failed(&format!("couldn't read {file}: {error}")),
+            },
+            _ => None,
+        },
+    };
+    let provision = match karaka_session_postgres::provision::Provision::new(&url, ca) {
+        Ok(provision) => provision,
+        Err(message) => return failed(&message),
+    };
+    match provision.run(std::path::Path::new(&destination)).await {
+        Ok(()) => {
+            println!("Created the restricted Karaka login. Credentials saved to {destination}.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            // An uncertain commit keeps the generated credential, to
+            // recover with.
+            eprintln!(
+                "Karaka login provisioning did not finish. Any generated credential file was \
+                 retained. Check the role before retrying."
+            );
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// The model registered under `route`, or an error that lists the routes
@@ -595,6 +670,19 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn provision_postgres_takes_one_path() {
+        assert_eq!(
+            parse(&["provision-postgres", "out.env"]),
+            Command::ProvisionPostgres(Some("out.env".into()))
+        );
+        assert_eq!(
+            parse(&["provision-postgres"]),
+            Command::ProvisionPostgres(None)
+        );
+        assert_eq!(parse(&["provision-postgres", "a", "b"]), Command::Usage);
     }
 
     #[test]

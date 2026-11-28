@@ -28,7 +28,7 @@ mod persistence;
 
 pub use contract::{
     MAX_SAFE_INTEGER, assert_contiguous, assert_create_header, assert_stored_id,
-    validate_stored_events,
+    validate_stored_events, validate_stored_rows,
 };
 pub use durable::{DurableError, DurableSessions, DurableSessionsPlugin};
 pub use error::{PersistenceError, SessionLocation, format_version_refusal};

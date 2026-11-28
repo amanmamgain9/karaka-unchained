@@ -5470,3 +5470,358 @@ are the contract the server here speaks, and they are matched to it.
 - **A missing `browser-auth` row fails the start.**
 - **Unknown methods or events in the config are refused** when the file
   is read.
+
+## Session storage in Postgres
+
+This step ports Play This Life's own `session-postgres` plugin
+(`karaka/plugins/session-postgres`: `index.mjs`, `store.mjs`,
+`provision.mjs`) as `karaka-session-postgres`. The tables are the ones
+Play This Life's declarative schema and migrations make
+(`supabase/schemas/public/tables/karaka_sessions.sql` and
+`karaka_events.sql`; `20260923000000_add_karaka_postgres_sessions.sql`
+and `20260924000000_karaka_alpha5_inherited_events.sql`). The handle
+contract is dsh's `session-persistence` (`storage-contract.ts`). In
+production, Play This Life keeps its sessions here, so a Node runtime
+and this one can read the same tables during a switchover.
+
+### Dependencies
+
+- **tokio-postgres `=0.7.18`** (2026-06-12), without default features
+  but `runtime`. It brings postgres-protocol 0.6.12 and postgres-types
+  0.2.14 (same day).
+- **No rustls connector crate.** tokio-postgres-rustls 0.14 pulls in
+  `x509-cert` for channel binding, which postgres.js doesn't do. The
+  connector is about 80 lines in `tls.rs`, on what is already in the tree:
+  rustls `=0.23.46` (aws-lc-rs), tokio-rustls `=0.26.6` and
+  rustls-native-certs `=0.8.5`, pinned to the locked versions. ring gives
+  SHA-256 and the random password.
+- **Cost: 38 new crates in the lock, 30 compiled on Linux.** They are:
+  - RustCrypto's `sha2`, `hmac`, `md-5` and `digest` stack, for SCRAM and
+    MD5 auth;
+  - `stringprep` with three unicode crates;
+  - `whoami`, `phf`, `parking_lot`, `async-trait`, `byteorder`,
+    `fallible-iterator`, and `base64` 0.22 (0.23 is already in the tree).
+
+  The other eight are other platforms' `whoami` dependencies.
+- **Two crates pinned back to clear the two-week rule:** `sha2` 0.11.1
+  (0.11.2 is from 2026-11-25) and `const-oid` 0.10.2 (0.10.3 is from
+  2026-11-10). Every other new crate was published before 2026-11-14,
+  checked through the crates.io API.
+- **Binary:** the release `karaka` grows from 22.3 MB to 24.9 MB.
+
+### The store (`store.rs`, from `store.mjs`)
+
+- **The checks before connecting**, in the plugin's order and words:
+  - `Use a Postgres connection URL.`;
+  - `Karaka requires verified TLS outside loopback.` (`localhost`,
+    `127.0.0.1`, `[::1]`);
+  - `Karaka requires a direct connection or the Supabase session pooler on
+    port 5432.` (`.pooler.supabase.com` on 6543);
+  - `Invalid Postgres storage identifier.`, for schema, prefix and role,
+    each against `/^[a-z][a-z0-9_]{0,39}$/`.
+
+  The URL's parts are taken as WHATWG's `new URL` gives them for a
+  non-special scheme: the host as written, the port as a number.
+- **One connection**, with `application_name` `karaka-session-postgres`
+  and a 15 s connect timeout. `statement_timeout` 30000 and
+  `lock_timeout` 10000 are set as soon as it connects (see the
+  differences below).
+- **The login check:** `pg_roles` for `current_user` must be the
+  configured role, and not super, bypassrls, createdb or createrole.
+  Otherwise: `Karaka requires its restricted database login, not
+  application or administrator credentials.`
+- **The probe:** `select … limit 0` on both tables, naming every column
+  the store reads. Nothing is installed. A missing table fails the start
+  with the server's message.
+- **The handover:**
+  - `pg_try_advisory_lock(hashtextextended($1, 0))` with
+    `schema.prefix_sessions`, the text the plugin passes, so Node's
+    runtime and this one take the same lock;
+  - polled every 250 ms;
+  - `Another Karaka runtime owns the session store; waiting for it to
+    stop.` once, and `Karaka took over the session store.` after waiting.
+
+  Start returns before the lock is held, and every operation waits for
+  it. Closing while waiting fails what waits with `Karaka session storage
+  closed before taking ownership.`
+- **The lost connection:** when the connection ends while the store is
+  open, every later operation fails with `Karaka lost its database
+  ownership connection; restart the runtime before continuing.`
+- **Transactions:** one queue (a FIFO async lock), and each operation is
+  `begin isolation level repeatable read`, the work, then `commit`, or
+  `rollback` on failure. A closed store says `Karaka session storage is
+  closed.`
+
+  Statements go through tokio-postgres's `query_typed`, which, like
+  postgres.js with `prepare: false`, uses unnamed statements with the
+  parameter types given.
+- **Reads:**
+  - the session row, then the events from `seq >= from`;
+  - the count against `next_seq`, and each row's `seq` and its event's
+    `seq` against its place. Otherwise: `Karaka's stored event sequence
+    is not contiguous.`;
+  - from an offset, a count, min and max over the prefix. Otherwise:
+    `Karaka's stored event prefix is not contiguous.`;
+  - the header's `id`. Otherwise: `Karaka's stored session identity does
+    not match.`
+- **Appends:**
+  - `select header, next_seq … for update`;
+  - the stored header equal to the handle's, keys in any order, as
+    `isDeepStrictEqual`. Otherwise: `Karaka session metadata is missing or
+    does not match.`;
+  - the seqs continuing `next_seq`, within 2^53 − 1. Otherwise: `Karaka
+    append conflicts with the stored event sequence.`;
+  - inserts of 1000 rows at a time;
+  - `next_seq` and `revision + 1`, in the same transaction.
+
+  An empty batch runs no transaction.
+- **Create** inserts the header, and a unique violation (23505) is
+  `AlreadyExists`, as `index.mjs` maps it.
+- **Revisions:** `sha256(host/user + path/schema/prefix)` in hex, `:`
+  incarnation `:` revision. Stat and list read them; list is ordered by
+  id.
+
+### JSON, and what a switchover sees
+
+- **The columns are `json`**, written with parameter type `json` (OID 114),
+  never `jsonb`. Postgres keeps a `json` value's text as written. So an
+  escaped `\u0000` survives (tested; `event::jsonb` refuses it), and so do
+  key order and number text. `JsonText` writes a value's text as the
+  parameter, and `RawJson` reads a column's text. serde_json reads it with
+  `preserve_order`.
+- **What Node writes is read faithfully here.** Keys come back in their
+  order, and numbers as they were written. One exception: a lone
+  surrogate, which `JSON.stringify` writes as `\udXXX`, isn't a Rust
+  string, so such a row doesn't read. It is corruption, never a silent
+  change.
+- **What Rust writes, and how it compares with Node's text.** Node writes
+  `JSON.stringify` of its in-memory header and event.
+  - **The header**, in `SessionStore.prepare`'s order: `version`, `id`,
+    `createdAt`, `cwd`, `parentSession`, `isSeeded`, `origin`,
+    `delegationDepth`, `agentPreset`. `delegationDepth` is left out at 0,
+    as Node leaves it out of a session nobody delegated.
+  - **The envelope**, in `Session.append`'s order: `type`, `seq`, `time`,
+    `data`, then `sourceEventSeqs` before `surfaceOp`. Karaka's own
+    envelope has them the other way, so they are reordered for the row.
+  - **What may differ:**
+    - key order inside a typed event's `data`, which follows Karaka's
+      structs, not the order Node's producer built it in;
+    - floats, which serde_json writes in Rust's shortest form: `1.0`,
+      `-0.0`, `1.2345678901234568e+20`, where `JSON.stringify` writes `1`,
+      `0`, `123456789012345680000`. Exponents match (`1e+21`, `1e+300`).
+
+    Both runtimes read either the same, since each parses the text. Only
+    a comparison of the raw text would differ. Nothing rewrites a stored
+    row; each runtime appends only its own.
+  - **The header check is by value:** the handle keeps the stored header
+    whole, unknown keys and all, and an append compares the row with
+    that. A header Node wrote therefore matches however it is ordered, and
+    keys Karaka's `SessionHeader` doesn't model stay in the row.
+- **A switchover hasn't been run with Node.** Running dsh's TypeScript
+  wasn't allowed, so the lock key and the JSON were checked against the
+  plugin's source, not against a live Node runtime (open ends).
+
+### The persistence (`persistence.rs`, from `index.mjs`)
+
+- **create:**
+  - dsh's `materializeCreateHeader` check;
+  - `Invalid inherited event count.` for a count over 2^53 − 1, or nonzero
+    on an unseeded header;
+  - `AlreadyExists` while the id has a writer;
+  - the insert.
+
+  The header is stored at once: unlike JSONL, a created session is
+  visible to other runtimes, and closing it unwritten leaves it stored
+  and empty.
+- **open:**
+  - a write open claims the id first: `AlreadyOwned`;
+  - `NotFound`;
+  - dsh's `assertStoredId`, then `assertVersion`, as a format refusal;
+  - dsh's header checks (`validateSessionHeader`'s messages);
+  - `validate_stored_events` over the whole log.
+
+  A failed or dropped open gives its claim up.
+- **The handle:**
+  - one operation at a time;
+  - `HandleClosed` and `ReadOnly` before anything waits;
+  - read: `Invalid session read range.` past 2^53 − 1. A read from an
+    offset is checked row by row (the new seam function
+    `validate_stored_rows`, which is dsh's `validateStoredEvents` without
+    a log restore, since a slice isn't a log);
+  - append validates the batch before it waits its turn, so an unknown
+    event type is refused at once, as the plugin refuses it;
+  - flush is a transaction that does nothing, the plugin's barrier;
+  - close waits, runs the barrier for a write handle, and gives up write
+    ownership;
+  - dropping a handle gives up ownership too.
+- **The live path.** The plugin's handle buffers live events and drains
+  them on the next microtask. Karaka's seam writes that path once, in
+  `LiveWriter`, with a window. A handle now says its own window
+  (`SessionHandle::live_window`, by default dsh's 200 ms). This one says
+  zero, so an event is written as soon as the write before it is done.
+- **flush** waits for the store's queue, then flushes every write
+  handle. A handle that is closing counts as flushed once closed. The
+  failures come together as `Karaka session flush failed.`
+- **close** (the plugin's disposer) flushes, then closes the store, which
+  lets the lock go.
+
+### TLS
+
+- `ssl: false` is allowed only on loopback, by the check above.
+  Otherwise the connection requires TLS, verified. The roots are:
+  - the CA given: `caEnvironment` (default `KARAKA_DATABASE_SSL_CA`), a
+    PEM in which each written-out `\n` becomes a newline;
+  - else `caFile`;
+  - else the system's.
+
+  An empty CA counts as none, as in the plugin.
+- There is no channel binding, as postgres.js has none.
+- Tested through a TLS front in the test: a CA and a leaf for `localhost`
+  and `127.0.0.1`, made with `openssl` in a temp dir, the keys deleted at
+  once. It covers:
+  - both host names;
+  - the CA from its variable with `\n` written out;
+  - `UnknownIssuer` without the CA;
+  - `server does not support TLS` against the plain server.
+
+### provision (`provision.rs`, `karaka provision-postgres <out.env>`)
+
+Small and exact, so it is ported.
+- It needs `DATABASE_URL` and the path, else `Supply DATABASE_URL and a
+  new output .env path.`
+- The CA is `KARAKA_DATABASE_SSL_CA`, else the file in
+  `KARAKA_DATABASE_SSL_CA_FILE`, with no `\n` unescaping, as
+  `provision.mjs` has it.
+- The connection is always verified TLS.
+- The steps:
+  - `The Karaka login already exists; this command does not rotate
+    credentials.`;
+  - 32 random bytes in hex;
+  - the `postgres.<ref>` pooler suffix;
+  - `KARAKA_DATABASE_URL=<url>` written to a new file with mode 0600,
+    before the role, so an unknown commit still leaves the credential;
+  - in one transaction: `CREATE ROLE karaka_runtime … CONNECTION LIMIT 6`
+    and the three grants;
+  - `Inherited privileges would expose unrelated tables.` and `The public
+    schema permits unrelated table creation.`
+- On success: `Created the restricted Karaka login. Credentials saved to
+  <path>.` On failure: the plugin's two lines, the second `Database error
+  code: <code>` for a database error, or the message otherwise.
+- The password is printed nowhere. The test checks that the output
+  doesn't hold it.
+
+### The binary
+
+- **The row:** `session-postgres`, `session-persistence-postgres` (Play
+  This Life's id) or `@play-this-life/session-postgres`, with the
+  plugin's config: `urlEnvironment`, `caEnvironment`, `caFile`, `schema`,
+  `prefix`, `role`, `ssl`.
+  - An unknown key is refused.
+  - `ssl` must be a boolean.
+  - Only one row may be given.
+  - Play This Life's own row names the plugin by its path in `name`, which
+    isn't taken; nor are its `!!js` tags.
+- **Storage:** `loop_plugins` now returns where the sessions are kept
+  (`Storage`: memory, JSONL or Postgres).
+  - A `session-postgres` row in place of `KARAKA_SESSIONS` mounts
+    `PostgresSessionsPlugin` and `DurableSessionsPlugin`, at the same place
+    in the list.
+  - Both at once fail every command: `…: keeps the sessions in Postgres, so
+    KARAKA_SESSIONS (<dir>) must not be set too`.
+  - `ask` keeps nothing, so it mounts neither (open ends).
+  - The `application-http` row's message now names the row too.
+- **Closing:** `chat` and `serve` end with `Storage::close`, which closes
+  `DurableSessions`, then the Postgres store. A second `serve` waiting
+  for the lock takes over when the first stops. The handover log lines go
+  to stderr, prefixed `karaka:`.
+
+### Tests
+
+- **Without `KARAKA_TEST_POSTGRES_URL`**, every database test says it was
+  skipped and passes, as the inotify tests do. The workspace passes both
+  ways: 1518 passed and 1 ignored (the lease holder child), with the
+  variable and without.
+- **Each test** makes its own schema, with Play This Life's DDL (copied
+  into `tests/fixtures/tables.sql` with the schema, prefix and role as
+  placeholders), and its own login with `provision`'s grants. It drops
+  both in a `Drop` that runs even on a panic. The server was left with no
+  test schema, role or connection.
+- **`karaka-session-persistence`, 1:** `validate_stored_rows` takes a
+  slice that `validate_stored_events` refuses.
+- **`karaka-session-postgres`, 12 unit tests:**
+  - the URL parts, the checks, the revision source, `with_login`;
+  - the config and environment;
+  - the CA;
+  - header and event order, dsh's header checks, and Node's floats and
+    surrogates;
+  - provision's error text.
+- **`karaka-session-postgres`, 19 integration tests** (18 need the
+  database):
+  - the refusals before connecting;
+  - the restricted login: the admin, another name, bypassrls, createdb,
+    createrole;
+  - a missing table, with nothing installed;
+  - create, append, read and reopen, with the stored header, an event's
+    text, the cursor, revisions, and a closed store;
+  - seeded counts;
+  - contiguity breaks, made by the admin: a row past the cursor, an
+    event's own seq, a prefix gap, a moved cursor, non-continuing seqs, a
+    changed header, and a reordered header that still matches;
+  - the handover: the second starts, waits and logs, then takes over when
+    the first closes; the lock is checked in `pg_locks` by its key; a
+    third closed while waiting gives up;
+  - a lost connection;
+  - an escaped NUL;
+  - the live path through `DurableSessions` (written at once, the store
+    flush as the barrier, close draining 50 more), and a `LiveWriter` of
+    its own;
+  - flush and close of the persistence;
+  - TLS;
+  - seven contract cases: six from the JSONL suite that hold here, and
+    a newer format refused on open.
+
+  Left out, because the plugin differs on purpose: lazy materialization,
+  erasing on close, torn tails, and permissive appends of unknown types.
+- **`karaka` CLI, 3, and 1 unit test:**
+  - two chats carrying on in Postgres, with the rows checked by dsh's
+    stream rule; `ask` storing nothing; the conflict with
+    `KARAKA_SESSIONS` for `chat` and `ask`; and an admin URL refused at
+    start;
+  - two `serve`s handing the store over on SIGTERM;
+  - `provision-postgres` through the TLS front: the usage error, the
+    file and its mode, the password only in the file, the role's flags
+    and grants; a `chat` signing in as the provisioned login with the
+    plugin's defaults over verified TLS; a second run refused with no
+    file; and a database error shown only by its code, with the file
+    kept;
+  - `provision-postgres`'s arguments (unit test).
+
+  The provision test is the only one that uses `public` and the
+  cluster-wide `karaka_runtime` role, and it drops them again.
+
+### Where it differs from the plugin
+
+- **`statement_timeout` and `lock_timeout`** are set with `SET` once
+  connected. postgres.js sends them in the startup message, which
+  tokio-postgres can't send. They apply the same for the whole session.
+- **The URL is read by tokio-postgres to connect.** It refuses query
+  parameters it doesn't know, which postgres.js would pass on as startup
+  parameters. WHATWG's percent-encoding of raw characters in the user
+  name or path isn't redone, which changes only the revision source.
+- **The default roots** are the system's, not Node's bundled list.
+- **A seeded create without a count:** the plugin refuses it, but
+  `CreateOptions` can't tell "not given" from 0 (open ends).
+- **Snapshots** carry no `eventCount`: the seam's `SessionSnapshot` has
+  no field for it. `format_status` and `size_bytes` are `None`.
+- **The background and final drain failures** aren't logged (`Karaka
+  session background drain failed; buffered events retained.`, `Karaka
+  session final drain failed.`). The seam's `LiveWriter` keeps the batch
+  for the next drain, as it does for JSONL. There is no `session/disposed`
+  to close one session's handle early (open ends).
+- **`flush` skips a write open's claim.** The plugin would call `flush` on
+  it and fail.
+- **A transaction runs to its end** once its turn has come, even if the
+  caller stops waiting, so the connection is never left inside one.
+- **The handover's first log line** says "waiting" before the second
+  runtime says where it listens, or after. The plugin logs from a
+  background promise too.

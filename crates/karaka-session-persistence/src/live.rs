@@ -7,7 +7,8 @@
 //! dsh calls the batching window "the seam's internal scheduling policy",
 //! but writes it inside each backend's handle. Here it is written once, in
 //! the seam, around any [`SessionHandle`], so every backend gets the same
-//! policy.
+//! policy; only its length is the handle's
+//! ([`SessionHandle::live_window`]).
 //!
 //! # The window
 //!
@@ -65,13 +66,15 @@ struct Buffer {
 
 impl LiveWriter {
     /// A writer in front of `handle`, which must be a write handle, with
-    /// dsh's [`BATCH_WINDOW`].
+    /// the handle's [`live_window`](SessionHandle::live_window): dsh's
+    /// [`BATCH_WINDOW`] unless its backend says otherwise.
     ///
     /// # Panics
     ///
     /// If called outside a Tokio runtime, which runs the window's timer.
     pub fn new(handle: Box<dyn SessionHandle>) -> Self {
-        Self::with_window(handle, BATCH_WINDOW)
+        let window = handle.live_window();
+        Self::with_window(handle, window)
     }
 
     /// The same, with another window; for tests.

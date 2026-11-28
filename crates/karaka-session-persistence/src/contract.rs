@@ -58,14 +58,33 @@ pub fn assert_contiguous(
 /// Turns the stored rows of `header`'s session into events, refusing what
 /// this build mustn't interpret. (dsh: `validateStoredEvents`.)
 ///
+/// This is [`validate_stored_rows`], then the whole log restored into a
+/// [`SessionLog`], which checks surface operations; a failure there is
+/// corruption. (In dsh that last check is the format catalog restoring the
+/// artifact through `Session.fromRestore`.) The rows must be the whole log,
+/// from seq 0.
+pub fn validate_stored_events(
+    header: &SessionHeader,
+    rows: Vec<Value>,
+    location: Option<&SessionLocation>,
+) -> Result<Vec<Entry>, PersistenceError> {
+    let entries = validate_stored_rows(header, rows, location)?;
+    SessionLog::restore(entries.iter().cloned())
+        .map_err(|error| failed(&header.id, error.to_string()))?;
+    Ok(entries)
+}
+
+/// Turns stored rows into events one at a time, as dsh's
+/// `validateStoredEvents` does, without restoring a log from them: for a
+/// slice of a log, such as a read from an offset. (dsh:
+/// `validateStoredEvents`, whose `adoptSessionEvent` checks each event on
+/// its own.)
+///
 /// First, on the raw rows, as dsh does: an event type this build doesn't
 /// know, unless marked `ignorable`, and the retired `fallback` reason of a
 /// `request/header`, are format refusals naming the raw log. Then each row
-/// is read as an [`Entry`], and the whole log is restored into a
-/// [`SessionLog`], which checks surface operations; a failure there is
-/// corruption. (In dsh that last check is the format catalog restoring the
-/// artifact through `Session.fromRestore`.)
-pub fn validate_stored_events(
+/// is read as an [`Entry`]; a row that doesn't read is corruption.
+pub fn validate_stored_rows(
     header: &SessionHeader,
     rows: Vec<Value>,
     location: Option<&SessionLocation>,
@@ -98,18 +117,17 @@ pub fn validate_stored_events(
             ));
         }
     }
-    let failed = |error: String| {
-        PersistenceError::Corruption(format!(
-            "stored session \"{id}\" failed validation: {error}"
-        ))
-    };
-    let entries = rows
-        .into_iter()
+    rows.into_iter()
         .map(serde_json::from_value::<Entry>)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| failed(error.to_string()))?;
-    SessionLog::restore(entries.iter().cloned()).map_err(|error| failed(error.to_string()))?;
-    Ok(entries)
+        .map_err(|error| failed(id, error.to_string()))
+}
+
+/// A stored log that failed validation, as dsh words it.
+fn failed(id: &SessionId, error: String) -> PersistenceError {
+    PersistenceError::Corruption(format!(
+        "stored session \"{id}\" failed validation: {error}"
+    ))
 }
 
 #[cfg(test)]
@@ -172,6 +190,22 @@ mod tests {
                 .to_string()
                 .starts_with("stored session \"s\" failed validation")
         );
+    }
+
+    #[test]
+    fn a_slice_of_a_log_validates_row_by_row() {
+        // A turn's end without its start reads as a row, not as a log.
+        let end = json!({ "type": "turn/end", "seq": 3, "time": 1, "data": { "turn": 1, "reason": { "kind": "completed" } } });
+        assert_eq!(
+            validate_stored_rows(&header(), vec![end.clone()], None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(matches!(
+            validate_stored_events(&header(), vec![end], None).unwrap_err(),
+            PersistenceError::Corruption(_)
+        ));
     }
 
     #[test]

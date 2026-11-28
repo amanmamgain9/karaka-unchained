@@ -8,10 +8,11 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
 use karaka_session::{Entry, SessionHeader, SessionId};
 
-use crate::PersistenceError;
+use crate::{BATCH_WINDOW, PersistenceError};
 
 /// A future a persistence call returns.
 pub type PersistenceFuture<'a, T> =
@@ -135,4 +136,13 @@ pub trait SessionHandle: Send + Sync {
     /// Waits for in-flight operations, then gives up the handle and its
     /// write ownership. Calling it again does nothing.
     fn close(&self) -> PersistenceFuture<'_, ()>;
+
+    /// How long a [`LiveWriter`](crate::LiveWriter) in front of this handle
+    /// holds a live event before writing its batch. dsh writes the window
+    /// inside each backend's handle; this is where a backend says its own.
+    /// [`BATCH_WINDOW`], dsh's JSONL window, unless the backend says
+    /// otherwise.
+    fn live_window(&self) -> Duration {
+        BATCH_WINDOW
+    }
 }

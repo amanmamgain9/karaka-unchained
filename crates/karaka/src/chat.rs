@@ -36,6 +36,7 @@ use karaka_session::{
 };
 use karaka_session_jsonl::{JsonlConfig, JsonlPlugin};
 use karaka_session_persistence::{DurableSessions, DurableSessionsPlugin};
+use karaka_session_postgres::{PostgresSessionPersistence, PostgresSessionsPlugin};
 use karaka_session_projection::SessionProjectionsPlugin;
 use karaka_session_query::SessionQueryPlugin;
 use karaka_skill::SkillsPlugin;
@@ -106,19 +107,21 @@ const SHORT_RESULT: usize = 80;
 /// row, as dsh's web bundle disables the host row when presets own local
 /// discovery (`bundle/web-app/cordis.patch.yml`).
 ///
+/// `chat` and `serve` keep their sessions in `KARAKA_SESSIONS`, or in
+/// Postgres with a `session-postgres` row; `ask` keeps nothing. The
+/// [`Storage`] returned says which.
+///
 /// # Errors
 ///
-/// A presets or plugins file that doesn't read or fit.
+/// A presets or plugins file that doesn't read or fit, or both stores
+/// asked for.
 pub fn loop_plugins(
     config: Config,
     approvals: &Approvals,
     mode: Mode,
-) -> Result<Vec<Box<dyn DynPlugin>>, String> {
+) -> Result<(Vec<Box<dyn DynPlugin>>, Storage), String> {
     let chat = mode == Mode::Chat;
     let watch_skills = chat;
-    // `ask` keeps nothing; `chat` and `serve` keep their sessions in
-    // `KARAKA_SESSIONS` when it is set.
-    let persist = mode != Mode::Ask && config.sessions.is_some();
     let presets = match &config.presets {
         Some(path) => Some(crate::presets::load(
             path,
@@ -127,10 +130,24 @@ pub fn loop_plugins(
         )?),
         None => None,
     };
-    let global = match &config.plugins {
+    let mut global = match &config.plugins {
         Some(path) => crate::plugins::load(path)?,
         None => GlobalPlugins::default(),
     };
+    if let (Some((_, at)), Some(sessions)) = (&global.postgres, &config.sessions) {
+        return Err(format!(
+            "{at}: keeps the sessions in Postgres, so KARAKA_SESSIONS ({}) must not be set too",
+            sessions.display()
+        ));
+    }
+    // `ask` keeps nothing, so it mounts neither store.
+    let storage = match (&mode, &config.sessions, &global.postgres) {
+        (Mode::Ask, _, _) => Storage::Memory,
+        (_, Some(_), _) => Storage::Jsonl,
+        (_, None, Some(_)) => Storage::Postgres,
+        (_, None, None) => Storage::Memory,
+    };
+    let persist = storage != Storage::Memory;
     // An application tool needs an explicit allow from a preset's
     // tool-policy (`karaka-mcp-application`'s policies), so without presets
     // an endpoint would offer nothing.
@@ -165,13 +182,23 @@ pub fn loop_plugins(
     plugins.push(Box::new(ToolsPlugin));
     plugins.push(Box::new(SessionsPlugin));
     plugins.push(Box::new(SessionProjectionsPlugin));
-    // A chat's sessions kept as JSONL files under `KARAKA_SESSIONS`. Early
-    // in the list, so what requires the persistence port, the authority
-    // among them, starts in its place, and the application endpoints
-    // still settle before the presets.
-    if persist && let Some(root) = &config.sessions {
-        plugins.push(Box::new(JsonlPlugin::new(JsonlConfig::new(root.clone()))));
-        plugins.push(Box::new(DurableSessionsPlugin));
+    // A chat's sessions kept as JSONL files under `KARAKA_SESSIONS`, or in
+    // Postgres. Early in the list, so what requires the persistence port,
+    // the authority among them, starts in its place, and the application
+    // endpoints still settle before the presets.
+    match (storage, &config.sessions, global.postgres.take()) {
+        (Storage::Jsonl, Some(root), _) => {
+            plugins.push(Box::new(JsonlPlugin::new(JsonlConfig::new(root.clone()))));
+            plugins.push(Box::new(DurableSessionsPlugin));
+        }
+        (Storage::Postgres, _, Some((postgres, _))) => {
+            plugins.push(Box::new(
+                PostgresSessionsPlugin::new(postgres)
+                    .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
+            ));
+            plugins.push(Box::new(DurableSessionsPlugin));
+        }
+        _ => {}
     }
     // The host's files, relative paths from the process's directory.
     plugins.push(Box::new(LocalFsPlugin::default()));
@@ -266,7 +293,7 @@ pub fn loop_plugins(
         if let Some(transport) = global.transport {
             if !persist {
                 return Err(format!(
-                    "{}: the application-http row needs KARAKA_SESSIONS: a chat is acknowledged once it is stored",
+                    "{}: the application-http row needs KARAKA_SESSIONS or a session-postgres row: a chat is acknowledged once it is stored",
                     global.at
                 ));
             }
@@ -275,7 +302,47 @@ pub fn loop_plugins(
             plugins.push(Box::new(TransportHttpPlugin::new(transport, has_presets)?));
         }
     }
-    Ok(plugins)
+    Ok((plugins, storage))
+}
+
+/// Where the plugins keep the sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Storage {
+    /// Nowhere: they live in memory.
+    Memory,
+    /// As JSONL files under `KARAKA_SESSIONS`.
+    Jsonl,
+    /// In Postgres, from a `session-postgres` row.
+    Postgres,
+}
+
+impl Storage {
+    /// Whether the runtime has [`DurableSessions`].
+    pub fn durable(self) -> bool {
+        self != Self::Memory
+    }
+
+    /// Writes every stored chat and gives up its write ownership, then,
+    /// for Postgres, closes the store, which hands the store's lock to a
+    /// runtime waiting for it. (Play This Life's plugin does that last
+    /// part when the runtime disposes it.)
+    pub async fn close(self, runtime: &Runtime) -> Result<(), String> {
+        if self.durable() {
+            runtime
+                .get::<DurableSessions>()
+                .close()
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        if self == Self::Postgres {
+            runtime
+                .get::<PostgresSessionPersistence>()
+                .close()
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 /// Which command the plugins are for.
@@ -455,10 +522,10 @@ impl PreExecuteListener for AskBefore {
 pub async fn chat(config: Config, options: Options) -> Result<(), String> {
     let Options { approvals, preset } = options;
     let id = SessionId::new(config.session.as_deref().unwrap_or(SESSION));
-    let sessions = config.sessions.clone();
     let owner = config.owner.clone();
-    // With `KARAKA_SESSIONS`, the plugins keep the sessions durable.
-    let plugins = loop_plugins(config, &approvals, Mode::Chat)?;
+    // With `KARAKA_SESSIONS` or a session-postgres row, the plugins keep
+    // the sessions durable.
+    let (plugins, storage) = loop_plugins(config, &approvals, Mode::Chat)?;
     let runtime = Runtime::start(plugins)
         .await
         .map_err(|error| error.to_string())?;
@@ -473,25 +540,19 @@ pub async fn chat(config: Config, options: Options) -> Result<(), String> {
     let cwd = std::env::current_dir()
         .ok()
         .and_then(|dir| dir.to_str().map(str::to_owned));
-    let durable = sessions.map(|_| runtime.get::<DurableSessions>());
+    let durable = storage.durable().then(|| runtime.get::<DurableSessions>());
     if let Some(owner) = &owner {
         admit(&runtime, &id, owner, durable.as_deref(), cwd.clone()).await?;
     }
-    let durable = match durable {
-        Some(durable) => {
-            durable
-                .open(id.clone(), cwd)
-                .await
-                .map_err(|error| error.to_string())?;
-            Some(durable)
-        }
-        None => None,
-    };
+    if let Some(durable) = durable {
+        durable
+            .open(id.clone(), cwd)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     let result = converse(&runtime, &id, &lines, preset.as_deref()).await;
     // Whatever happened, what the chat said is written before it exits.
-    if let Some(durable) = durable {
-        durable.close().await.map_err(|error| error.to_string())?;
-    }
+    storage.close(&runtime).await?;
     result
 }
 
