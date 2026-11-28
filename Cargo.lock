@@ -751,6 +751,7 @@ dependencies = [
  "karaka-agent-presets",
  "karaka-anthropic",
  "karaka-application-run-policy",
+ "karaka-assessment-events",
  "karaka-browser-auth",
  "karaka-credentials",
  "karaka-fs-local",
@@ -886,6 +887,32 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "karaka-assessment-events"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "karaka-agent",
+ "karaka-browser-auth",
+ "karaka-credentials",
+ "karaka-identity",
+ "karaka-kernel",
+ "karaka-model",
+ "karaka-server-auth",
+ "karaka-session",
+ "karaka-session-postgres",
+ "karaka-system-prompt",
+ "karaka-tools",
+ "karaka-webserver",
+ "ring",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
 ]
 
 [[package]]
@@ -1094,6 +1121,7 @@ name = "karaka-session-postgres"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "futures-util",
  "karaka-kernel",
  "karaka-session",
  "karaka-session-persistence",

@@ -726,7 +726,7 @@ fn db(error: tokio_postgres::Error) -> PersistenceError {
 
 /// What went wrong: the server's message for a database error, as
 /// postgres.js gives it, or the client's error with its causes.
-pub(crate) fn describe(error: &tokio_postgres::Error) -> String {
+pub fn describe(error: &tokio_postgres::Error) -> String {
     if let Some(db) = error.as_db_error() {
         return db.message().to_owned();
     }

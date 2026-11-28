@@ -20,6 +20,8 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 # The Postgres client. No default features: those are only `runtime`,
 # named here, which connects over Tokio's TCP with its timers.
 tokio-postgres = { version = "=0.7.18", default-features = false, features = ["runtime"] }
+# A lone connection's messages, notifications among them, as a stream.
+futures-util.workspace = true
 # A `json` parameter is written as its text (`ToSql` takes a `BytesMut`).
 bytes.workspace = true
 # Verified TLS for the connection, the TLS reqwest already uses: rustls

@@ -18,6 +18,7 @@ use karaka_agent_default_model::AgentDefaultModelPlugin;
 use karaka_agent_loop::{AgentLoopPlugin, LoopConfig};
 use karaka_agent_presets::AgentPresets;
 use karaka_application_run_policy::RunPolicyPlugin;
+use karaka_assessment_events::AssessmentEventsPlugin;
 use karaka_browser_auth::BrowserAuthPlugin;
 use karaka_credentials::CredentialsPlugin;
 use karaka_fs_local::LocalFsPlugin;
@@ -274,14 +275,34 @@ pub fn loop_plugins(
     // Play This Life's run policy: bounds on its application's sessions,
     // and their usage, posted with a stand-in bearer until its signed
     // service tokens are ported.
-    if let Some((policy, credential)) = global.run_policy.take() {
+    let serving = matches!(mode, Mode::Serve(_));
+    let run_policy = global.run_policy.take();
+    let assessment = global.assessment_events.take();
+    let signs = run_policy
+        .as_ref()
+        .map(|(_, credential)| credential.clone());
+    let accepts = assessment
+        .as_ref()
+        .and_then(|(_, credential)| credential.clone());
+    // The stand-in service credential: what the run policy signs with, and
+    // what the assessment worker's route accepts.
+    if run_policy.is_some() || (serving && assessment.is_some()) {
         if !credentials {
             plugins.push(Box::new(CredentialsPlugin::new()));
         }
-        plugins.push(Box::new(ServiceCredentialsPlugin::fixed(credential)));
+        plugins.push(Box::new(ServiceCredentialsPlugin::fixed(signs, accepts)));
+    }
+    if let Some((policy, _)) = run_policy {
         plugins.push(Box::new(
             RunPolicyPlugin::new(policy).on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
         ));
+    }
+    // Play This Life's assessment events: the save's push always; the
+    // routes and the doorbell under `serve`.
+    if let Some((events, _)) = assessment {
+        let plugin = AssessmentEventsPlugin::new(events)
+            .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}")));
+        plugins.push(Box::new(if serving { plugin.serving() } else { plugin }));
     }
     // The application catalog a preset's tool policy splits its lists by.
     // (Karaka: the `application-catalog` row.)

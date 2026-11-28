@@ -33,7 +33,7 @@ use karaka_session::SessionId;
 use serde_json::Value;
 
 pub use base64::{encode_standard, encode_url};
-pub use jwt::JoseError;
+pub use jwt::{JoseError, Object, Verified};
 pub use spki::Algorithm;
 
 /// The largest `maxTokenAgeSeconds`. (Karaka: its schema's `max`.)
@@ -259,6 +259,71 @@ impl BrowserAuthentication {
             chat_id: SessionId::new(chat),
             expires_at: (exp * 1000.0) as u64,
         })
+    }
+}
+
+/// One public key, for a credential verified against it alone, with
+/// jose's checks and the caller's own after. (jose: `jwtVerify` with a key
+/// and `algorithms: [algorithm]`.) Play This Life's assessment events use
+/// it for their events credential.
+pub struct VerificationKey {
+    key: spki::PublicKey,
+}
+
+impl fmt::Debug for VerificationKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerificationKey")
+            .field("algorithm", &self.key.algorithm)
+            .finish_non_exhaustive()
+    }
+}
+
+/// jose's options for [`VerificationKey::verify`].
+#[derive(Clone, Copy, Debug)]
+pub struct JwtCheck<'a> {
+    pub issuer: &'a str,
+    pub audience: &'a str,
+    /// Claims that must be present, beyond the `iss`, `aud` and `iat` jose
+    /// requires for the options above.
+    pub required: &'a [&'a str],
+    pub max_token_age_seconds: u64,
+    /// Seconds since the epoch.
+    pub now: u64,
+}
+
+impl VerificationKey {
+    /// Imports an SPKI PEM key for `algorithm`.
+    ///
+    /// # Errors
+    ///
+    /// The key doesn't import, in jose's words.
+    pub fn import(pem: &str, algorithm: Algorithm) -> Result<Self, String> {
+        Ok(Self {
+            key: spki::import(pem, algorithm)?,
+        })
+    }
+
+    /// The protected header and claims of `token`, signed with this key
+    /// under its algorithm, whatever its `kid`, and passing jose's claim
+    /// checks.
+    ///
+    /// # Errors
+    ///
+    /// jose's error class.
+    pub fn verify(&self, token: &str, check: &JwtCheck<'_>) -> Result<Verified, JoseError> {
+        let select = |_: &Object, _: Algorithm| Some(&self.key);
+        jwt::verify_with(
+            token,
+            &[self.key.algorithm],
+            &select,
+            &jwt::Options {
+                issuer: check.issuer,
+                audience: check.audience,
+                required: check.required,
+                max_token_age: check.max_token_age_seconds as f64,
+                now: check.now as f64,
+            },
+        )
     }
 }
 

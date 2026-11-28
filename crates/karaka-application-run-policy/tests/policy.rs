@@ -216,10 +216,8 @@ impl Harness {
         let credentials = EnvCredentials::with_lookup(Arc::new(|name| {
             (name == "USAGE_TOKEN").then(|| "test-usage-token".to_owned())
         }));
-        let signer = FixedServiceCredential::new(
-            CredentialRef::new("USAGE_TOKEN").unwrap(),
-            Arc::new(credentials),
-        );
+        let signer = FixedServiceCredential::new(Arc::new(credentials))
+            .signing(CredentialRef::new("USAGE_TOKEN").unwrap());
         let runtime = Runtime::start(vec![
             Box::new(ModelsPlugin),
             Box::new(SessionsPlugin),

@@ -9,6 +9,15 @@ use serde_json::{Map, Value};
 use crate::base64::decode_url;
 use crate::spki::{Algorithm, PublicKey};
 
+/// A JSON object: a protected header, or claims.
+pub type Object = Map<String, Value>;
+
+/// A verified token's protected header and claims.
+pub type Verified = (Object, Object);
+
+/// Picks the key for a header and its algorithm.
+pub(crate) type KeySelect<'k> = dyn Fn(&Object, Algorithm) -> Option<&'k PublicKey> + 'k;
+
 /// jose's options, as Karaka passes them.
 pub(crate) struct Options<'a> {
     pub issuer: &'a str,
@@ -45,6 +54,28 @@ pub(crate) fn verify(
     keys: &HashMap<String, PublicKey>,
     options: &Options<'_>,
 ) -> Result<Map<String, Value>, JoseError> {
+    let allowed: Vec<Algorithm> = keys.values().map(|key| key.algorithm).collect();
+    // Karaka's resolver: the `kid`'s key, for exactly its algorithm.
+    let select = |header: &Map<String, Value>, algorithm: Algorithm| {
+        header
+            .get("kid")
+            .and_then(Value::as_str)
+            .and_then(|kid| keys.get(kid))
+            .filter(|key| key.algorithm == algorithm)
+    };
+    verify_with(token, &allowed, &select, options).map(|(_, claims)| claims)
+}
+
+/// Verifies `token` with the key `select` picks for its header and
+/// algorithm, one of `allowed`, then its claims; gives the protected header
+/// and the claims. (jose: `jwtVerify` with a key or a resolver, and
+/// `algorithms`.)
+pub(crate) fn verify_with<'k>(
+    token: &str,
+    allowed: &[Algorithm],
+    select: &KeySelect<'k>,
+    options: &Options<'_>,
+) -> Result<Verified, JoseError> {
     let parts: Vec<&str> = token.split('.').collect();
     let [protected, payload, signature] = parts[..] else {
         return Err(JoseError::JwsInvalid);
@@ -73,17 +104,10 @@ pub(crate) fn verify(
     let Some(Value::String(alg)) = header.get("alg") else {
         return Err(JoseError::JwsInvalid);
     };
-    let allowed: Vec<Algorithm> = keys.values().map(|key| key.algorithm).collect();
     let Some(algorithm) = Algorithm::from_name(alg).filter(|alg| allowed.contains(alg)) else {
         return Err(JoseError::AlgNotAllowed);
     };
-    // Karaka's resolver: the `kid`'s key, for exactly its algorithm.
-    let key = header
-        .get("kid")
-        .and_then(Value::as_str)
-        .and_then(|kid| keys.get(kid))
-        .filter(|key| key.algorithm == algorithm)
-        .ok_or(JoseError::SignatureVerificationFailed)?;
+    let key = select(&header, algorithm).ok_or(JoseError::SignatureVerificationFailed)?;
     let signature = decode_url(signature).ok_or(JoseError::JwsInvalid)?;
     let message = format!("{protected}.{payload}");
     if !key.verify(message.as_bytes(), &signature) {
@@ -96,7 +120,7 @@ pub(crate) fn verify(
     let payload = decode_url(payload).ok_or(JoseError::JwsInvalid)?;
     let claims = object(&payload).ok_or(JoseError::JwtInvalid)?;
     validate(&claims, options)?;
-    Ok(claims)
+    Ok((header, claims))
 }
 
 fn number(claims: &Map<String, Value>, name: &str) -> Result<Option<f64>, JoseError> {

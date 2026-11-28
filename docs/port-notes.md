@@ -6146,3 +6146,180 @@ Before the question is sent, in `resolveAgent`'s order (`adopt.rs`):
     `session-…`. It needs `KARAKA_TEST_POSTGRES_URL`, so it skipped here:
     the throwaway server is gone.
 - The workspace: 1543 passed and 1 ignored.
+
+## Assessment events
+
+This step ports Play This Life's own `assessment-events` plugin
+(`karaka/plugins/assessment-events/index.mjs`) as
+`karaka-assessment-events`, with its row from `karaka.cordis.yml` and
+`parseWorkerIdentity` from `server/agents/access/credentials.ts`. It
+needed three things in the seams first.
+
+### What the seams gained
+
+- **`tools/execute`** (`karaka-tools`, `around.rs`; dsh: its declaration
+  at `tools/src/index.ts:155`, and `dispatchScheduledExecution`).
+  - `ToolRegistry::on_execute(scope, listener)` returns an
+    `ExecuteRegistration`.
+  - A listener gets the call and an `ExecuteNext`, and resolves to the
+    result: it may run the rest and pass the result on, changed or not,
+    or answer without running it, which skips the tool.
+  - It runs after the gate and the guards. The end of the chain is the
+    dispatch: the tool's lookup, its arguments' check and its run, so a
+    listener sees an unknown tool's or bad arguments' error result, as
+    dsh's sees its normalized failure.
+  - dsh's wrappers may change only `exec.signal`. A Karaka call has no
+    signal, so here a listener only reads the call.
+  - A listener that fails fails the call, `Error: <message>`.
+  - Listeners are global or scoped, filtered by the caller's chain, and
+    run in the order added, the first outermost, as Cordis's waterfall
+    runs them.
+  - Ported from `tools.spec.ts`: "a thrown tool is normalized to an
+    isError result BEFORE a tools/execute listener sees next()", "a
+    tools/execute listener can short-circuit dispatch…", "returns an
+    isError result when a tools/execute listener throws". Added: the
+    order and scope filter, a replaced result, a removed listener, and a
+    call the guards stop. Not ported: the signal cases, result freezing
+    and canonical revalidation, and `additionalContexts`.
+- **`ServiceCredentials::verify(token, service, purpose)`**
+  (`karaka-server-auth`).
+  - The stand-in `FixedServiceCredential` is now built with `signing(ref)`
+    and `accepting(ref)`. It accepts a bearer equal to the accepted
+    reference's value, compared in constant time (server-auth's
+    `equal_secret`), for every service and purpose.
+  - `ServiceCredentialsPlugin::fixed(signs, accepts)`.
+  - Play This Life's `verifyServiceCredential` (ES256
+    `karaka-service+jwt`) waits on the service-token decision (open
+    ends).
+- **A single-key verify** in `karaka-browser-auth`:
+  - `VerificationKey::import(pem, algorithm)` and `verify(token,
+    JwtCheck)`. It returns the protected header and the claims, as
+    jose's `jwtVerify` with a key and `algorithms: [algorithm]`, whatever
+    the `kid`.
+  - The chat verifier and this share `jwt::verify_with`.
+- **`karaka-session-postgres`'s `connection`** module:
+  - `connect(url, tls, application_name)` gives a client and the
+    connection's messages as a stream, notifications among them.
+  - `check_url` applies the store's URL rules: a Postgres URL, verified
+    TLS outside loopback, and no Supabase transaction pooler.
+
+### The plugin
+
+- **Config** (`config.rs`):
+  - `Exact browser origins are required.` for an origins list that is
+    missing, empty, or holds anything whose WHATWG `origin` isn't itself:
+    a path, a trailing slash, a default port, capitals, or a non-HTTP
+    scheme. Something `new URL` refuses is `Invalid URL`, as the
+    plugin's throw.
+  - The strings a credential's claims are compared with are required
+    here (`… needs "applicationId"`). In the plugin a missing one would
+    compare equal to a missing claim.
+- **`parseWorkerIdentity`** (`identity.rs`), exactly:
+  - the regex `^(assessment|memory):([A-Za-z0-9_-]+):([0-9a-f-]{36})$`;
+  - another role is `A <role> attempt identity is required.`;
+  - the key is decoded as Node's lenient `base64url` (a lone last
+    character dropped), read as UTF-8 with replacement, and must encode
+    back to itself, else `Invalid <role> attempt identity.`. That refuses
+    an empty key, a non-canonical encoding, and bytes that aren't UTF-8.
+- **The save's push** (`push.rs`), a global `tools/execute` listener:
+  - after the dispatch, for `mcp__play_this_life__submit_occurrence_assessment`
+    and a result that isn't an error, `takePush` reads the result's JSON;
+  - a truthy `push` is taken out, and the agent gets the receipt alone,
+    its keys in order, before anything can fail;
+  - the push, `JSON.stringify(push)`, goes to the streams of
+    `parseWorkerIdentity(owner.userId, "assessment").playerKey`, the owner
+    from the identity's `ownerOf`;
+  - a failure logs `Assessment push failed. <message>`, and the receipt
+    still goes to the agent.
+
+  The plugin reads each text part of the MCP result. A Karaka result is
+  those parts joined with `\n`, so the whole text is read first (Play This
+  Life's tool returns one part, `JSON.stringify` of the receipt), then
+  each line, since `JSON.stringify` writes no newline. A JSON value that
+  isn't an object is never read as carrying a push.
+- **Streams** (`streams.rs`):
+  - SSE, `content-type: text/event-stream` and `x-accel-buffering: no`;
+  - `: open` first, a `: ` comment every 25 s, and `data: <json>` events;
+  - removed when the client leaves.
+- **`GET /v1/assessment-work`:**
+  - `cache-control: no-store` on every answer;
+  - 405 for another method;
+  - 401 unless the bearer (`/^Bearer ([^\s]+)$/i`) passes
+    `verify(token, "app", "service-api")`;
+  - 503 while the doorbell has never listened;
+  - otherwise the worker's stream, woken with `data: {"work":true}`.
+- **`/karaka/browser/assessments`:**
+  - 403 for an origin not configured, with no CORS headers;
+  - then `access-control-allow-origin`, `vary: Origin` and
+    `cache-control: no-store`;
+  - OPTIONS is 204 with `access-control-allow-methods: GET` and
+    `access-control-allow-headers: authorization`;
+  - 405 for another method;
+  - the events credential, else 401: ES256 with `KARAKA_BROWSER_PUBLIC_KEY`
+    (each written-out `\n` a newline; no key, nothing verifies; a key
+    that doesn't import fails the start), the issuer, the audience
+    `<audience>:events`, `maxTokenAge` 1800, `iat` and `exp` required,
+    then the `kid` equal to `keyId`, `applicationId` and `tenantId` equal
+    to the config's, and a string `userId`, the player;
+  - 429 past 10 streams for one player.
+- **The doorbell** (`doorbell.rs`): one connection, under the store's URL
+  and TLS rules (`urlEnvironment`, the CA from `KARAKA_DATABASE_SSL_CA`
+  or `caFile`, `ssl: false` only on loopback), named
+  `karaka-assessment-events`.
+  - `LISTEN assessment_work`. The first marks it listening, for good;
+    each one after, on a connection made again, wakes every worker, since
+    a notification sent meanwhile was lost.
+  - Each `assessment_work` notification wakes every worker.
+  - A refused connection or `LISTEN` logs `Assessment doorbell is
+    unavailable; retrying in 10 s. <message>` and tries again in 10 s.
+  - A lost connection is made again at once. postgres.js reconnects its
+    `listen` connection silently, with its own backoff; here the same
+    10 s retry follows a reconnect that fails, and logs the same line.
+  - No URL, no doorbell, so the worker route stays 503.
+
+### The binary
+
+- **The row:** `assessment-events` or `@play-this-life/assessment-events`,
+  with the plugin's config, plus `serviceCredential`, optional: the
+  variable whose value the worker's bearer must be, the stand-in
+  verifier's reference. Without it the worker route answers 401.
+- **The stand-in:** one `ServiceCredentialsPlugin::fixed(signs, accepts)`
+  serves both rows, signing with the run policy's `usageCredential` and
+  accepting the assessment row's `serviceCredential`.
+- **Mounting:** the push wrapper is mounted for every command. The routes
+  and the doorbell are mounted under `serve` only, where the webserver
+  is. The plugin connects its doorbell wherever it is mounted; under
+  `chat` or `ask` no worker could connect to it.
+
+### Tests
+
+- **`karaka-tools`, 5:** the `tools/execute` cases above.
+- **`karaka-server-auth`:** the stand-in's test now also verifies: the
+  value it accepts, a wrong one, an empty one, and none configured.
+- **`karaka-assessment-events`, 13:**
+  - unit, 4: `parseWorkerIdentity`, both ways; the exact-origin check;
+    `takePush`;
+  - integration, 9:
+    - origins and preflight;
+    - a stream's headers and `: open`, and eleven refused credentials:
+      the chat audience, another or no kid, another tenant, application
+      or issuer, no `exp`, expired, older than 1800 s, a user that isn't
+      a string, another key;
+    - the 10-stream limit, another player not counted, and a closed
+      stream freeing its place;
+    - the heartbeat at 25 s, on paused time;
+    - the worker route's 405, 401s and 503, then its stream and a wake;
+    - a save through the registry: the agent's result is the receipt with
+      no push, the push reaches the player's stream only, and nothing is
+      logged; then a push that can't be sent, still taken out, with the
+      log line, and a failed save left alone;
+    - a refused doorbell's retry line;
+    - on the database, gated on `KARAKA_TEST_POSTGRES_URL`: a `NOTIFY
+      assessment_work` wakes a worker, another channel doesn't, and after
+      the doorbell's connection is cut, its new `LISTEN` wakes the
+      worker. Not yet run: there was no server.
+- **`karaka` CLI, 1:** `karaka serve` with the row: the worker route's
+  401 and, with no database, 503; the browser route's 403, the chat
+  audience refused, and an events credential's stream with its headers
+  and `: open`. Plus two row mistakes in the plugins parse test.
+- The workspace: 1562 passed and 1 ignored.

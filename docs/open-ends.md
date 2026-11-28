@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-28, after `ask`'s stored runs and `--session-id`.
+Last updated 2026-11-28, after the assessment events.
 
 ## Needs you
 
@@ -37,8 +37,14 @@ Last updated 2026-11-28, after `ask`'s stored runs and `--session-id`.
   (`FixedServiceCredential`), where Play This Life signs a fresh
   `karaka-service+jwt` token per request (`signServiceCredential("karaka",
   "usage")`). An app verifying those tokens refuses it. The signer, once
-  agreed, fills the same seam. (Service tokens between the app and
-  Karaka; Application run policy)
+  agreed, fills the same seam. The assessment worker's route
+  (`/v1/assessment-work`) verifies its caller through the same seam's
+  `verify`: the stand-in accepts one fixed bearer, the value of the row's
+  `serviceCredential` variable, compared in constant time, where Play This
+  Life verifies the app's `service-api` token (`verifyServiceCredential(
+  bearer, "app", "service-api")`), so the app's real worker is refused
+  until then. (Service tokens between the app and Karaka; Application run
+  policy; Assessment events)
 
 ## Small fixes in what is built
 
@@ -136,6 +142,9 @@ Last updated 2026-11-28, after `ask`'s stored runs and `--session-id`.
     under its scope, where no chain reaches it, and anything registered
     globally, which stays live. dsh disposes the preset's scope.
     (Presets, step 2)
+  - the assessment doorbell's connection and its event streams stop only
+    with the process: the plugin's disposer, which ends the connection,
+    has no counterpart; (Assessment events)
   - the run policy's 5-second retry and its turns' timers stop only with
     the process, and with no `session/disposed`, a session's budget stays
     until its turn ends. Its guard, step limit, listener and front
@@ -147,8 +156,8 @@ Last updated 2026-11-28, after `ask`'s stored runs and `--session-id`.
 - **Hooks.** Some exist as small registry ports: request errors, inbox
   signals, the pre-step hook, prompt assembly listeners, the
   user-questions and approval answerer chains, and the tool registry's
-  `tools/pre-execute` gate. Still missing: `tools/execute`,
-  `tools/post-execute`, `agent/turn-stopping`. The pre-step decision has
+  `tools/pre-execute` gate and its `tools/execute` waterfall. Still
+  missing: `tools/post-execute`, `agent/turn-stopping`. The pre-step decision has
   no `startsRequestSeries`, which waits on compaction. (Kernel gaps;
   Skills, step C)
 - **`presentAs` and `tools/result`** in the tool registry aren't ported.
@@ -441,8 +450,8 @@ From Play This Life's plugin list:
 - **Play This Life's own global rows** that `KARAKA_PLUGINS` can't name
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,
-  `application-http`, `browser-auth`, `application-run-policy` and
-  `session-postgres`. Play This
+  `application-http`, `browser-auth`, `application-run-policy`,
+  `assessment-events` and `session-postgres`. Play This
   Life's own file can't be read as it is: it names its plugins by path
   and computes values with `!!js` tags.
 

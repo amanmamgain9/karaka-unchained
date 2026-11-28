@@ -43,9 +43,12 @@
 //! - `persistence.rs`: dsh's persistence and handle contract.
 //! - `plugin.rs`: the plugin.
 //! - `provision.rs`: making the restricted login.
+//! - `connection.rs`: a connection of its own, under the same rules, for
+//!   other plugins.
 
 mod address;
 mod config;
+pub mod connection;
 mod json;
 mod persistence;
 mod plugin;

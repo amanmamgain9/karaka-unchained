@@ -37,6 +37,12 @@
 //!   delivery, with the plugin's config, plus `usageCredential`, the
 //!   environment variable whose value each delivery sends as its bearer: a
 //!   stand-in for Play This Life's signed service token;
+//! - `assessment-events` (`@play-this-life/assessment-events`): the save
+//!   tool's push to its player's browsers, and under `serve`, the two
+//!   event routes and the doorbell, with the plugin's config, plus
+//!   `serviceCredential`, the variable whose value the worker route
+//!   accepts as its bearer: a stand-in for Play This Life's signed
+//!   service token;
 //! - `session-postgres` (`session-persistence-postgres`, the row's id in
 //!   Play This Life, or `@play-this-life/session-postgres`, the plugin's
 //!   package): the sessions kept in Postgres, with the plugin's config, in
@@ -50,6 +56,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use karaka_application_run_policy::RunPolicyConfig;
+use karaka_assessment_events::AssessmentEventsConfig;
 use karaka_browser_auth::{BrowserAuthConfig, BrowserAuthentication};
 use karaka_credentials::CredentialRef;
 use karaka_credentials::EnvCredentials;
@@ -81,6 +88,9 @@ pub struct GlobalPlugins {
     /// The `application-run-policy` row's policy, and the credential
     /// reference its stand-in signer sends.
     pub run_policy: Option<(RunPolicyConfig, CredentialRef)>,
+    /// The `assessment-events` row's config, and the credential reference
+    /// its stand-in verifier accepts.
+    pub assessment_events: Option<(AssessmentEventsConfig, Option<CredentialRef>)>,
     /// The `session-postgres` row's store, and where the row is.
     pub postgres: Option<(PostgresConfig, String)>,
     /// The file, for errors that name it.
@@ -204,6 +214,31 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                     CredentialRef::new(&credential).map_err(|error| format!("{place}: {error}"))?;
                 plugins.run_policy = Some((policy, credential));
             }
+            "assessment-events" | "@play-this-life/assessment-events" => {
+                if plugins.assessment_events.is_some() {
+                    return Err(format!(
+                        "{place}: only one assessment-events row may be given"
+                    ));
+                }
+                let mut keys = karaka_assessment_events::KEYS.to_vec();
+                keys.push("serviceCredential");
+                let map = object(config, &place, &keys)?;
+                let events = AssessmentEventsConfig::from_json(map, &place).map_err(|error| {
+                    if error.starts_with(&place) {
+                        error
+                    } else {
+                        format!("{place}: {error}")
+                    }
+                })?;
+                // A stand-in for Play This Life's signed service token.
+                let credential = match string(map, "serviceCredential", &place)? {
+                    Some(name) => Some(
+                        CredentialRef::new(&name).map_err(|error| format!("{place}: {error}"))?,
+                    ),
+                    None => None,
+                };
+                plugins.assessment_events = Some((events, credential));
+            }
             "session-postgres"
             | "session-persistence-postgres"
             | "@play-this-life/session-postgres" => {
@@ -227,7 +262,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy and session-postgres"
+                     application-run-policy, assessment-events and session-postgres"
                 ));
             }
         }
@@ -417,7 +452,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy and session-postgres",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events and session-postgres",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),
@@ -482,6 +517,14 @@ mod tests {
             (
                 "- name: application-run-policy\n  config: { applicationId: app, usageUrl: 'http://127.0.0.1:1/u', maxSteps: 1, maxDurationMs: 1, applicationTools: [], requestIdTools: [] }\n".to_owned(),
                 "plugins.yml: plugin 1 (application-run-policy) needs \"usageCredential\", the variable whose value usage deliveries send as their bearer",
+            ),
+            (
+                "- name: assessment-events\n  config: { applicationId: a, tenantId: t, issuer: i, audience: au, keyId: k, origins: ['https://app.example/'] }\n".to_owned(),
+                "plugins.yml: plugin 1 (assessment-events): Exact browser origins are required.",
+            ),
+            (
+                "- name: assessment-events\n  config: { tenantId: t, issuer: i, audience: au, keyId: k, origins: ['https://app.example'] }\n".to_owned(),
+                "plugins.yml: plugin 1 (assessment-events) needs \"applicationId\"",
             ),
             (
                 "- name: application-run-policy\n  config: { usageUrl: x }\n".to_owned(),

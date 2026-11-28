@@ -8,6 +8,7 @@ use karaka_model::{ToolCall, ToolSchema};
 use karaka_scope::{ScopeChain, ScopeKey, ScopedLayers};
 use serde_json::{Map, Value};
 
+use crate::around::{Around, ExecuteListener, ExecuteNext, ExecuteRegistration};
 use crate::gate::{
     Gate, Passage, PreExecuteListener, PreExecuteRegistration, ToolApproval, ToolExecution, pass,
 };
@@ -63,6 +64,8 @@ pub struct ToolRegistry {
     layers: Arc<RwLock<Layers>>,
     /// The `tools/pre-execute` listeners and the approval seam.
     gate: Gate,
+    /// The `tools/execute` listeners.
+    around: Around,
 }
 
 #[derive(Default)]
@@ -430,6 +433,18 @@ impl ToolRegistry {
         }
     }
 
+    /// Adds `listener` at the end of the `tools/execute` chain, around the
+    /// dispatch: for every call when `scope` is `None`, or for the calls of
+    /// the agents whose chain holds `scope` (`around.rs`). (dsh: a
+    /// `tools/execute` listener.)
+    pub fn on_execute(
+        &self,
+        scope: Option<&ScopeKey>,
+        listener: Arc<dyn ExecuteListener>,
+    ) -> ExecuteRegistration {
+        self.around.listen(scope, listener)
+    }
+
     /// Makes `approval` the seam an `ask` decision goes through, in place of
     /// any before. Without one, an `ask` is denied. (dsh: the `approval`
     /// service, which the registry takes when it is there.)
@@ -487,13 +502,16 @@ impl ToolRegistry {
     ///    admit, and an `ask` resolved through the approval seam
     ///    (`gate.rs`). It sees every call, an unknown name's and bad
     ///    arguments' too.
-    /// 3. A name the caller doesn't see is an error result.
-    /// 4. For a tool whose arguments the registry checks, arguments that
+    /// 3. The guards, which may only deny (`guard.rs`). Then the
+    ///    `tools/execute` listeners wrap the rest, the dispatch
+    ///    (`around.rs`):
+    /// 4. A name the caller doesn't see is an error result.
+    /// 5. For a tool whose arguments the registry checks, arguments that
     ///    aren't a JSON object, or that don't fit its parameters, are an
     ///    error result: `Error: invalid arguments: ` and every violation,
     ///    joined by `; `, as dsh's `ToolArgsError` shows. A raw tool gets
     ///    them as they are.
-    /// 5. The tool runs.
+    /// 6. The tool runs.
     ///
     /// The tool is looked up when the call starts, through the caller's
     /// view. dsh looks it up after the gate, so a tool registered while the
@@ -520,6 +538,7 @@ impl ToolRegistry {
         let chain = self.gate.chain(&viewer);
         let approval = self.gate.approval();
         let layers = Arc::clone(&self.layers);
+        let around = self.around.clone();
         // The block owns everything, so the future `execute` returns can
         // borrow the tool for as long as the call runs.
         Box::pin(async move {
@@ -534,35 +553,47 @@ impl ToolRegistry {
             if let Some(reason) = guard_reason(&layers, &viewer, &execution) {
                 return ToolOutput::error(format!("Error: {reason}"));
             }
-            let Some((tool, parameters)) = found else {
-                return unknown_tool(&execution.name);
+            // The dispatch: what the end of the `tools/execute` chain runs.
+            let dispatch = || -> ToolFuture<'_> {
+                let execution = &execution;
+                let found = &found;
+                Box::pin(async move {
+                    let Some((tool, parameters)) = found else {
+                        return unknown_tool(&execution.name);
+                    };
+                    // A tool that checks its own arguments gets them as
+                    // they are, as dsh hands a raw definition any JSON value.
+                    if parameters.is_some() && !execution.arguments.is_object() {
+                        return invalid_arguments();
+                    }
+                    if let Some(parameters) = parameters {
+                        let violations = validate(parameters, &execution.arguments, "");
+                        if !violations.is_empty() {
+                            return ToolOutput::error(format!(
+                                "Error: invalid arguments: {}",
+                                violations.join("; ")
+                            ));
+                        }
+                    }
+                    let run = ToolRun {
+                        call_id: execution.call_id.clone(),
+                        name: execution.name.clone(),
+                        agent: execution.agent.clone(),
+                    };
+                    tool.execute(execution.arguments.clone(), run).await
+                })
             };
-            let ToolExecution {
-                call_id,
-                name,
-                arguments,
-                agent,
-            } = execution;
-            // A tool that checks its own arguments gets them as they are,
-            // as dsh hands a raw definition any JSON value.
-            if parameters.is_some() && !arguments.is_object() {
-                return invalid_arguments();
+            let listeners = around.chain(&viewer);
+            if listeners.is_empty() {
+                return dispatch().await;
             }
-            if let Some(parameters) = parameters {
-                let violations = validate(&parameters, &arguments, "");
-                if !violations.is_empty() {
-                    return ToolOutput::error(format!(
-                        "Error: invalid arguments: {}",
-                        violations.join("; ")
-                    ));
-                }
+            match ExecuteNext::new(&listeners, &execution, &dispatch)
+                .run()
+                .await
+            {
+                Ok(output) => output,
+                Err(error) => ToolOutput::error(format!("Error: {error}")),
             }
-            let run = ToolRun {
-                call_id,
-                name,
-                agent,
-            };
-            tool.execute(arguments, run).await
         })
     }
 

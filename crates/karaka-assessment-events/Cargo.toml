@@ -1,0 +1,39 @@
+[package]
+name = "karaka-assessment-events"
+description = "Play This Life's assessment events: the save tool's push to its player's browsers, and the assessment worker's doorbell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+karaka-kernel.workspace = true
+# The wrapper around the save tool's dispatch.
+karaka-tools.workspace = true
+# Whose browser a save's push goes to.
+karaka-identity.workspace = true
+karaka-session.workspace = true
+# The two routes, and their event streams.
+karaka-webserver.workspace = true
+http.workspace = true
+bytes.workspace = true
+# The worker's service credential, and the browser's events credential.
+karaka-server-auth.workspace = true
+karaka-browser-auth.workspace = true
+# The doorbell's connection, under the session store's URL and TLS rules.
+karaka-session-postgres.workspace = true
+futures-util.workspace = true
+# A save's receipt and push are JSON, keys kept in their order.
+serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+karaka-agent.workspace = true
+karaka-model.workspace = true
+karaka-credentials.workspace = true
+karaka-system-prompt.workspace = true
+ring = "0.17"
+http-body-util.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "net", "io-util", "test-util"] }
+tokio-postgres = { version = "=0.7.18", default-features = false, features = ["runtime"] }

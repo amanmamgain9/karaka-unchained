@@ -51,6 +51,8 @@ const VARIABLES: &[&str] = &[
     "APP_CHAT",
     "APP_TOOLS",
     "APP_USAGE",
+    "APP_SERVICE",
+    "KARAKA_BROWSER_PUBLIC_KEY",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_THINKING_DISPLAY",
@@ -2863,6 +2865,157 @@ fn a_run_policy_posts_an_owned_chats_usage() {
     assert_eq!(posted.len(), 1);
     let record: Value = serde_json::from_str(body(&posted[0])).unwrap();
     assert_eq!(record["chatId"], "ask");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sends one request to `origin` and reads the status line and headers,
+/// and as much of the body as arrives in `wait`.
+fn request_once(origin: &str, request: &str, wait: std::time::Duration) -> String {
+    let mut socket = TcpStream::connect(origin).unwrap();
+    socket.set_read_timeout(Some(wait)).unwrap();
+    socket.write_all(request.as_bytes()).unwrap();
+    let mut got = Vec::new();
+    let mut buffer = [0u8; 4096];
+    while let Ok(n) = socket.read(&mut buffer) {
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buffer[..n]);
+    }
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+// `serve` with an assessment-events row mounts its two routes: the worker's
+// behind the stand-in service credential, refused while no doorbell
+// listens, and the browsers' behind an origin and an events credential.
+#[test]
+fn serve_mounts_the_assessment_routes() {
+    use std::io::BufRead;
+
+    let (key, pem) = browser_key();
+    let dir = scratch("assessment");
+    let plugins = dir.join("plugins.yml");
+    std::fs::write(
+        &plugins,
+        "- id: assessment-events\n  config:\n    applicationId: app\n    tenantId: tenant\n    issuer: https://app.example\n    audience: karaka\n    keyId: browser-1\n    origins: [https://app.example]\n    serviceCredential: APP_SERVICE\n",
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_karaka"));
+    command
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in VARIABLES {
+        command.env_remove(name);
+    }
+    let nowhere = std::env::temp_dir().join(format!("karaka-cli-no-skills-{}", std::process::id()));
+    for name in ["DSH_HOME", "DSH_AGENTS_HOME", "DSH_BUNDLED_SKILL_DIR"] {
+        command.env(name, nowhere.join(name));
+    }
+    command
+        .env("ANTHROPIC_API_KEY", "test-key")
+        .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+        .env("KARAKA_PORT", "0")
+        .env("KARAKA_PLUGINS", &plugins)
+        .env("APP_SERVICE", "worker-secret")
+        .env("KARAKA_BROWSER_PUBLIC_KEY", pem.replace('\n', "\\n"));
+    let mut child = command.spawn().expect("the binary runs");
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let origin = line
+        .trim()
+        .strip_prefix("karaka: listening on http://")
+        .unwrap_or_else(|| panic!("{line:?}"))
+        .to_owned();
+    let get = |path: &str, headers: &str| {
+        request_once(
+            &origin,
+            &format!("GET {path} HTTP/1.1\r\nHost: x\r\n{headers}Connection: close\r\n\r\n"),
+            std::time::Duration::from_millis(500),
+        )
+    };
+    let work = get("/v1/assessment-work", "");
+    assert!(work.starts_with("HTTP/1.1 401 "), "{work}");
+    assert!(
+        work.to_ascii_lowercase()
+            .contains("cache-control: no-store"),
+        "{work}"
+    );
+    // No database: the doorbell never listens.
+    let work = get(
+        "/v1/assessment-work",
+        "Authorization: Bearer worker-secret\r\n",
+    );
+    assert!(work.starts_with("HTTP/1.1 503 "), "{work}");
+    let forbidden = get(
+        "/karaka/browser/assessments",
+        "Origin: https://evil.example\r\n",
+    );
+    assert!(forbidden.starts_with("HTTP/1.1 403 "), "{forbidden}");
+    // The events credential: the chat credential's shape, its own audience.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token = |audience: &str| {
+        use karaka_browser_auth::encode_url;
+        let claims = serde_json::json!({
+            "applicationId": "app", "tenantId": "tenant", "userId": "player",
+            "iss": "https://app.example", "aud": audience, "iat": now, "exp": now + 300,
+        });
+        let message = format!(
+            "{}.{}",
+            encode_url(
+                serde_json::json!({ "alg": "ES256", "kid": "browser-1" })
+                    .to_string()
+                    .as_bytes()
+            ),
+            encode_url(claims.to_string().as_bytes())
+        );
+        let signature = key
+            .sign(&ring::rand::SystemRandom::new(), message.as_bytes())
+            .unwrap();
+        format!("{message}.{}", encode_url(signature.as_ref()))
+    };
+    let chat_audience = get(
+        "/karaka/browser/assessments",
+        &format!(
+            "Origin: https://app.example\r\nAuthorization: Bearer {}\r\n",
+            token("karaka")
+        ),
+    );
+    assert!(
+        chat_audience.starts_with("HTTP/1.1 401 "),
+        "{chat_audience}"
+    );
+    let stream = get(
+        "/karaka/browser/assessments",
+        &format!(
+            "Origin: https://app.example\r\nAuthorization: Bearer {}\r\n",
+            token("karaka:events")
+        ),
+    );
+    assert!(stream.starts_with("HTTP/1.1 200 "), "{stream}");
+    let lower = stream.to_ascii_lowercase();
+    assert!(
+        lower.contains("content-type: text/event-stream"),
+        "{stream}"
+    );
+    assert!(lower.contains("x-accel-buffering: no"), "{stream}");
+    assert!(
+        lower.contains("access-control-allow-origin: https://app.example"),
+        "{stream}"
+    );
+    assert!(stream.contains(": open\n\n"), "{stream}");
+
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    assert!(child.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

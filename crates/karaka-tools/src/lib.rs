@@ -6,13 +6,15 @@
 //! before the tool runs, with dsh's validator (`json_schema.rs`), after the
 //! gate, which lets policy listeners allow, deny, cancel, or ask for
 //! approval first (`gate.rs`), and after the guards, which can only deny
-//! (`guard.rs`).
+//! (`guard.rs`). Listeners around the dispatch may wrap it, or answer for
+//! it (`around.rs`).
 //!
 //! It is kept much smaller than dsh's. A tool here is a schema and an async
 //! function from parsed arguments to model-facing text. dsh's tools also
 //! declare an output schema, presentation views for a UI, timeouts,
 //! concurrency and approval policy; none of those exist yet.
 
+mod around;
 mod gate;
 mod guard;
 pub mod json_schema;
@@ -20,6 +22,7 @@ mod plugin;
 mod registry;
 mod tool;
 
+pub use around::{ExecuteError, ExecuteFuture, ExecuteListener, ExecuteNext, ExecuteRegistration};
 pub use gate::{
     DisplayReason, PreExecuteError, PreExecuteFuture, PreExecuteListener, PreExecuteNext,
     PreExecuteRegistration, PreToolDecision, ToolApproval, ToolApprovalFuture, ToolApprovalOutcome,

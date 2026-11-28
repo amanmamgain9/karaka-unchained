@@ -84,6 +84,7 @@ karaka-session-query = { path = "crates/karaka-session-query" }
 karaka-transport-http = { path = "crates/karaka-transport-http" }
 karaka-browser-auth = { path = "crates/karaka-browser-auth" }
 karaka-application-run-policy = { path = "crates/karaka-application-run-policy" }
+karaka-assessment-events = { path = "crates/karaka-assessment-events" }
 # Implementations. Only the `karaka` binary names these.
 karaka-anthropic = { path = "crates/karaka-anthropic" }
 karaka-openai = { path = "crates/karaka-openai" }

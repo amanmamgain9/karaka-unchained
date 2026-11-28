@@ -135,6 +135,18 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        names the variable whose value each post sends
                        as its bearer, a stand-in for Play This Life's
                        signed service token
+  assessment-events    Play This Life's assessment pushes: the save
+                       tool's push goes to its player's browsers and is
+                       taken out of what the agent reads. Under serve,
+                       GET /karaka/browser/assessments streams them to a
+                       browser from one of origins, with an events
+                       credential (ES256, KARAKA_BROWSER_PUBLIC_KEY;
+                       applicationId, tenantId, issuer, audience, keyId),
+                       and GET /v1/assessment-work rings the worker when
+                       the database (urlEnvironment, caFile, ssl) sends
+                       NOTIFY assessment_work. serviceCredential names the
+                       variable whose value the worker's bearer must be,
+                       a stand-in for Play This Life's service token
   session-postgres     chat's and serve's sessions in Postgres, in Play
                        This Life's tables, in place of KARAKA_SESSIONS
                        (never both): urlEnvironment (KARAKA_DATABASE_URL),
