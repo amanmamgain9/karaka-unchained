@@ -8,9 +8,15 @@
 //!
 //! Not ported:
 //!
-//! - "keeps final-result observers synchronous" and the other "scoped
-//!   execution dispatch" cases: guards, `tools/result` observers and
-//!   argument snapshots aren't ported (see open ends).
+//! The guard cases of "scoped execution dispatch" are at the end:
+//! "applies scoped guards after pre-execute…", "composes global guards
+//! monotonically…", "live-iterates a guard registered by an earlier
+//! guard", "defers a scoped guard that replaces the last guard in its
+//! generation", and the guard half of "shares one token…".
+//!
+//! - "keeps final-result observers synchronous" and the rest of "scoped
+//!   execution dispatch": `tools/result` observers, execution tokens and
+//!   frozen argument snapshots aren't ported (see open ends).
 //! - "disposing the scope unwinds its registrations": the kernel unloads no
 //!   plugin and a tool is never removed. A restriction is, and
 //!   `restrictions_intersect_and_lift_one_by_one` lifts one.
@@ -18,16 +24,17 @@
 //!   restriction is moved into the registry, so the caller can't change it
 //!   afterwards.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use karaka_agent::{Agent, FrameListener, FrameListeners, FrameSubscription, InboxError, WhenIdle};
 use karaka_model::{ToolCall, ToolSchema};
 use karaka_scope::{PresetId, ScopeChain, ScopeKey};
 use karaka_session::{CancelCause, SessionId, UserMessage};
 use karaka_tools::{
-    PreExecuteFuture, PreExecuteListener, PreExecuteNext, PreToolDecision, RestrictionRegistration,
-    Tool, ToolExecution, ToolFuture, ToolOutput, ToolRegistry, ToolRegistryError, ToolRestriction,
-    ToolRun,
+    GuardRegistration, PreExecuteFuture, PreExecuteListener, PreExecuteNext, PreToolDecision,
+    RestrictionRegistration, Tool, ToolExecution, ToolFuture, ToolGuard, ToolOutput, ToolRegistry,
+    ToolRegistryError, ToolRestriction, ToolRun,
 };
 use serde_json::Value;
 
@@ -578,4 +585,231 @@ async fn a_removed_tool_is_gone_from_every_view() {
         Vec::<String>::new()
     );
     assert_eq!(names(&registry, &chain_of(&a)), ["bash"]);
+}
+
+/// A tool that counts its runs, answering `ran:<name>`.
+struct Counted {
+    name: String,
+    runs: Arc<AtomicUsize>,
+}
+
+impl Tool for Counted {
+    fn schema(&self) -> ToolSchema {
+        Named {
+            name: self.name.clone(),
+            reply: String::new(),
+        }
+        .schema()
+    }
+
+    fn execute<'a>(&'a self, _: Value, _: ToolRun) -> ToolFuture<'a> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move { ToolOutput::ok(format!("ran:{}", self.name)) })
+    }
+}
+
+fn counted(name: &str) -> (Arc<dyn Tool>, Arc<AtomicUsize>) {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let tool = Arc::new(Counted {
+        name: name.into(),
+        runs: Arc::clone(&runs),
+    });
+    (tool, runs)
+}
+
+fn guard(
+    check: impl Fn(&ToolExecution) -> Option<String> + Send + Sync + 'static,
+) -> Arc<dyn ToolGuard> {
+    Arc::new(check)
+}
+
+/// Allows without asking the rest of the chain.
+struct AllowAll;
+
+impl PreExecuteListener for AllowAll {
+    fn decide<'a>(&'a self, _: &'a ToolExecution, _: PreExecuteNext<'a>) -> PreExecuteFuture<'a> {
+        Box::pin(async { Ok(PreToolDecision::Allow) })
+    }
+}
+
+/// Denies everything.
+struct DenyAll;
+
+impl PreExecuteListener for DenyAll {
+    fn decide<'a>(&'a self, _: &'a ToolExecution, _: PreExecuteNext<'a>) -> PreExecuteFuture<'a> {
+        Box::pin(async {
+            Ok(PreToolDecision::Deny {
+                reason: "listener denial".into(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn scoped_guards_run_after_the_gate_and_lift_one_by_one() {
+    let registry = ToolRegistry::new();
+    let a = agent("a");
+    let other = agent("other");
+    let (tool, runs) = counted("t");
+    let _t = registry.register(tool).unwrap();
+    let terminal = || guard(|_| Some("terminal policy".into()));
+    let first = registry.guard(Some(&session("a")), terminal());
+    let second = registry.guard(Some(&session("a")), terminal());
+    // A listener that allows outright can't get past a guard.
+    let _allow = registry.on_pre_execute(Some(&session("a")), Arc::new(AllowAll));
+
+    assert_eq!(
+        run(&registry, "t", Some(&a)).await,
+        "Error: terminal policy"
+    );
+    assert_eq!(run(&registry, "t", Some(&other)).await, "ran:t");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    first.remove();
+    assert_eq!(
+        run(&registry, "t", Some(&a)).await,
+        "Error: terminal policy"
+    );
+    // dsh disposes the scope; here its last guard is removed.
+    second.remove();
+    assert_eq!(run(&registry, "t", Some(&a)).await, "ran:t");
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn global_guards_compose_one_abstaining_and_a_later_denying() {
+    let registry = ToolRegistry::new();
+    let (tool, runs) = counted("t");
+    let _t = registry.register(tool).unwrap();
+    let _abstains = registry.guard(None, guard(|_| None));
+    let _denies = registry.guard(None, guard(|_| Some("global denial".into())));
+    assert_eq!(run(&registry, "t", None).await, "Error: global denial");
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_guard_added_by_an_earlier_guard_runs_in_the_same_call() {
+    let registry = Arc::new(ToolRegistry::new());
+    let _t = registry.register(tool("t")).unwrap();
+    let calls = Arc::new(Mutex::new(Vec::<&str>::new()));
+    let weak: Weak<ToolRegistry> = Arc::downgrade(&registry);
+    let added = AtomicUsize::new(0);
+    let seen = Arc::clone(&calls);
+    let _first = registry.guard(
+        None,
+        guard(move |_| {
+            seen.lock().unwrap().push("first");
+            if added.fetch_add(1, Ordering::SeqCst) == 0 {
+                let late = Arc::clone(&seen);
+                let _late = weak.upgrade().unwrap().guard(
+                    None,
+                    guard(move |_| {
+                        late.lock().unwrap().push("late");
+                        Some("late denial".into())
+                    }),
+                );
+            }
+            None
+        }),
+    );
+    assert_eq!(run(&registry, "t", None).await, "Error: late denial");
+    assert_eq!(*calls.lock().unwrap(), ["first", "late"]);
+}
+
+#[tokio::test]
+async fn a_guard_replacing_its_layers_last_waits_for_the_next_call() {
+    let registry = Arc::new(ToolRegistry::new());
+    let a = agent("a");
+    let _t = registry.register(tool("t")).unwrap();
+    let _sibling = registry
+        .register_in(Some(&session("a")), tool("scope_sibling"))
+        .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::<&str>::new()));
+    let own: Arc<Mutex<Option<GuardRegistration>>> = Arc::default();
+    let weak: Weak<ToolRegistry> = Arc::downgrade(&registry);
+    let (seen, lift) = (Arc::clone(&calls), Arc::clone(&own));
+    let registration = registry.guard(
+        Some(&session("a")),
+        guard(move |_| {
+            seen.lock().unwrap().push("first");
+            if let Some(registration) = lift.lock().unwrap().take() {
+                registration.remove();
+            }
+            let replacement = Arc::clone(&seen);
+            let _replacement = weak.upgrade().unwrap().guard(
+                Some(&session("a")),
+                guard(move |_| {
+                    replacement.lock().unwrap().push("replacement");
+                    Some("replacement denial".into())
+                }),
+            );
+            None
+        }),
+    );
+    *own.lock().unwrap() = Some(registration);
+
+    assert_eq!(run(&registry, "t", Some(&a)).await, "ran:t");
+    assert_eq!(*calls.lock().unwrap(), ["first"]);
+    assert_eq!(
+        run(&registry, "t", Some(&a)).await,
+        "Error: replacement denial"
+    );
+    assert_eq!(*calls.lock().unwrap(), ["first", "replacement"]);
+}
+
+#[tokio::test]
+async fn a_guard_sees_the_call_and_denies_only_what_it_names() {
+    let registry = ToolRegistry::new();
+    let a = agent("a");
+    let (safe, safe_runs) = counted("safe");
+    let (danger, danger_runs) = counted("danger");
+    let _safe = registry.register(safe).unwrap();
+    let _danger = registry.register(danger).unwrap();
+    let _guard = registry.guard(
+        Some(&session("a")),
+        guard(|call| (call.name == "danger").then(|| "danger denied".into())),
+    );
+    assert_eq!(
+        run(&registry, "danger", Some(&a)).await,
+        "Error: danger denied"
+    );
+    assert_eq!(run(&registry, "safe", Some(&a)).await, "ran:safe");
+    assert_eq!(safe_runs.load(Ordering::SeqCst), 1);
+    assert_eq!(danger_runs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn guards_run_only_after_an_allow_and_reach_through_a_preset() {
+    let registry = ToolRegistry::new();
+    let _t = registry.register(tool("t")).unwrap();
+    let checked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&checked);
+    let _guard = registry.guard(
+        Some(&preset("coach")),
+        guard(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Some("preset denial".into())
+        }),
+    );
+    let coached = in_preset(Some("coach"), "s");
+    // A session under the preset is guarded; one outside it isn't.
+    assert_eq!(
+        run(&registry, "t", Some(&coached)).await,
+        "Error: preset denial"
+    );
+    assert_eq!(run(&registry, "t", Some(&agent("s2"))).await, "ran:t");
+    // A listener's denial comes first, and the guard never runs.
+    let deny = registry.on_pre_execute(None, Arc::new(DenyAll));
+    assert_eq!(
+        run(&registry, "t", Some(&coached)).await,
+        "Error: listener denial"
+    );
+    assert_eq!(checked.load(Ordering::SeqCst), 1);
+    deny.remove();
+    // The global guards come before the scopes'.
+    let _global = registry.guard(None, guard(|_| Some("global first".into())));
+    assert_eq!(
+        run(&registry, "t", Some(&coached)).await,
+        "Error: global first"
+    );
 }

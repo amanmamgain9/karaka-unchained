@@ -32,6 +32,11 @@
 //!   credential an environment variable's name, read at every use;
 //! - `mcp-application` (`@karaka-ai/mcp-application`): one application's
 //!   endpoint, with Karaka's config;
+//! - `application-run-policy` (`@play-this-life/application-run-policy`):
+//!   Play This Life's bounds on an application's sessions, and its usage
+//!   delivery, with the plugin's config, plus `usageCredential`, the
+//!   environment variable whose value each delivery sends as its bearer: a
+//!   stand-in for Play This Life's signed service token;
 //! - `session-postgres` (`session-persistence-postgres`, the row's id in
 //!   Play This Life, or `@play-this-life/session-postgres`, the plugin's
 //!   package): the sessions kept in Postgres, with the plugin's config, in
@@ -44,7 +49,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use karaka_application_run_policy::RunPolicyConfig;
 use karaka_browser_auth::{BrowserAuthConfig, BrowserAuthentication};
+use karaka_credentials::CredentialRef;
 use karaka_credentials::EnvCredentials;
 use karaka_mcp_application::{ApplicationCatalog, ApplicationConfig};
 use karaka_mcp_client::McpServerConfig;
@@ -71,6 +78,9 @@ pub struct GlobalPlugins {
     pub transport: Option<TransportConfig>,
     /// The `browser-auth` row's verifier.
     pub browser_auth: Option<BrowserAuthConfig>,
+    /// The `application-run-policy` row's policy, and the credential
+    /// reference its stand-in signer sends.
+    pub run_policy: Option<(RunPolicyConfig, CredentialRef)>,
     /// The `session-postgres` row's store, and where the row is.
     pub postgres: Option<(PostgresConfig, String)>,
     /// The file, for errors that name it.
@@ -174,6 +184,26 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 plugins.browser_auth = Some(config);
                 browser_auth_at = Some(place);
             }
+            "application-run-policy" | "@play-this-life/application-run-policy" => {
+                if plugins.run_policy.is_some() {
+                    return Err(format!(
+                        "{place}: only one application-run-policy row may be given"
+                    ));
+                }
+                let mut keys = karaka_application_run_policy::KEYS.to_vec();
+                keys.push("usageCredential");
+                let map = object(config, &place, &keys)?;
+                let policy =
+                    RunPolicyConfig::from_json(map).map_err(|error| format!("{place}: {error}"))?;
+                // A stand-in for Play This Life's signed service token.
+                let credential = string(map, "usageCredential", &place)?.ok_or(format!(
+                    "{place} needs \"usageCredential\", the variable whose value usage \
+                     deliveries send as their bearer"
+                ))?;
+                let credential =
+                    CredentialRef::new(&credential).map_err(|error| format!("{place}: {error}"))?;
+                plugins.run_policy = Some((policy, credential));
+            }
             "session-postgres"
             | "session-persistence-postgres"
             | "@play-this-life/session-postgres" => {
@@ -196,8 +226,8 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
             other => {
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
-                     application-catalog, server-auth, mcp-application, application-http, browser-auth \
-                     and session-postgres"
+                     application-catalog, server-auth, mcp-application, application-http, browser-auth, \
+                     application-run-policy and session-postgres"
                 ));
             }
         }
@@ -387,7 +417,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth and session-postgres",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy and session-postgres",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),
@@ -444,6 +474,18 @@ mod tests {
             (
                 "- name: browser-auth\n  config: { applicationId: app, issuer: i, audience: a, maxTokenAgeSeconds: 60, keys: [{ id: k, algorithm: ES256, publicKey: invalid }] }\n".to_owned(),
                 "plugins.yml: plugin 1 (browser-auth): browser-auth: key \"k\": \"spki\" must be SPKI formatted string",
+            ),
+            (
+                "- name: application-run-policy\n  config: { applicationId: app, usageUrl: 'http://127.0.0.1:1/u', maxSteps: 0, maxDurationMs: 1, applicationTools: [], requestIdTools: [], usageCredential: U }\n".to_owned(),
+                "plugins.yml: plugin 1 (application-run-policy): Invalid maxSteps.",
+            ),
+            (
+                "- name: application-run-policy\n  config: { applicationId: app, usageUrl: 'http://127.0.0.1:1/u', maxSteps: 1, maxDurationMs: 1, applicationTools: [], requestIdTools: [] }\n".to_owned(),
+                "plugins.yml: plugin 1 (application-run-policy) needs \"usageCredential\", the variable whose value usage deliveries send as their bearer",
+            ),
+            (
+                "- name: application-run-policy\n  config: { usageUrl: x }\n".to_owned(),
+                "plugins.yml: plugin 1 (application-run-policy): Application policy configuration is incomplete.",
             ),
             (
                 "- id: session-persistence-postgres\n- name: session-postgres\n".to_owned(),

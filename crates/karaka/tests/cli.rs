@@ -50,6 +50,7 @@ const VARIABLES: &[&str] = &[
     // The credential references the application tests' plugin files name.
     "APP_CHAT",
     "APP_TOOLS",
+    "APP_USAGE",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_THINKING_DISPLAY",
@@ -2554,6 +2555,81 @@ fn serve_drives_a_browser_chat_over_the_socket() {
     assert!(status.success(), "{rest}");
     let sent = model.join().expect("the model ran");
     assert!(sent[0].contains("Hi from the browser"), "{}", sent[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// With an application-run-policy row, a chat its application owns posts
+// each answer's usage to the usage endpoint, with the stand-in bearer, as
+// the turn is stored; accounting and identity only, never what was said.
+#[test]
+fn a_run_policy_posts_an_owned_chats_usage() {
+    let (usage_address, usage) = serve(vec![http_response("200 OK", &[], "")]);
+    let dir = scratch("run-policy");
+    let plugins = dir.join("plugins.yml");
+    std::fs::write(
+        &plugins,
+        format!(
+            "- id: application-run-policy\n  config:\n    applicationId: app\n    usageUrl: http://{usage_address}/api/agent/usage\n    maxSteps: 5\n    maxDurationMs: 60000\n    applicationTools: []\n    requestIdTools: []\n    usageCredential: APP_USAGE\n"
+        ),
+    )
+    .unwrap();
+    let (address, server) = serve(vec![streamed(&anthropic_text("Counted."))]);
+    let mut env = owned_by("app");
+    env.extend([
+        ("ANTHROPIC_API_KEY", "test-key".to_owned()),
+        ("ANTHROPIC_BASE_URL", format!("http://{address}")),
+        ("KARAKA_PLUGINS", plugins.display().to_string()),
+        ("APP_USAGE", "stand-in-token".to_owned()),
+    ]);
+    let output = karaka(&["chat"], &env, "a private thought\n");
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(text(&output.stdout), "Counted.\n");
+    server.join().unwrap();
+    let posted = usage.join().unwrap();
+    assert_eq!(posted.len(), 1);
+    let request = posted[0].to_ascii_lowercase();
+    assert!(
+        request.starts_with("post /api/agent/usage http/1.1\r\n"),
+        "{request}"
+    );
+    assert!(
+        request.contains("\r\nauthorization: bearer stand-in-token\r\n"),
+        "{request}"
+    );
+    assert!(
+        request.contains("\r\ncontent-type: application/json\r\n"),
+        "{request}"
+    );
+    let record: Value = serde_json::from_str(body(&posted[0])).unwrap();
+    let keys: Vec<&str> = record
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "applicationId",
+            "tenantId",
+            "userId",
+            "chatId",
+            "eventSequence",
+            "sourceKind",
+            "turn",
+            "step",
+            "usage"
+        ]
+    );
+    assert_eq!(record["applicationId"], "app");
+    assert_eq!(record["tenantId"], "tenant");
+    assert_eq!(record["userId"], "user");
+    assert_eq!(record["chatId"], "chat");
+    assert_eq!(record["sourceKind"], "assistant");
+    assert_eq!(record["usage"]["inputTokens"], 40);
+    assert!(!posted[0].contains("private thought") && !posted[0].contains("Counted"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

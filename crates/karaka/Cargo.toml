@@ -78,6 +78,8 @@ karaka-session-jsonl.workspace = true
 # Or in Postgres, with a session-postgres row in `KARAKA_PLUGINS`, and
 # `provision-postgres`, which makes the restricted login it signs in as.
 karaka-session-postgres.workspace = true
+# Play This Life's run policy, from an application-run-policy row.
+karaka-application-run-policy.workspace = true
 # The arguments a tool takes.
 serde_json.workspace = true
 # Writes the time `current_time` answers with.

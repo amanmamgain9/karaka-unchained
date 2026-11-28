@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-28, after session storage in Postgres.
+Last updated 2026-11-28, after the application run policy.
 
 ## Needs you
 
@@ -36,7 +36,14 @@ Last updated 2026-11-28, after session storage in Postgres.
 - **Service tokens between the app and Karaka.** The proposed changes to
   `@karaka-ai/server-auth`, the SDK and `delegated-access` need your
   approval under founder-game-todo's `AGENTS.md`. Nothing has been
-  changed. (Service tokens between the app and Karaka)
+  changed. Until then, the run policy's usage deliveries send a **stand-in**:
+  one fixed bearer, the value of the row's `usageCredential` variable,
+  through `karaka-server-auth`'s `ServiceCredentials` seam
+  (`FixedServiceCredential`), where Play This Life signs a fresh
+  `karaka-service+jwt` token per request (`signServiceCredential("karaka",
+  "usage")`). An app verifying those tokens refuses it. The signer, once
+  agreed, fills the same seam. (Service tokens between the app and
+  Karaka; Application run policy)
 
 ## Small fixes in what is built
 
@@ -82,6 +89,18 @@ Last updated 2026-11-28, after session storage in Postgres.
   logger, and the Postgres plugin logs `Karaka session background drain
   failed; buffered events retained.` (Durable sessions; Session storage
   in Postgres)
+- **The run policy's "already answered" check is dormant, as in Play This
+  Life.** `toolDecision` looks for a `tool-result` content block with the
+  call's `toolCallId` in the turn's `tool/result` events, but a dsh v4
+  result names its call on the message (`message.toolCallId`), so the
+  check never matches. It is ported as written (a test shows it), and the
+  turn's end and the dispatched-once set still stop a replay within one
+  runtime. Reading `message.toolCallId` would fix it, in Play This Life's
+  plugin too, which needs your approval there. (Application run policy)
+- **The run policy reads the log as JSON per call.** Its guard and its
+  usage records serialize the events of the types they read, each time,
+  to keep the plugin's JavaScript semantics. A long session would want
+  typed reads. (Application run policy)
 - **Piped answers aren't echoed.** With `printf '2\n' | karaka ask …`,
   the model's reply starts on the question's `> ` prompt line, because
   nothing ends that line. In a terminal, the Enter key does. The terminal
@@ -111,6 +130,11 @@ Last updated 2026-11-28, after session storage in Postgres.
     under its scope, where no chain reaches it, and anything registered
     globally, which stays live. dsh disposes the preset's scope.
     (Presets, step 2)
+  - the run policy's 5-second retry and its turns' timers stop only with
+    the process, and with no `session/disposed`, a session's budget stays
+    until its turn ends. Its guard, step limit, listener and front
+    answerers stay registered for the runtime's life; (Application run
+    policy)
   - agents never close, so an application endpoint's tools registered for
     a session stay while the endpoint does. Karaka takes them back with
     the agent's scope. (MCP application, step A)
@@ -121,9 +145,7 @@ Last updated 2026-11-28, after session storage in Postgres.
   `tools/post-execute`, `agent/turn-stopping`. The pre-step decision has
   no `startsRequestSeries`, which waits on compaction. (Kernel gaps;
   Skills, step C)
-- **Tool guards.** dsh's registry runs monotonic guards (`ToolGuard`)
-  after `tools/pre-execute`, which can only deny, globally or per scope.
-  They aren't ported, and nor are `presentAs` or `tools/result`.
+- **`presentAs` and `tools/result`** in the tool registry aren't ported.
   (Approvals, step B; Presets, step 1)
 - **Per-agent composition.** Every registry files registrations under a
   preset's or a session's scope, and an agent sees them through its
@@ -221,10 +243,6 @@ Last updated 2026-11-28, after session storage in Postgres.
   turn instead. (Part A)
 - **Smaller ones:** the cold-log memo, list concurrency, and
   frame-by-frame cancellation of zstd decoding. (Parts A and B)
-- **User message `source.rpcId` in Play This Life's tool guard.** The
-  application routes write it and dedupe prompts by it. The guard that
-  reads it is Play This Life's own plugin, not ported. (Audit: what Play
-  This Life reads; HTTP ingress, step 3)
 
 ### Clients
 
@@ -417,7 +435,8 @@ From Play This Life's plugin list:
 - **Play This Life's own global rows** that `KARAKA_PLUGINS` can't name
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,
-  `application-http`, `browser-auth` and `session-postgres`. Play This
+  `application-http`, `browser-auth`, `application-run-policy` and
+  `session-postgres`. Play This
   Life's own file can't be read as it is: it names its plugins by path
   and computes values with `!!js` tags.
 

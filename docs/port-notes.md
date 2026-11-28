@@ -5825,3 +5825,220 @@ Small and exact, so it is ported.
 - **The handover's first log line** says "waiting" before the second
   runtime says where it listens, or after. The plugin logs from a
   background promise too.
+
+## Application run policy
+
+This step ports Play This Life's own `application-run-policy` plugin
+(`karaka/plugins/application-run-policy`: `index.mjs`,
+`usage-outbox.mjs`) as `karaka-application-run-policy`, with its row from
+`karaka.cordis.yml`. It needed four things in the seams first.
+
+### What the seams gained
+
+- **Tool guards** (`karaka-tools`, `guard.rs`; dsh: `ToolGuard`,
+  `tools.guard()`, `guardReason`, `tools/src/index.ts:725-1162`).
+  - `ToolRegistry::guard(scope, guard)` returns a `GuardRegistration`
+    that `remove` takes out.
+  - A guard is synchronous, `Some(reason)` denies, and it can't allow.
+  - Guards run only when the `tools/pre-execute` chain, and an `ask`'s
+    approval, allowed, as dsh computes a denial reason from the guards
+    for an allow alone. They also run when the chain is empty.
+  - The denial is `Error: <reason>`, as a listener's denial is (dsh
+    renders both as `materializeFinalResult` with that text).
+  - Order: global first, then the chain's scopes, farthest first, each
+    in the order added.
+  - Guards are read live, as dsh's `AnonymousEntries` iterates its `Map`.
+    A guard added by an earlier guard of the same call runs in that call.
+    A layer whose last guard is removed starts a new table (dsh replaces
+    its `Map` when it empties), so a replacement added then waits for the
+    next call. Each table has a generation here. The lock is released
+    before each guard runs, so a guard may change the guards.
+  - Ported from `scoped.spec.ts`: "applies scoped guards after
+    pre-execute…", "composes global guards monotonically…",
+    "live-iterates a guard registered by an earlier guard", "defers a
+    scoped guard that replaces the last guard in its generation", the
+    guard half of "shares one token…", and one more case for presets and
+    a listener's denial. Not ported: execution tokens and frozen
+    arguments, which Rust's ownership covers.
+- **A cancel with a reason** was already there: `Agent::cancel(
+  CancelCause::Hook { reason })`. dsh logs it as `turn/end` with
+  `{ kind: "aborted", cause: { kind: "hook", reason } }`, which
+  `TurnEndReason::Aborted` already writes.
+- **Front answerers.** `UserQuestions::answerer_first` and
+  `ApprovalService::answerer_first` insert at the front of the chain. A
+  later one goes before an earlier one, as Cordis's `prepend: true`
+  unshifts. A browser's or terminal's answerer, added before or after,
+  runs behind it. One test in each crate.
+- **`KarakaIdentity::owner_of_cached_header`**, for a session listener,
+  which has the session's header, not the session.
+- **`ServiceCredentials`** (`karaka-server-auth`, `service.rs`): `sign(
+  service, purpose)`, the token a call to a service carries.
+  - `FixedServiceCredential` is the **stand-in**: one credential
+    reference's value, resolved at every use, for every purpose.
+  - `ServiceCredentialsPlugin::fixed(reference)` or `::with(signer)`
+    provides it.
+  - Play This Life's signer (`signServiceCredential("karaka", "usage")`, a
+    60-second ES256 `karaka-service+jwt`) waits on the service-token
+    decision, and will fill this seam (open ends).
+
+### The plugin's hooks, here
+
+| The plugin | Here |
+| --- | --- |
+| `ctx.tools.guard` | a global `ToolGuard` |
+| `agent/pre-step` | a global `PreStepListener` |
+| `session/event` (`turn/start`, `turn/end`) | `SessionListener::event` |
+| `session/flush` | `SessionListener::flush`, for owned sessions only |
+| `approval/request`, `user-questions/request`, `prepend: true` | front answerers |
+| `session/disposed` | none: sessions are never disposed |
+| the effect's disposer | none: plugins never unload (open ends) |
+| `setInterval(5000)`, `unref` | a task, which never holds the process |
+
+"Owned" is the plugin's `owns`: the cached owner's `applicationId` is the
+configured one. A cyclic lineage, which the plugin's guard would throw
+on, denies with the identity's message in the guard and counts as not
+owned elsewhere.
+
+### Behaviour, branch by branch
+
+- **Config** (`config.rs`), in `apply`'s order and words:
+  - `Application policy configuration is incomplete.` (`applicationId`,
+    `usageUrl`: non-empty strings);
+  - `Invalid maxSteps.` and `Invalid maxDurationMs.` (safe integers, at
+    least 1; `1.0` passes, as in JavaScript);
+  - `Explicit application and request-bound tools are required.` (both
+    arrays).
+
+  A list's entries that aren't strings name no tool, so they are left
+  out.
+- **`toolDecision`** (`decision.rs`) reads the log as JSON, with the
+  plugin's JavaScript semantics (`findLast`, truthiness, strict equality):
+  - tools outside `applicationTools` are allowed;
+  - `Tool calls require an active turn.`;
+  - `Use the current request identifier as batchId.`: the open turn's
+    last user prompt's `rpcId`, which must be truthy and equal
+    `arguments.batchId`;
+  - `Tool call must be recorded in the active turn.`: a `tool/call` of
+    this turn, id and name;
+  - `This tool invocation has already ended or is ambiguous.`: the turn
+    ended, the call recorded other than once, or a `tool/result` of the
+    turn with a `tool-result` content block naming the call.
+
+  That last check is dormant on dsh v4 logs: a v4 result names its call
+  on the message, `message.toolCallId` (`core/session/src/index.ts:378`),
+  and has no such block. It is ported as written, and a test shows it
+  (open ends).
+- **Dispatched once:** after an allow, every call of an owned session
+  (application tool or not) is keyed `turn:callId`. A second dispatch is
+  `This tool invocation was already dispatched.`
+- **Steps:** before each step, the `step/start`s of the turn are counted.
+  At `maxSteps` the step is rejected and the turn ends `blocked`.
+  Otherwise usage is delivered beside the step, and a failure logs
+  `Application usage delivery will retry.`
+- **Time:**
+  - `turn/start` starts a budget of `maxDurationMs`; `turn/end` clears it.
+  - When it runs out, the agent is cancelled with `Application run time
+    limit reached.`
+  - While any question or approval of the session waits behind the front
+    answerer, the clock is stopped and the time used is taken off.
+  - When the last wait ends, it starts again with what is left. A
+    dropped wait counts as ended.
+  - The clock is `tokio::time`'s, so tests run it paused.
+- **Usage** (`usageRecords`): one record per assistant message with
+  `usage`, and per `compaction/summary` with `usage`, with the turn of its
+  `compaction/start` when that is a number. Compaction isn't ported, so
+  that branch is dormant.
+  - The keys, in order: the owner's `applicationId`, `tenantId` and
+    `userId`, then `chatId`, `eventSequence`, `sourceKind`, `turn`, `step`
+    and `usage`.
+  - A key JavaScript would hold as `undefined` isn't written.
+  - Only identity and accounting go out, never content.
+- **Delivery:**
+  - beside each step;
+  - at every flush of an owned session, as part of that flush;
+  - at `turn/end`, which flushes the session (`Application usage
+    checkpoint failed.` on failure), which delivers;
+  - every 5 s, a retry of the outbox (`Application usage delivery will
+    retry.`).
+
+  Each session's last handed-over sequence is remembered, so a record
+  goes to the outbox once per runtime. A restarted runtime sends a chat's
+  whole history again, as the plugin says it does.
+- **The outbox** (`outbox.rs`):
+  - records are keyed `chatId:eventSequence`; a repeat replaces itself in
+    its place;
+  - a flush posts each in order, with `content-type: application/json`,
+    `authorization: Bearer <token>` (a token signed per request), no
+    redirect followed, and a 10 s timeout;
+  - a status that isn't 2xx is `Usage delivery failed.` and stops the
+    flush, keeping the rest.
+
+### The binary
+
+- **The row:** `application-run-policy` or
+  `@play-this-life/application-run-policy`, with the plugin's six keys,
+  plus `usageCredential`, the variable whose value each delivery sends as
+  its bearer: the stand-in's reference, required, a credential reference.
+  Unknown keys are refused, and the plugin's errors come with the row's
+  place.
+- It mounts `CredentialsPlugin` (once, shared with `server-auth`),
+  `ServiceCredentialsPlugin::fixed` and `RunPolicyPlugin`. The policy's
+  lines go to stderr, prefixed `karaka:`.
+- `chat` flushes each turn, so its usage is delivered before the answer
+  shows. `ask` doesn't flush, and the process may end before the turn's
+  spawned checkpoint delivers. The plugin's disposer doesn't deliver
+  either.
+
+### Tests
+
+- **`karaka-tools`, 6:** the guard cases above.
+- **`karaka-user-questions` and `karaka-user-approval`, 1 each:** front
+  answerers wrap the chain, the later first.
+- **`karaka-server-auth`, 1:** the stand-in resolves its reference at
+  every use, and says when it isn't configured.
+- **`karaka-application-run-policy`, 11:**
+  - config, 2: Play This Life's row, and each message in order;
+  - `toolDecision` and `usageRecords`, 5: other tools, an open turn,
+    recorded or not, an earlier turn's call, ended, answered (as the
+    plugin reads it), recorded twice, a v4 result unseen, `batchId`
+    against the latest prompt, and the exact record JSON with no
+    content;
+  - over the real loop with a scripted model, 4:
+    - the guard: a recorded call runs; of two calls sharing an id, the
+      first runs (the loop logs each call as it starts) and the second
+      is ambiguous; a tool that runs its own call again gets `already
+      dispatched`; an unowned chat is left alone;
+    - `maxSteps` 1: the second step is rejected and the turn ends
+      `blocked`, with one model call;
+    - the time budget, on paused time: 2000 ms of work in a 1000 ms
+      budget is cancelled with the reason; a 5 s answer then 800 ms of
+      work completes; the answer then 1200 ms is cancelled; an unowned
+      chat has no budget;
+    - usage to a loopback endpoint: refused (500) beside the step and at
+      the turn's end, then the 5 s retry delivers once the endpoint takes
+      it. Every request has the exact JSON, the content type and the
+      bearer. Two later flushes send nothing, the next turn sends only
+      its own, and no content goes out.
+- **`karaka` CLI, 1:** `karaka chat` owned by the application, with an
+  `application-run-policy` row. One POST to the usage endpoint, with the
+  stand-in bearer, the record's keys in order, the owner and usage, and
+  neither the prompt nor the answer. Plus three row mistakes in the
+  plugins parse test.
+- The workspace: 1539 passed and 1 ignored (the lease holder child).
+
+### Where it differs from the plugin
+
+- **One flush at a time.** The plugin's outbox lets two flushes waiting
+  on one delivery start together, which can post one record twice. Here
+  a flush waits for the one before it. Each session's deliveries are one
+  at a time too, where the plugin's `sending` has the same two-waiter
+  gap.
+- **The token is a stand-in** (above, and open ends).
+- **The answered-call check is ported as written,** dormant on v4.
+- **No teardown:** the retry and timers aren't stopped, and nothing
+  happens on `session/disposed`.
+- **The policy is provided as a port** (`RunPolicy`: `deliver`,
+  `flush_usage`, `pending_usage`) for the binary and tests. The plugin
+  provides nothing.
+- **A redirect** isn't followed and fails as a non-2xx status, where
+  `fetch` with `redirect: "error"` rejects. Both fail the flush.

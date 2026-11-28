@@ -5,7 +5,8 @@
 //! The registry checks each call's arguments against its tool's parameters
 //! before the tool runs, with dsh's validator (`json_schema.rs`), after the
 //! gate, which lets policy listeners allow, deny, cancel, or ask for
-//! approval first (`gate.rs`).
+//! approval first (`gate.rs`), and after the guards, which can only deny
+//! (`guard.rs`).
 //!
 //! It is kept much smaller than dsh's. A tool here is a schema and an async
 //! function from parsed arguments to model-facing text. dsh's tools also
@@ -13,6 +14,7 @@
 //! concurrency and approval policy; none of those exist yet.
 
 mod gate;
+mod guard;
 pub mod json_schema;
 mod plugin;
 mod registry;
@@ -23,9 +25,11 @@ pub use gate::{
     PreExecuteRegistration, PreToolDecision, ToolApproval, ToolApprovalFuture, ToolApprovalOutcome,
     ToolApprovalRequest, ToolExecution,
 };
+pub use guard::ToolGuard;
 pub use json_schema::JsonSchemaError;
 pub use plugin::ToolsPlugin;
 pub use registry::{
-    RestrictionRegistration, ToolRegistration, ToolRegistry, ToolRegistryError, ToolRestriction,
+    GuardRegistration, RestrictionRegistration, ToolRegistration, ToolRegistry, ToolRegistryError,
+    ToolRestriction,
 };
 pub use tool::{Tool, ToolFuture, ToolOutput, ToolRun};

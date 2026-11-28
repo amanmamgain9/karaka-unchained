@@ -314,6 +314,25 @@ impl UserQuestions {
         }
     }
 
+    /// Adds `answerer` at the front of the chain, before every answerer
+    /// there is, so it wraps them: one that waits on `next.run()` sees the
+    /// whole wait for a person. A later front answerer goes before an
+    /// earlier one. (dsh: a listener added with `prepend: true`.)
+    pub fn answerer_first(
+        &self,
+        scope: Option<&ScopeKey>,
+        answerer: Arc<dyn QuestionAnswerer>,
+    ) -> AnswererRegistration {
+        let mut answerers = lock(&self.answerers);
+        answerers.next += 1;
+        let id = answerers.next;
+        answerers.list.insert(0, (id, scope.cloned(), answerer));
+        AnswererRegistration {
+            answerers: Arc::downgrade(&self.answerers),
+            id,
+        }
+    }
+
     /// Asks the answerer chain and waits for the user's answer. (dsh:
     /// `ask`.)
     ///

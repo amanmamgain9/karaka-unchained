@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use crate::gate::{
     Gate, Passage, PreExecuteListener, PreExecuteRegistration, ToolApproval, ToolExecution, pass,
 };
+use crate::guard::{Guards, ToolGuard, layer_reason};
 use crate::json_schema::{JsonSchemaError, check_schema, validate};
 use crate::{Tool, ToolFuture, ToolOutput, ToolRun};
 
@@ -70,18 +71,19 @@ struct Layers {
     layers: ScopedLayers<ToolLayer>,
 }
 
-/// One scope's tools and restrictions, or the global tools. (dsh:
+/// One scope's tools, restrictions and guards, or the global ones. (dsh:
 /// `ToolLayer`.)
 #[derive(Default)]
 struct ToolLayer {
     /// Names are unique within a layer.
     tools: Vec<Arc<Registered>>,
     restrictions: Vec<(u64, Compiled)>,
+    guards: Guards,
 }
 
 impl ToolLayer {
     fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.restrictions.is_empty()
+        self.tools.is_empty() && self.restrictions.is_empty() && self.guards.list.is_empty()
     }
 
     /// Whether every restriction of this layer lets an inherited `name`
@@ -198,6 +200,42 @@ impl fmt::Debug for ToolRegistration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ToolRegistration")
             .field("name", &self.name)
+            .field("scope", &self.scope)
+            .field("id", &self.id)
+            .finish()
+    }
+}
+
+/// A guard in the registry, which [`remove`](Self::remove) takes out.
+/// Dropping it leaves the guard in, as a dsh guard stays until its disposer
+/// runs. (dsh: the disposer `guard` returns.)
+#[must_use = "dropping a registration keeps the guard; call `remove` to take it out"]
+pub struct GuardRegistration {
+    layers: Weak<RwLock<Layers>>,
+    scope: Option<ScopeKey>,
+    id: u64,
+}
+
+impl GuardRegistration {
+    /// Takes the guard out; its scope's other guards stay. When it was its
+    /// layer's last, the layer's next guard starts a new table (`guard.rs`).
+    pub fn remove(self) {
+        let Some(layers) = self.layers.upgrade() else {
+            return;
+        };
+        let mut layers = layers.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(layer) = layers.layers.get_mut(self.scope.as_ref()) {
+            layer.guards.remove(self.id);
+        }
+        layers
+            .layers
+            .prune(self.scope.as_ref(), ToolLayer::is_empty);
+    }
+}
+
+impl fmt::Debug for GuardRegistration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GuardRegistration")
             .field("scope", &self.scope)
             .field("id", &self.id)
             .finish()
@@ -376,6 +414,22 @@ impl ToolRegistry {
         self.gate.listen(scope, listener)
     }
 
+    /// Adds `guard` after the `tools/pre-execute` chain: for every call when
+    /// `scope` is `None`, or for the calls of the agents whose chain holds
+    /// `scope`. It can only deny (`guard.rs`). (dsh: `guard`, filed by the
+    /// calling context's scope.)
+    pub fn guard(&self, scope: Option<&ScopeKey>, guard: Arc<dyn ToolGuard>) -> GuardRegistration {
+        let mut layers = self.write();
+        layers.next += 1;
+        let id = layers.next;
+        layers.layers.layer_mut(scope).guards.add(id, id, guard);
+        GuardRegistration {
+            layers: Arc::downgrade(&self.layers),
+            scope: scope.cloned(),
+            id,
+        }
+    }
+
     /// Makes `approval` the seam an `ask` decision goes through, in place of
     /// any before. Without one, an `ask` is denied. (dsh: the `approval`
     /// service, which the registry takes when it is there.)
@@ -465,6 +519,7 @@ impl ToolRegistry {
         };
         let chain = self.gate.chain(&viewer);
         let approval = self.gate.approval();
+        let layers = Arc::clone(&self.layers);
         // The block owns everything, so the future `execute` returns can
         // borrow the tool for as long as the call runs.
         Box::pin(async move {
@@ -473,6 +528,11 @@ impl ToolRegistry {
                 && let Passage::Stop(text) = pass(chain, approval, &execution).await
             {
                 return ToolOutput::error(text);
+            }
+            // The guards run only once the gate allowed, as dsh's denial
+            // reason is the guards' for an allow alone.
+            if let Some(reason) = guard_reason(&layers, &viewer, &execution) {
+                return ToolOutput::error(format!("Error: {reason}"));
             }
             let Some((tool, parameters)) = found else {
                 return unknown_tool(&execution.name);
@@ -526,6 +586,40 @@ impl ToolRegistry {
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, Layers> {
         self.layers.write().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The first guard's denial of `execution`: the global guards, then each
+/// scope's on `viewer`'s chain, the farthest first. (dsh: `guardReason`.)
+fn guard_reason(
+    layers: &RwLock<Layers>,
+    viewer: &ScopeChain,
+    execution: &ToolExecution,
+) -> Option<String> {
+    if let Some(reason) = layer_reason(
+        layers,
+        |l: &Layers| Some(&l.layers.global().guards),
+        execution,
+    ) {
+        return Some(reason);
+    }
+    execution.agent.as_ref()?;
+    // The chain's layers when the guards start, as dsh reads `chainLayers`
+    // once.
+    let keys: Vec<ScopeKey> = layers
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .layers
+        .chain_layers(viewer)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    keys.iter().find_map(|key| {
+        layer_reason(
+            layers,
+            |l: &Layers| l.layers.peek(key).map(|layer| &layer.guards),
+            execution,
+        )
+    })
 }
 
 /// `viewer`'s tools, in one pass over its chain. (dsh: `view`.)

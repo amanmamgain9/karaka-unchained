@@ -8,8 +8,16 @@
 //! request. Another scheme, such as Play This Life's delegated access,
 //! is another [`ServerAuth`], given to [`ServerAuthPlugin::with`].
 //!
+//! [`ServiceCredentials`] (`service.rs`) is the token Karaka sends a
+//! service it calls on its own behalf, with a fixed-bearer stand-in until
+//! Play This Life's signed tokens are ported.
+//!
 //! Karaka passes an `AbortSignal` to both calls; here dropping the future
 //! cancels it, so `server authentication cancelled` has nowhere to appear.
+
+mod service;
+
+pub use service::{FixedServiceCredential, ServiceCredentials, ServiceCredentialsPlugin};
 
 use std::fmt;
 use std::future::Future;

@@ -460,6 +460,21 @@ impl KarakaIdentity {
         self.cached(session.header().clone())
     }
 
+    /// As [`owner_of_cached_session`](Self::owner_of_cached_session), from
+    /// the session's header: for a session listener, which is given the
+    /// header of the session it hears, not the session.
+    ///
+    /// # Errors
+    ///
+    /// As [`owner_of_session`](Self::owner_of_session).
+    pub fn owner_of_cached_header(
+        &self,
+        header: &SessionHeader,
+    ) -> Result<Option<ApplicationOwner>, IdentityError> {
+        self.assert_open()?;
+        self.cached(header.clone())
+    }
+
     fn cached(&self, start: SessionHeader) -> Result<Option<ApplicationOwner>, IdentityError> {
         let mut seen = HashSet::new();
         let mut owner: Option<ApplicationOwner> = None;

@@ -264,6 +264,25 @@ impl ApprovalService {
         }
     }
 
+    /// Adds `answerer` at the front of the chain, before every answerer
+    /// there is, so it wraps them: one that waits on `next.run()` sees the
+    /// whole wait for a person. A later front answerer goes before an
+    /// earlier one. (dsh: a listener added with `prepend: true`.)
+    pub fn answerer_first(
+        &self,
+        scope: Option<&ScopeKey>,
+        answerer: Arc<dyn ApprovalAnswerer>,
+    ) -> AnswererRegistration {
+        let mut answerers = lock(&self.answerers);
+        answerers.next += 1;
+        let id = answerers.next;
+        answerers.list.insert(0, (id, scope.cloned(), answerer));
+        AnswererRegistration {
+            answerers: Arc::downgrade(&self.answerers),
+            id,
+        }
+    }
+
     /// Decides `request`, logging the question and its outcome to the
     /// agent's session. See the module docs for the order. The id pairing
     /// the two events is named after the session's length, as Karaka names

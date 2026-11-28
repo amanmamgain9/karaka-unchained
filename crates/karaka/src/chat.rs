@@ -17,6 +17,7 @@ use karaka_agent::{AgentComposition, Agents, ModelSelection};
 use karaka_agent_default_model::AgentDefaultModelPlugin;
 use karaka_agent_loop::{AgentLoopPlugin, LoopConfig};
 use karaka_agent_presets::AgentPresets;
+use karaka_application_run_policy::RunPolicyPlugin;
 use karaka_browser_auth::BrowserAuthPlugin;
 use karaka_credentials::CredentialsPlugin;
 use karaka_fs_local::LocalFsPlugin;
@@ -29,7 +30,7 @@ use karaka_mcp_client::{Level, Log, McpClientsPlugin};
 use karaka_model::Block;
 use karaka_model::Effort;
 use karaka_retry::RetryPlugin;
-use karaka_server_auth::ServerAuthPlugin;
+use karaka_server_auth::{ServerAuthPlugin, ServiceCredentialsPlugin};
 use karaka_session::{
     Entry, Seq, SessionEvent, SessionId, SessionStore, SessionsPlugin, TurnEndReason, UserMessage,
     UserSource,
@@ -265,9 +266,22 @@ pub fn loop_plugins(
     } else {
         KarakaIdentityPlugin::new()
     }));
+    let credentials = global.server_auth.is_some();
     if let Some(auth) = global.server_auth {
         plugins.push(Box::new(CredentialsPlugin::new()));
         plugins.push(Box::new(ServerAuthPlugin::bearer(auth)));
+    }
+    // Play This Life's run policy: bounds on its application's sessions,
+    // and their usage, posted with a stand-in bearer until its signed
+    // service tokens are ported.
+    if let Some((policy, credential)) = global.run_policy.take() {
+        if !credentials {
+            plugins.push(Box::new(CredentialsPlugin::new()));
+        }
+        plugins.push(Box::new(ServiceCredentialsPlugin::fixed(credential)));
+        plugins.push(Box::new(
+            RunPolicyPlugin::new(policy).on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
+        ));
     }
     // The application catalog a preset's tool policy splits its lists by.
     // (Karaka: the `application-catalog` row.)

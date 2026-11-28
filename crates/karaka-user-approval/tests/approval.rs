@@ -402,6 +402,35 @@ async fn an_agents_answerers_hear_only_its_requests() {
     );
 }
 
+// A front answerer goes before every answerer there is, a later one
+// before an earlier one, as dsh's `prepend: true` listeners.
+#[tokio::test]
+async fn front_answerers_wrap_the_chain() {
+    let bench = mounted(ApprovalPolicy::Ask).await;
+    let a = bench.agent("agent-a");
+    let heard: Arc<Mutex<Vec<&str>>> = Arc::default();
+    let note = |label: &'static str| {
+        let heard = Arc::clone(&heard);
+        Arc::new(with(move |_: &ApprovalRequest, next| {
+            heard.lock().unwrap().push(label);
+            next.run()
+        }))
+    };
+    let _ = bench.service.answerer(None, note("browser"));
+    let _ = bench.service.answerer_first(None, note("first front"));
+    let _ = bench
+        .service
+        .answerer_first(Some(&ScopeKey::from(a.id.clone())), note("later front"));
+    assert_eq!(
+        bench.service.request(&request_of(&a)).await,
+        Ok(ApprovalOutcome::Unavailable)
+    );
+    assert_eq!(
+        *heard.lock().unwrap(),
+        ["later front", "first front", "browser"]
+    );
+}
+
 #[derive(Debug)]
 struct Plain(&'static str);
 

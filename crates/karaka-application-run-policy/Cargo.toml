@@ -1,0 +1,41 @@
+[package]
+name = "karaka-application-run-policy"
+description = "Play This Life's application run policy: the bounds on an application's tool calls, steps and time, and usage delivery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The plugin, and the ports it hooks.
+karaka-kernel.workspace = true
+# The agents it cancels, and the pre-step hook it bounds steps with.
+karaka-agent.workspace = true
+# The sessions it reads and listens to.
+karaka-session.workspace = true
+# The tool guard.
+karaka-tools.workspace = true
+# Which application owns a session.
+karaka-identity.workspace = true
+# The answerer chains it wraps, to pause the clock while a person answers.
+karaka-user-questions.workspace = true
+karaka-user-approval.workspace = true
+# The bearer each usage delivery carries.
+karaka-server-auth.workspace = true
+# Usage records are JSON, keys in the order the plugin writes them.
+serde_json = { workspace = true, features = ["preserve_order"] }
+# Usage delivery, over the HTTP client the providers already use.
+reqwest.workspace = true
+# The time budget's timers, the retry, and the locks deliveries wait in.
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+# The tests run the real loop, with a scripted model.
+karaka-agent-loop.workspace = true
+karaka-model.workspace = true
+karaka-credentials.workspace = true
+karaka-session-projection.workspace = true
+karaka-system-prompt.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "net", "io-util", "test-util"] }

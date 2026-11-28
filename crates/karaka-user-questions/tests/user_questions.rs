@@ -551,6 +551,42 @@ async fn an_agents_answerers_hear_only_its_requests() {
     assert_eq!(*heard.lock().unwrap(), ["global", "global again"]);
 }
 
+// A front answerer goes before every answerer there is, a later one
+// before an earlier one, as dsh's `prepend: true` listeners: what Play
+// This Life's run policy uses to see the whole wait for a person.
+#[tokio::test]
+async fn front_answerers_wrap_the_chain() {
+    let bench = bench().await;
+    let agent = bench.live("front");
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let note = |name: &'static str| {
+        let heard = Arc::clone(&heard);
+        Arc::new(with(move |_, next| {
+            heard.lock().unwrap().push(name);
+            next.run()
+        }))
+    };
+    let _ = bench.service.answerer(None, note("browser"));
+    let _ = bench.service.answerer_first(None, note("first front"));
+    let _ = bench
+        .service
+        .answerer_first(Some(&ScopeKey::from(agent.id.clone())), note("later front"));
+    let _ = bench.service.answerer(None, note("backend"));
+    let error = bench
+        .service
+        .ask(QuestionRequest {
+            agent: Some(Arc::clone(&agent) as Arc<dyn Agent>),
+            ..request(confirm())
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(code(&error), NO_PROVIDER);
+    assert_eq!(
+        *heard.lock().unwrap(),
+        ["later front", "first front", "browser", "backend"]
+    );
+}
+
 // "fails before reaching the provider when the signal is already aborted"
 #[tokio::test]
 async fn an_aborted_signal_fails_before_the_answerers() {

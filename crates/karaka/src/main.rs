@@ -117,6 +117,18 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        issuer, audience, maxTokenAgeSeconds, and keys,
                        each an id, an algorithm (ES256, RS256 or EdDSA)
                        and an SPKI PEM publicKey
+  application-run-policy
+                       Play This Life's bounds on the sessions one
+                       application owns: applicationId, usageUrl,
+                       maxSteps, maxDurationMs (time asking a person
+                       doesn't count), applicationTools (whose calls
+                       must be the ones the log recorded, run once) and
+                       requestIdTools (which must pass the turn's
+                       request id as batchId); each assistant message's
+                       usage is posted to usageUrl. usageCredential
+                       names the variable whose value each post sends
+                       as its bearer, a stand-in for Play This Life's
+                       signed service token
   session-postgres     chat's and serve's sessions in Postgres, in Play
                        This Life's tables, in place of KARAKA_SESSIONS
                        (never both): urlEnvironment (KARAKA_DATABASE_URL),
