@@ -25,6 +25,7 @@ use karaka_compaction_basic::{CompactionBasicPlugin, Level as CompactionLevel};
 use karaka_compaction_tool_result_pruner::ToolResultPrunerPlugin;
 use karaka_credentials::CredentialsPlugin;
 use karaka_deepseek_llm_api_extensions::DeepSeekLlmApiExtensionsPlugin;
+use karaka_delegated_access::DelegatedAccessPlugin;
 use karaka_fs_local::LocalFsPlugin;
 use karaka_identity::{
     ApplicationOwner, IdentityError, KarakaIdentity, KarakaIdentityPlugin, Reservation,
@@ -386,9 +387,11 @@ pub fn loop_plugins(
     let serving = matches!(mode, Mode::Serve(_));
     let run_policy = global.run_policy.take();
     let assessment = global.assessment_events.take();
-    // Karaka's service tokens: what the run policy signs, and what the
-    // assessment worker's route verifies, from server-auth's keys.
-    if run_policy.is_some() || (serving && assessment.is_some()) {
+    let delegated = global.delegated_access.take();
+    // Karaka's service tokens: what the run policy and admission sign, and
+    // what the assessment worker's route and the probe verify, from
+    // server-auth's keys.
+    if run_policy.is_some() || (serving && (assessment.is_some() || delegated.is_some())) {
         if !credentials {
             plugins.push(Box::new(CredentialsPlugin::with(
                 crate::launch::credentials(),
@@ -440,6 +443,14 @@ pub fn loop_plugins(
             }
             plugins.push(Box::new(AgentDefaultModelPlugin::new(default_model)));
             plugins.push(Box::new(TransportHttpPlugin::new(transport, has_presets)?));
+        }
+        // Play This Life's delegated access: admission before each
+        // browser create or prompt, its grant kept for the tool calls.
+        if let Some(config) = delegated {
+            plugins.push(Box::new(
+                DelegatedAccessPlugin::new(config)
+                    .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
+            ));
         }
     }
     Ok((plugins, storage))

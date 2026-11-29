@@ -46,6 +46,11 @@
 //!   event routes and the doorbell, with the plugin's config; the worker
 //!   route takes an `assessment-work` token signed with one of its
 //!   application's `publicKeys` in server-auth;
+//! - `delegated-access` (`@play-this-life/delegated-access`): under
+//!   `serve`, the browser's create and prompt admitted by the application
+//!   first (`applicationId`, `admissionUrl`, `origins`), and the
+//!   application's probe; it needs browser-auth, application-http and
+//!   server-auth's signing key;
 //! - `session-postgres` (`session-persistence-postgres`, the row's id in
 //!   Play This Life, or `@play-this-life/session-postgres`, the plugin's
 //!   package): the sessions kept in Postgres, with the plugin's config, in
@@ -105,6 +110,7 @@ use karaka_browser_auth::{BrowserAuthConfig, BrowserAuthentication};
 use karaka_compaction_basic::ResolvedConfig as CompactionConfig;
 use karaka_compaction_tool_result_pruner::ResolvedConfig as PrunerConfig;
 use karaka_credentials::EnvCredentials;
+use karaka_delegated_access::DelegatedAccessConfig;
 use karaka_mcp_application::{ApplicationCatalog, ApplicationConfig};
 use karaka_mcp_client::McpServerConfig;
 use karaka_server_auth::{BearerConfig, BearerServerAuth, ServerAuthConfig, ServiceTokenConfig};
@@ -187,6 +193,8 @@ pub struct GlobalPlugins {
     pub run_policy: Option<RunPolicyConfig>,
     /// The `assessment-events` row's config.
     pub assessment_events: Option<AssessmentEventsConfig>,
+    /// The `delegated-access` row's config.
+    pub delegated_access: Option<DelegatedAccessConfig>,
     /// The `session-postgres` row's store, and where the row is.
     pub postgres: Option<(PostgresConfig, String)>,
     /// What the `compaction-basic` row asks for.
@@ -257,6 +265,7 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
     let mut catalog_at: Option<String> = None;
     let mut auth_at: Option<String> = None;
     let mut run_policy_at: Option<String> = None;
+    let mut delegated_at: Option<String> = None;
     let mut compaction_at: Option<String> = None;
     let mut pruner_at: Option<String> = None;
     let mut extensions_at: Option<String> = None;
@@ -425,6 +434,19 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                 })?;
                 plugins.assessment_events = Some(events);
             }
+            "delegated-access" | "@play-this-life/delegated-access" => {
+                if delegated_at.is_some() {
+                    return Err(format!(
+                        "{place}: only one delegated-access row may be given"
+                    ));
+                }
+                let map = object(config, &place, &karaka_delegated_access::KEYS)?;
+                plugins.delegated_access = Some(
+                    DelegatedAccessConfig::from_json(map)
+                        .map_err(|error| format!("{place}: {error}"))?,
+                );
+                delegated_at = Some(place);
+            }
             "session-postgres"
             | "session-persistence-postgres"
             | "@play-this-life/session-postgres" => {
@@ -518,12 +540,15 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model"
+                     application-run-policy, assessment-events, delegated-access, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model"
                 ));
             }
         }
     }
     check_applications(&plugins, catalog_at.as_deref(), &endpoints_at)?;
+    if let Some(at) = &delegated_at {
+        check_delegated(&plugins, at, transport_at.is_some())?;
+    }
     if let Some(at) = &run_policy_at
         && plugins.service_tokens.signing.is_none()
     {
@@ -559,6 +584,28 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
 
 /// Adds a provider row, refusing a route an earlier row registers: dsh's
 /// registry refuses a second adapter on one route.
+/// What delegated access needs beside it: the browser credentials it
+/// reads, the chats it runs, and the keys it signs and verifies with.
+fn check_delegated(plugins: &GlobalPlugins, at: &str, transport: bool) -> Result<(), String> {
+    if plugins.browser_auth.is_none() {
+        return Err(format!(
+            "{at}: needs a browser-auth row, for the browser credentials"
+        ));
+    }
+    if !transport {
+        return Err(format!(
+            "{at}: needs an application-http row, for the chats it admits"
+        ));
+    }
+    if plugins.service_tokens.signing.is_none() {
+        return Err(format!(
+            "{at}: needs a server-auth row with \"karakaId\", \"signingKeyId\" and \
+             \"signingKeyCredential\", to sign its admission calls"
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses a stand-in key the service tokens replaced, saying what took
 /// its place.
 fn gone(config: &Value, key: &str, at: &str) -> Result<(), String> {
@@ -929,7 +976,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, delegated-access, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),
@@ -1030,6 +1077,30 @@ mod tests {
             (
                 "- name: server-auth\n  config: { karakaId: local, signingKey: x, applications: [] }\n".to_owned(),
                 "plugins.yml: plugin 1 (server-auth): unknown key \"signingKey\"",
+            ),
+            (
+                "- id: delegated-access\n  config: { applicationId: app, admissionUrl: 'http://127.0.0.1:3002/api/agent/admission', origins: ['https://app.example'] }\n".to_owned(),
+                "plugins.yml: plugin 1 (delegated-access): needs a browser-auth row, for the browser credentials",
+            ),
+            (
+                "- id: browser-auth\n  config: { applicationId: app, issuer: i, audience: a, maxTokenAgeSeconds: 60, keys: [{ id: k, algorithm: ES256, publicKey: \"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqpGddDfP9nDLMoBuifMhEQk+rlIi\\nCGEY39dsfLOLKrNAwxUwd0MxtnhxmWf6mVtKvk8IsW7nKYGJP5sp6eTDvw==\\n-----END PUBLIC KEY-----\\n\" }] }\n- id: delegated-access\n  config: { applicationId: app, admissionUrl: 'http://127.0.0.1:3002/api/agent/admission', origins: ['https://app.example'] }\n".to_owned(),
+                "plugins.yml: plugin 2 (delegated-access): needs an application-http row, for the chats it admits",
+            ),
+            (
+                "- name: server-auth\n  config: { applications: [] }\n- id: browser-auth\n  config: { applicationId: app, issuer: i, audience: a, maxTokenAgeSeconds: 60, keys: [{ id: k, algorithm: ES256, publicKey: \"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqpGddDfP9nDLMoBuifMhEQk+rlIi\\nCGEY39dsfLOLKrNAwxUwd0MxtnhxmWf6mVtKvk8IsW7nKYGJP5sp6eTDvw==\\n-----END PUBLIC KEY-----\\n\" }] }\n- name: application-http\n  config: { path: /v1 }\n- id: delegated-access\n  config: { applicationId: app, admissionUrl: 'http://127.0.0.1:3002/api/agent/admission', origins: ['https://app.example'] }\n".to_owned(),
+                "plugins.yml: plugin 4 (delegated-access): needs a server-auth row with \"karakaId\", \"signingKeyId\" and \"signingKeyCredential\", to sign its admission calls",
+            ),
+            (
+                "- name: server-auth\n  config: { karakaId: local, signingKeyId: k, signingKeyCredential: K, applications: [] }\n- id: browser-auth\n  config: { applicationId: app, issuer: i, audience: a, maxTokenAgeSeconds: 60, keys: [{ id: k, algorithm: ES256, publicKey: \"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqpGddDfP9nDLMoBuifMhEQk+rlIi\\nCGEY39dsfLOLKrNAwxUwd0MxtnhxmWf6mVtKvk8IsW7nKYGJP5sp6eTDvw==\\n-----END PUBLIC KEY-----\\n\" }] }\n- name: application-http\n  config: { path: /v1 }\n- id: delegated-access\n  config: { applicationId: app, admissionUrl: 'http://127.0.0.1:3002/api/agent/admission', origins: ['https://app.example'] }\n- id: delegated-access\n  config: { applicationId: app, admissionUrl: 'http://127.0.0.1:3002/api/agent/admission', origins: ['https://app.example'] }\n".to_owned(),
+                "plugins.yml: plugin 5 (delegated-access): only one delegated-access row may be given",
+            ),
+            (
+                "- id: delegated-access\n  config: { applicationId: app, admissionUrl: 'http://app.example/a', origins: ['https://app.example'] }\n".to_owned(),
+                "plugins.yml: plugin 1 (delegated-access): Admission requires HTTPS or a loopback URL.",
+            ),
+            (
+                "- id: delegated-access\n  config: { applicationId: app, admissionUrl: 'https://app.example/a', origins: ['https://app.example'], caFile: x }\n".to_owned(),
+                "plugins.yml: plugin 1 (delegated-access): unknown key \"caFile\"; it may have applicationId, admissionUrl, origins",
             ),
             (
                 "- name: assessment-events\n  config: { applicationId: a, tenantId: t, issuer: i, audience: au, keyId: k, origins: ['https://app.example/'] }\n".to_owned(),

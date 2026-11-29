@@ -758,6 +758,7 @@ dependencies = [
  "karaka-compaction-tool-result-pruner",
  "karaka-credentials",
  "karaka-deepseek-llm-api-extensions",
+ "karaka-delegated-access",
  "karaka-fs-local",
  "karaka-identity",
  "karaka-jws",
@@ -1002,6 +1003,27 @@ version = "0.1.0"
 dependencies = [
  "karaka-kernel",
  "karaka-model",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "karaka-delegated-access"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body",
+ "http-body-util",
+ "karaka-browser-auth",
+ "karaka-identity",
+ "karaka-jws",
+ "karaka-kernel",
+ "karaka-server-auth",
+ "karaka-session",
+ "karaka-transport-http",
+ "karaka-webserver",
+ "reqwest",
  "serde_json",
  "tokio",
 ]

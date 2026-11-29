@@ -153,6 +153,16 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        NOTIFY assessment_work, for an assessment-work
                        token signed with one of its application's
                        publicKeys in server-auth
+  delegated-access     Play This Life's delegated access, under serve:
+                       POST /karaka/browser/applicationCreate and
+                       applicationPrompt from one of origins, each first
+                       admitted by the application at admissionUrl (an
+                       admission token signed with server-auth's key,
+                       the browser credential in X-Karaka-User-Credential),
+                       a prompt's grant kept for its tool calls; and GET
+                       /v1/delegated-access for applicationId's
+                       delegated-access token. It needs browser-auth and
+                       application-http rows
   session-postgres     chat's and serve's sessions in Postgres, in Play
                        This Life's tables, in place of KARAKA_SESSIONS
                        (never both): urlEnvironment (KARAKA_DATABASE_URL),

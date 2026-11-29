@@ -102,10 +102,12 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   of model providers). Its `reasoning` and `maxTokens` are `!!js`, so
   they need literals.
 - [ ] **`delegated-access`** (`./plugins/delegated-access/index.mjs`):
-  **not ported.** Per-call tool credentials from the app's admission
-  grant; the `/v1/delegated-access`, `/karaka/browser/applicationCreate`
-  and `applicationPrompt` routes; the SSE browser chat (prompt, answer,
-  attach, cancel); `/v1/health`.
+  partly ported as `karaka-delegated-access` (service tokens, step C1):
+  admission on the contract, the grants, `/v1/delegated-access`, and
+  `/karaka/browser/applicationCreate` and `applicationPrompt`. Missing:
+  the grant on tool calls (C2), the browser chat `/karaka/browser/chat`
+  (C3, C4), `/v1/health` (open-ends), and literal values plus
+  `applicationId` in the row.
 - [x] **`tool-todo`** (`allowParallelInProgress: false`): a `tool-todo`
   row in `KARAKA_PLUGINS`, as written. Without a row the binary mounts it
   as dsh's base bundle does, `allowParallelInProgress: true`.
@@ -174,7 +176,8 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
 - [x] `agents/skill-filesystem.mjs`: re-exports `dsh-skill-filesystem`
   (`karaka-skill-filesystem`).
 - [x] `agents/main-agent/tools.mjs`: ask-user per preset; see above.
-- [ ] `plugins/delegated-access/index.mjs`: not ported; see above.
+- [ ] `plugins/delegated-access/index.mjs`: partly, `karaka-delegated-access`;
+  see above.
 - [x] `plugins/application-run-policy/{index,usage-outbox}.mjs`:
   `karaka-application-run-policy` (usage signed with service tokens).
 - [x] `plugins/assessment-events/index.mjs`: `karaka-assessment-events`
@@ -231,12 +234,14 @@ a patch file may name (`patch.rs`,
 - **`llm-anthropic`** (`@deepseek-ai/dsh-llm-pi-ai`): `reasoning: medium`
   and the model's `maxTokens: 128000`.
 - **`delegated-access`** (`./plugins/delegated-access/index.mjs`, with
-  `admissionUrl` and `origins` computed): **waits on the service
-  tokens.** No package exists; its per-call tool credential, the admission
-  routes and the browser chat are unported (open-ends, "Service
-  tokens"). Until then the row is left out, and `server-auth` with
-  `chatCredential`/`toolCredential` stands in, as the binary's
-  `mcp-application` needs.
+  `admissionUrl` and `origins` computed): `name:
+  '@play-this-life/delegated-access'`, with `admissionUrl` and `origins`
+  written out, and `applicationId: play-this-life` added (the plugin read
+  `KARAKA_APPLICATION_ID`). It needs the browser-auth and application-http
+  rows and server-auth's signing key. Its tool grant and browser chat
+  aren't ported yet (open-ends, "Service tokens"), so `server-auth`'s
+  `chatCredential`/`toolCredential` still stand in for tool calls, as the
+  binary's `mcp-application` needs.
 - **`session-persistence-postgres`** (`./plugins/session-postgres/
   index.mjs`): `name: '@play-this-life/session-postgres'`. Its `disabled`
   becomes including the row or not (only the Postgres deployment's file

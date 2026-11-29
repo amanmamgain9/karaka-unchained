@@ -3480,6 +3480,241 @@ fn serve_drives_a_browser_chat_over_the_socket() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// `serve` with a delegated-access row: the application admits each
+// browser create and prompt first, over the service-token contract, and a
+// prompt's grant is kept; the application's probe opens with its
+// `delegated-access` token.
+#[test]
+fn serve_admits_browser_requests_through_the_application() {
+    use karaka_server_auth::token::{Keys, Party, Purpose, Signer, Verifier};
+    use std::io::BufRead;
+
+    let dir = scratch("delegated-access");
+    let (browser, browser_pem) = browser_key();
+    let (karaka_private, karaka_public) = service_key();
+    let (app_private, app_public) = service_key();
+    let indent = |pem: &str, by: usize| -> String {
+        pem.lines()
+            .map(|line| format!("{}{line}\n", " ".repeat(by)))
+            .collect()
+    };
+    let now_ms = unix_now() * 1000;
+    let owner =
+        serde_json::json!({ "applicationId": "app", "tenantId": "tenant", "userId": "user" });
+    let (admission_address, admission) = serve(vec![
+        http_response("200 OK", &[("content-type", "application/json")], &serde_json::json!({ "owner": owner }).to_string()),
+        http_response(
+            "200 OK",
+            &[("content-type", "application/json")],
+            &serde_json::json!({ "owner": owner, "toolCredential": "grant-1", "expiresAt": now_ms + 600_000 }).to_string(),
+        ),
+        http_response(
+            "403 Forbidden",
+            &[("content-type", "application/json")],
+            r#"{"error":"Daily message limit reached.","code":"agent/limit"}"#,
+        ),
+    ]);
+    std::fs::write(
+        dir.join("plugins.yml"),
+        format!(
+            "- name: server-auth\n  config:\n    karakaId: local\n    signingKeyId: karaka-1\n    signingKeyCredential: KARAKA_SIGNING_KEY\n    applications:\n      - id: app\n        chatCredential: APP_CHAT\n        toolCredential: APP_TOOLS\n        publicKeys:\n          - kid: app-1\n            publicKey: |\n{}\
+             - id: browser-auth\n  config:\n    applicationId: app\n    issuer: https://app.example\n    audience: karaka\n    maxTokenAgeSeconds: 1800\n    keys:\n      - id: browser-1\n        algorithm: ES256\n        publicKey: |\n{}\
+             - id: application-http\n  config:\n    path: /v1\n    handleQuestions: false\n    browserPath: /karaka/browser\n    browserAgentIds: [main]\n    browserMethods: [applicationHistory, applicationFollow, applicationCancel]\n    browserOrigins: [https://app.example]\n\
+             - id: delegated-access\n  config:\n    applicationId: app\n    admissionUrl: http://{admission_address}/api/agent/admission\n    origins: [https://app.example]\n",
+            indent(&app_public, 14),
+            indent(&browser_pem, 10),
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("presets.yml"), "- id: main\n  name: Main agent\n").unwrap();
+    let (address, model) = serve(vec![streamed(&anthropic_text("Admitted."))]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_karaka"));
+    command
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in VARIABLES {
+        command.env_remove(name);
+    }
+    let nowhere = std::env::temp_dir().join(format!("karaka-cli-no-skills-{}", std::process::id()));
+    for name in ["DSH_HOME", "DSH_AGENTS_HOME", "DSH_BUNDLED_SKILL_DIR"] {
+        command.env(name, nowhere.join(name));
+    }
+    command
+        .env("ANTHROPIC_API_KEY", "test-key")
+        .env("ANTHROPIC_BASE_URL", format!("http://{address}"))
+        .env("KARAKA_PORT", "0")
+        .env("KARAKA_PLUGINS", dir.join("plugins.yml"))
+        .env("KARAKA_PRESETS", dir.join("presets.yml"))
+        .env("KARAKA_SESSIONS", dir.join("sessions"))
+        .env("APP_CHAT", "chat-secret")
+        .env("KARAKA_SIGNING_KEY", karaka_private.replace('\n', "\\n"));
+    let mut child = command.spawn().expect("the binary runs");
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let origin = line
+        .trim()
+        .strip_prefix("karaka: listening on http://")
+        .unwrap_or_else(|| panic!("{line:?}"))
+        .to_owned();
+    let token = browser_token(&browser, "chat-1");
+    let send = |request: String| -> (u16, String, String) {
+        let mut socket = TcpStream::connect(&origin).unwrap();
+        socket.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        (
+            head.split(' ').nth(1).unwrap().parse().unwrap(),
+            head.to_ascii_lowercase(),
+            body.to_owned(),
+        )
+    };
+    let post = |method: &str, origin_header: &str, body: &Value| {
+        let body = body.to_string();
+        send(format!(
+            "POST /karaka/browser/{method} HTTP/1.1\r\nHost: x\r\nOrigin: {origin_header}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+    };
+    let create = serde_json::json!({ "chatId": "chat-1", "agentId": "main" });
+    let (status, head, body) = post("applicationCreate", "https://app.example", &create);
+    assert_eq!(
+        (status, body.as_str()),
+        (
+            200,
+            r#"{"ok":true,"value":{"chatId":"chat-1","agentId":"main"}}"#
+        )
+    );
+    assert!(
+        head.contains("access-control-allow-origin: https://app.example"),
+        "{head}"
+    );
+    let prompt = serde_json::json!({ "chatId": "chat-1", "requestId": "r1", "content": [{ "type": "text", "text": "Hi through admission" }] });
+    let (status, _, body) = post("applicationPrompt", "https://app.example", &prompt);
+    assert_eq!(
+        (status, body.as_str()),
+        (
+            200,
+            r#"{"ok":true,"value":{"accepted":true,"duplicate":false}}"#
+        )
+    );
+    let refused = serde_json::json!({ "chatId": "chat-1", "requestId": "r2", "content": [{ "type": "text", "text": "Again" }] });
+    let (status, _, body) = post("applicationPrompt", "https://app.example", &refused);
+    assert_eq!(
+        (status, body.as_str()),
+        (
+            403,
+            r#"{"ok":false,"error":{"code":"agent/limit","message":"Daily message limit reached.","details":{}}}"#
+        )
+    );
+    // Refused before admission: another origin, and a preflight answered.
+    let (status, _, body) = post("applicationPrompt", "https://evil.example", &refused);
+    assert_eq!(
+        (status, body.as_str()),
+        (
+            403,
+            r#"{"ok":false,"error":{"code":"gateway/forbidden","message":"Browser origin is forbidden.","details":{}}}"#
+        )
+    );
+    let (status, head, _) = send("OPTIONS /karaka/browser/applicationCreate HTTP/1.1\r\nHost: x\r\nOrigin: https://app.example\r\nConnection: close\r\n\r\n".to_owned());
+    assert_eq!(status, 204);
+    assert!(head.contains("access-control-max-age: 7200"), "{head}");
+    assert!(
+        head.contains("access-control-allow-headers: authorization,content-type"),
+        "{head}"
+    );
+
+    // The probe opens with the application's `delegated-access` token only.
+    let app = Signer::new(
+        "app-1",
+        karaka_jws::SigningKey::from_pkcs8_pem(&app_private).unwrap(),
+    );
+    let probe = |purpose| {
+        let token = app
+            .sign(
+                &Party::App("app".into()),
+                &Party::Karaka("local".into()),
+                purpose,
+                None,
+                unix_now(),
+            )
+            .unwrap();
+        send(format!(
+            "GET /v1/delegated-access HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        ))
+    };
+    let (status, _, body) = probe(Purpose::DelegatedAccess);
+    assert_eq!(
+        (status, body.as_str()),
+        (200, r#"{"protocol":"play-this-life-delegated-v2"}"#)
+    );
+    let (status, _, body) = probe(Purpose::AssessmentWork);
+    assert_eq!(
+        (status, body.as_str()),
+        (401, r#"{"error":"invalid_service_token"}"#)
+    );
+
+    // The prompt ran its turn.
+    let sent = model.join().expect("the model ran");
+    assert!(sent[0].contains("Hi through admission"), "{}", sent[0]);
+    // Each admission carried a fresh `admission` token and the browser's
+    // credential, and named the method and the body.
+    let app_side = Verifier::new(
+        Party::Karaka("local".into()),
+        Party::App("app".into()),
+        Keys::new([("karaka-1", karaka_public.as_str())]).unwrap(),
+    );
+    let requests = admission.join().unwrap();
+    assert_eq!(requests.len(), 3);
+    for (request, method) in requests.iter().zip([
+        "applicationCreate",
+        "applicationPrompt",
+        "applicationPrompt",
+    ]) {
+        let header = |name: &str| {
+            request.split("\r\n").find_map(|line| {
+                let (key, value) = line.split_once(": ")?;
+                key.eq_ignore_ascii_case(name).then_some(value.to_owned())
+            })
+        };
+        let admission_token = header("authorization").unwrap();
+        app_side
+            .verify(
+                admission_token.strip_prefix("Bearer ").unwrap(),
+                Purpose::Admission,
+                unix_now(),
+            )
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        assert_eq!(
+            header("x-karaka-user-credential"),
+            Some(format!("Bearer {token}"))
+        );
+        let sent: Value = serde_json::from_str(self::body(request)).unwrap();
+        assert_eq!(sent["method"], method);
+        assert_eq!(sent["body"]["chatId"], "chat-1");
+    }
+
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = child.wait().unwrap();
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    assert!(status.success(), "{rest}");
+    assert!(
+        rest.contains(
+            "karaka: Delegated access probe's service token refused: SERVICE_TOKEN_AUDIENCE\n"
+        ),
+        "{rest}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The ids of the sessions stored under `root`, in no order.
 fn stored_ids(root: &Path) -> Vec<String> {
     tokio::runtime::Builder::new_current_thread()

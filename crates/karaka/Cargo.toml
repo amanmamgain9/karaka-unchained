@@ -95,6 +95,8 @@ karaka-session-postgres.workspace = true
 karaka-application-run-policy.workspace = true
 # Play This Life's assessment events, from an assessment-events row.
 karaka-assessment-events.workspace = true
+# Play This Life's delegated access: admission, and the grants it gives.
+karaka-delegated-access.workspace = true
 # The arguments a tool takes.
 serde_json.workspace = true
 # Writes the time `current_time` answers with.

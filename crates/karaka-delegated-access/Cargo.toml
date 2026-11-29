@@ -1,0 +1,33 @@
+[package]
+name = "karaka-delegated-access"
+description = "Play This Life's delegated access: the application admits each browser request, and its grant rides the chat's tool calls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+karaka-kernel.workspace = true
+# The routes.
+karaka-webserver.workspace = true
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+# The browser credential, and who it names.
+karaka-browser-auth.workspace = true
+karaka-identity.workspace = true
+karaka-session.workspace = true
+# The admission token and the probe's token (`docs/service-tokens.md`).
+karaka-server-auth.workspace = true
+# The chats an admitted request creates and prompts.
+karaka-transport-http.workspace = true
+# The admission call, over the HTTP client the providers already use; its
+# URL checks are WHATWG's, through the same client's URL type.
+reqwest.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[dev-dependencies]
+karaka-jws.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util"] }

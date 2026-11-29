@@ -8451,3 +8451,117 @@ one, `typ: JWT`, `delegated-access` and none. These logged `REPLAYED`,
 `SIGNATURE`, `TIME`, `HEADER`, `AUDIENCE` and `MISSING`. One owned chat
 turn posted usage twice, the first refused with 500, with two different
 `jti`s, and both tokens verified.
+
+## Service tokens, step C1: delegated access, admission
+
+The source is Play This Life's `karaka/plugins/delegated-access/index.mjs`,
+read-only, on the contract in `service-tokens.md`.
+
+### What Play This Life's plugin does, and where each part goes
+
+| Play This Life | On the contract, in Karaka | Step |
+| --- | --- | --- |
+| `admit`: POST `admissionUrl`, the `admission` token in `X-Karaka-Service-Authorization`, the browser's credential in `Authorization`; `{ owner, toolCredential, expiresAt }` back | The `admission` token in `Authorization`, the credential in `X-Karaka-User-Credential`; the same answer | C1 |
+| `saveGrant`, `grants` | `Grants`, a port | C1 |
+| `/karaka/browser/applicationCreate`, `applicationPrompt` (`handleAdmission`) | Exact routes beside application-http's browser prefix, through its `ApplicationChats`, now a port | C1 |
+| `/v1/delegated-access`, the `app`/`service-api` token | Behind a `delegated-access` token | C1 |
+| `forExecution` and `authorizeTools`/`authorizeCallback("tools")`: the turn's grant in the tools token's `delegation` | A `tools` token with `grant`; it replaces server-auth's fixed `toolCredential` | C2 |
+| `/karaka/browser/chat` (`handleChat`, `ChatStreams`, `steer`, `endsAtReply`) | A new route; application-http's browser follow is a different protocol, so this one isn't reused | C3, C4 |
+| `/v1/health`, and `authenticate` for application-http's `/v1` | No purpose in the spec: open end | Later |
+| `authorizeCallback("approvals")` | Nothing calls it in the current tree | None |
+
+### What was ported
+
+- **`karaka-delegated-access`**, a new crate:
+  - `DelegatedAccessConfig`: `apply`'s checks and messages for the URL
+    and the origins, through `reqwest::Url` (WHATWG).
+  - `Admission::admit`: `admit` and `authorizeCallback("admission")`.
+    The checks:
+    - another application's caller is refused, `Tool application
+      mismatch.`;
+    - a fresh `admission` token is sent for each call, with a 15 s
+      timeout;
+    - no redirect is followed, and one is a server failure, as
+      `redirect: "error"` makes it;
+    - the answer is read as JSON before its status;
+    - a refusal carries its `error` (else `Chat access denied.`), its
+      status and its `code`;
+    - then the owner and expiry checks.
+  - `Grants`: `saveGrant` and `grantKey`, with `Invalid tool grant.` and
+    the safe-integer check on `expiresAt`, plus a `get` for C2.
+  - `Failure`: `failure`, `browserError` and `respondFailure`. An
+    operation's error has a code but no status, so the browser sees 503
+    with that code and the generic message, as Karaka's TS errors do in
+    Play This Life.
+  - `Routes`: `readBrowserRequest` (origin, CORS, preflight with
+    `max-age` 7200, POST, JSON, the bearer through browser-auth, the
+    256,000-byte limit, the JSON body), `handleAdmission`, and the
+    probe. The probe's refusals give the contract's one 401 body, and the
+    code is logged.
+- **application-http** provides `ApplicationChats`, as Karaka's
+  `karakaApplication` service.
+- **The binary**: a `delegated-access` row
+  (`@play-this-life/delegated-access`), mounted under `serve`. It needs
+  browser-auth, application-http and server-auth's signing key. The help
+  text and the row list say so.
+
+### Departures, with reasons
+
+- **The row names `applicationId`.** Play This Life reads
+  `KARAKA_APPLICATION_ID`, which the binary already uses for `ask`'s one
+  session.
+- **A body Karaka can't read after admission is `Invalid chat
+  request.` (400).** Play This Life passes it on unchecked, since the app
+  validated it; Rust's `create` and `prompt` need typed values. This is
+  the app's own message for such a body.
+- **The 5xx log line** is Play This Life's text followed by the internal
+  message, since there is no stack to print.
+- **Not yet**: C2, C3, C4 and `/v1/health` (open-ends).
+
+### Flags: what dsh doesn't answer and Play This Life doesn't settle
+
+- **No purpose for `/v1/health` or application-http's `/v1`.** This is in
+  open-ends and needs a decision.
+- **The admission answer's shape.** The spec said only that the grant is
+  in the response. I kept Play This Life's `{ owner, toolCredential,
+  expiresAt }` and wrote it into the spec's flows table.
+- **The `X-Karaka-User-Credential` value** is `Bearer <credential>`, the
+  `Authorization` value moved unchanged. The spec now says so.
+
+### Tests
+
+- **`karaka-delegated-access`**:
+  - config: the URL and origin rules;
+  - failures: each status's code and message, server failures logged;
+  - grants: kept per owner, chat and request until expiry, and 7 invalid
+    grants;
+  - admission against a stand-in application (`tests/admission.rs`):
+    each request's `admission` token verified by the application's side,
+    replay cache included, with the user-credential header and the body
+    `{ method, body }`; a refusal with its code, a refusal without an
+    `error`, an owner mismatch, an expired credential, an answer that
+    isn't JSON, another application's caller, and no signing key.
+- **The binary**:
+  - 6 row refusals.
+  - `serve_admits_browser_requests_through_the_application`: create and
+    prompt admitted, then the prompt's turn runs; a refusal with its
+    code and message; a forbidden origin; a preflight; the probe opened
+    by a `delegated-access` token and refused, with its code logged, for
+    an `assessment-work` one. Each admission carried a verified token
+    and the browser's credential.
+- The workspace: 1806 passed and 2 ignored.
+
+### A live check
+
+`scratchpad/service-tokens-live/delegated.sh` (with `svc_tokens.py`,
+which now also stands in for the admission endpoint). I rehearsed it
+with `FAKE_MODEL=1`:
+
+- create and prompt got 200, and the prompt's turn answered;
+- the app's 403 reached the browser with its code;
+- another origin got 403 `gateway/forbidden`;
+- the preflight got 204, with `max-age` 7200;
+- the probe opened with a `delegated-access` token, and gave 401 with
+  `AUDIENCE` and `MISSING` logged for an `assessment-work` token and for
+  none;
+- the stand-in app verified all three `admission` tokens.

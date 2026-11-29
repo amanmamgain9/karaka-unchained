@@ -93,6 +93,7 @@ karaka-deepseek-llm-api-extensions = { path = "crates/karaka-deepseek-llm-api-ex
 karaka-session-log-deepseek = { path = "crates/karaka-session-log-deepseek" }
 karaka-application-run-policy = { path = "crates/karaka-application-run-policy" }
 karaka-assessment-events = { path = "crates/karaka-assessment-events" }
+karaka-delegated-access = { path = "crates/karaka-delegated-access" }
 # Implementations. Only the `karaka` binary names these.
 karaka-anthropic = { path = "crates/karaka-anthropic" }
 karaka-openai = { path = "crates/karaka-openai" }

@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after service tokens, step B.
+Last updated 2026-11-29, after service tokens, step C1.
 
 ## Needs you
 
@@ -42,10 +42,34 @@ Last updated 2026-11-29, after service tokens, step B.
   usage route still use its `service-auth.ts` tokens (`app`/`service-api`
   and its own claims), so they and Karaka refuse each other until the app
   uses Karaka's SDK (below). Left:
-  - **Step C, delegated access.** The admission grant and the tools
-    calls that carry it (`plugins/delegated-access`), on the
-    `delegated-access` and `tools` purposes; the binary still sends
-    server-auth's fixed `toolCredential` on tools calls.
+  - **Step C, delegated access** (`karaka-delegated-access`). C1 built
+    admission (the `admission` token, the browser credential in
+    `X-Karaka-User-Credential`), the grants, the `/v1/delegated-access`
+    probe, and the admitted `applicationCreate` and `applicationPrompt`.
+    Left:
+    - **C2, the grant on tool calls.** A tool call of the application's
+      finds its turn's request id and grant (workers' owners,
+      `assessment:` and `memory:` users, go without one) and sends a
+      `tools` token carrying it, through mcp-application's per-request
+      authorization. Until then the binary sends server-auth's fixed
+      `toolCredential`, which an app verifying `tools` tokens refuses.
+    - **C3 and C4, the browser chat** (`/karaka/browser/chat`): the
+      NDJSON stream with `attach` and `prompt` (steering a running turn,
+      creating the chat on its first prompt), then `answer` and
+      `cancel` with approvals and questions paused for the browser.
+    - **`/v1/health`, and application-http's `/v1` routes: no purpose.**
+      Play This Life verifies its `app`/`service-api` token on both
+      (`DelegatedServerAuth.authenticate`), and the app's
+      `checkKarakaStorage` calls `/v1/health`. The spec's app→Karaka
+      purposes are only `assessment-work` and `delegated-access`. Add
+      purposes (`health`, and one for the chat API), verify them as
+      `delegated-access`, or keep the chat API on server-auth's
+      `chatCredential`. Needs your decision; until then `/v1/health`
+      isn't served and `/v1` keeps the bearer.
+    - **The probe's and admission's application is a row key.** Play
+      This Life reads `KARAKA_APPLICATION_ID`, else `play-this-life`; the
+      binary already uses that variable for the one session `ask` opens,
+      so the row names it (`applicationId`).
   - **The TypeScript side.** Karaka's SDK's `signServiceToken`,
     `verifyServiceToken`, `issueGrant` and `verifyGrant`, verifying the
     same vector file, and each side verifying the other's tokens; then

@@ -138,6 +138,12 @@ impl Plugin for TransportHttpPlugin {
         "application-http"
     }
 
+    /// The chat operations, for a plugin that admits browser requests its
+    /// own way (Play This Life's delegated access: `karakaApplication`).
+    fn provides(&self) -> Vec<PortId> {
+        vec![PortId::of::<ApplicationChats>()]
+    }
+
     fn requires(&self) -> Vec<PortId> {
         let mut ports = vec![
             PortId::of::<WebServer>(),
@@ -223,6 +229,7 @@ impl Plugin for TransportHttpPlugin {
             },
             Arc::clone(&hub),
         );
+        ctx.provide(Arc::clone(&chats));
         let interactions = Interactions::new(Arc::clone(&hub));
         let server = ctx.get::<WebServer>();
         let startup = ctx.get::<KarakaStartup>();
