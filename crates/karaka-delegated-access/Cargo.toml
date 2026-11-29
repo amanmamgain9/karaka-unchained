@@ -33,6 +33,10 @@ reqwest.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 # The agents a prompt steers.
 karaka-agent.workspace = true
+# The approvals and questions held for the browser, and their cancel.
+karaka-user-approval.workspace = true
+karaka-user-questions.workspace = true
+karaka-fs.workspace = true
 # The chat streams' tasks and keepalive.
 tokio = { workspace = true, features = ["rt", "time", "macros"] }
 

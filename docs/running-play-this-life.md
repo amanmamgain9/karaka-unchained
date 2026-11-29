@@ -105,14 +105,13 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   of model providers). Its `reasoning` and `maxTokens` are `!!js`, so
   they need literals.
 - [ ] **`delegated-access`** (`./plugins/delegated-access/index.mjs`):
-  partly ported as `karaka-delegated-access` (service tokens, steps C1,
-  C1b, C2 and C3): admission on the contract, the grants,
+  ported as `karaka-delegated-access` (service tokens, steps C1
+  to C4): admission on the contract, the grants,
   `/v1/delegated-access`, `/v1/health`,
   `/karaka/browser/applicationCreate` and `applicationPrompt`, and the
   grant on the application's tool calls, and the browser chat
-  `/karaka/browser/chat` with `prompt` and `attach` (C3). Missing: the
-  chat's `answer` and `cancel` and the paused interactions (C4), and
-  literal values plus `applicationId` in the row.
+  `/karaka/browser/chat` (C3, C4). Missing: literal values, and
+  `applicationId` in the row.
 - [x] **`tool-todo`** (`allowParallelInProgress: false`): a `tool-todo`
   row in `KARAKA_PLUGINS`, as written. Without a row the binary mounts it
   as dsh's base bundle does, `allowParallelInProgress: true`.
@@ -182,7 +181,7 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
 - [x] `agents/skill-filesystem.mjs`: re-exports `dsh-skill-filesystem`
   (`karaka-skill-filesystem`).
 - [x] `agents/main-agent/tools.mjs`: ask-user per preset; see above.
-- [ ] `plugins/delegated-access/index.mjs`: partly, `karaka-delegated-access`;
+- [x] `plugins/delegated-access/index.mjs`: `karaka-delegated-access`;
   see above.
 - [x] `plugins/application-run-policy/{index,usage-outbox}.mjs`:
   `karaka-application-run-policy` (usage signed with service tokens).
@@ -245,8 +244,7 @@ a patch file may name (`patch.rs`,
   written out, and `applicationId: play-this-life` added (the plugin read
   `KARAKA_APPLICATION_ID`). It needs the browser-auth and application-http
   rows and server-auth's signing key. Its tools carry the grant through
-  the `play-this-life-tools` row's `serverName`; its browser chat isn't
-  ported yet (open-ends, "Service tokens").
+  the `play-this-life-tools` row's `serverName`.
 - **`session-persistence-postgres`** (`./plugins/session-postgres/
   index.mjs`): `name: '@play-this-life/session-postgres'`. Its `disabled`
   becomes including the row or not (only the Postgres deployment's file

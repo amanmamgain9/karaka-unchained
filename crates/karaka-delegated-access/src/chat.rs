@@ -19,13 +19,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::interactions::{APPROVAL, Pauses, QUESTION};
 use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderMap, HeaderValue};
 use karaka_browser_auth::BrowserCaller;
 use karaka_identity::ApplicationOwner;
 use karaka_session::{
-    ContentBlock, Entry, SessionId, UserMessage, UserRole, UserSource, random_uuid,
+    CancelCause, ContentBlock, Entry, SessionId, UserMessage, UserRole, UserSource, random_uuid,
 };
 use karaka_transport_http::{Address, Content, Live, Prompt, Subscription, application_state};
+use karaka_user_approval::{ApprovalAnswerer, ApprovalFuture, ApprovalNext, ApprovalRequest};
+use karaka_user_questions::{
+    AnswerFuture, AnswerNext, QuestionAnswerer, QuestionError, QuestionRequest,
+};
 use karaka_webserver::{BodySender, Response, body};
 use serde_json::{Map, Value, json};
 
@@ -152,6 +157,8 @@ pub(crate) struct Stream {
     cursor: i64,
     ends: Ends,
     live: Subscription<Live>,
+    /// The chat's interactions raised while this stream is open.
+    pauses: Pauses,
     done: bool,
 }
 
@@ -177,6 +184,13 @@ impl Stream {
         if self.ends.at(entry, &event) {
             self.end("turn").await;
         }
+    }
+
+    /// Announces an interaction the turn waits on, and ends: the browser
+    /// answers it with a request of its own. (`pause`.)
+    async fn pause(&mut self, frame: &Value) {
+        self.write(frame).await;
+        self.end("pause").await;
     }
 
     pub(crate) async fn end(&mut self, reason: &str) {
@@ -225,6 +239,7 @@ impl Stream {
                     }
                     None => self.done = true,
                 },
+                Some(frame) = self.pauses.receiver.recv() => self.pause(&frame).await,
                 _ = keepalive.tick() => {
                     if self.sender.send("\n").await.is_err() {
                         self.done = true;
@@ -259,6 +274,7 @@ impl Routes {
             cursor: after,
             ends,
             live: self.hub.follow(chat),
+            pauses: self.interactions.listen(chat),
             done: false,
         };
         (stream, response)
@@ -365,8 +381,21 @@ impl Routes {
                     self.open(&chat_id, chat.after, Ends::Turn, headers.clone());
                 (stream, response, Run::Attach)
             }
-            Operation::Answer { .. } | Operation::Cancel => {
-                return Err(Failure::server("chat operation not ported yet"));
+            Operation::Answer { event_id, outcome } => {
+                // Checked before the stream opens: a stale or wrong answer
+                // is a plain failure.
+                self.interactions
+                    .check(&event_id, &chat_id, &owner, &outcome)?;
+                let (stream, response) =
+                    self.open(&chat_id, chat.after, Ends::Turn, headers.clone());
+                self.interactions
+                    .answer(&event_id, &chat_id, &owner, &outcome)?;
+                (stream, response, Run::Answer)
+            }
+            Operation::Cancel => {
+                let (stream, response) =
+                    self.open(&chat_id, chat.after, Ends::Turn, headers.clone());
+                (stream, response, Run::Cancel)
             }
         };
         let routes = Arc::clone(self);
@@ -390,6 +419,7 @@ impl Routes {
         caller: BrowserCaller,
     ) -> Result<(), Failure> {
         let attach = matches!(run, Run::Attach);
+        let idle_ends = matches!(run, Run::Attach | Run::Cancel);
         let duplicate = match run {
             Run::Prompt {
                 request_id,
@@ -410,7 +440,21 @@ impl Routes {
                     value["duplicate"].as_bool().unwrap_or(false)
                 }
             },
-            Run::Attach => false,
+            Run::Cancel => {
+                let address = Address {
+                    chat_id: chat_id.clone(),
+                    owner: owner.clone(),
+                    browser: Some(caller.clone()),
+                };
+                self.chats.cancel(&address).await?;
+                // The runtime's cancel keeps the inbox; Stop also drops the
+                // messages the turn hasn't read yet.
+                if let Some(agent) = self.agents.get(&chat_id) {
+                    agent.cancel(CancelCause::User);
+                }
+                false
+            }
+            Run::Attach | Run::Answer => false,
         };
         // A turn runs only in a live session; an unloaded chat is read
         // through the authorized path.
@@ -435,7 +479,12 @@ impl Routes {
             .cloned()
             .collect();
         stream.catch_up(&since).await;
-        if attach && !open_turn(&log) {
+        let waiting = attach
+            .then(|| self.interactions.waiting(&chat_id))
+            .flatten();
+        if let Some(frame) = waiting {
+            stream.pause(&frame).await;
+        } else if idle_ends && !open_turn(&log) {
             stream.end("idle").await;
         }
         stream.follow().await;
@@ -519,6 +568,91 @@ enum Run {
         content: Vec<Content>,
     },
     Attach,
+    Answer,
+    Cancel,
+}
+
+impl Routes {
+    /// The chat an interaction holds for the browser: one a `/chat`
+    /// request opened, a top-level session of the chat preset, with an
+    /// owner. `None` hands it on.
+    async fn held(
+        &self,
+        chat: &SessionId,
+    ) -> Result<Option<ApplicationOwner>, karaka_identity::IdentityError> {
+        let opened = self
+            .opened
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(chat);
+        let Some(session) = self.store.get(chat).filter(|_| opened) else {
+            return Ok(None);
+        };
+        let header = session.header();
+        if header.parent_session.is_some()
+            || header.agent_preset.as_deref() != Some(self.chat_agent.as_str())
+        {
+            return Ok(None);
+        }
+        self.identity.owner_of_session(&session).await
+    }
+}
+
+impl QuestionAnswerer for Routes {
+    /// (Play This Life: the prepended `user-questions/request` listener.)
+    fn answer<'a>(
+        &'a self,
+        request: &'a QuestionRequest,
+        next: AnswerNext<'a>,
+    ) -> AnswerFuture<'a> {
+        Box::pin(async move {
+            let Some(agent) = &request.agent else {
+                return next.run().await;
+            };
+            let Some(owner) = self.held(agent.id()).await.map_err(QuestionError::other)? else {
+                return next.run().await;
+            };
+            let asked = json!({
+                "agent": { "id": agent.id().as_str() },
+                "questions": serde_json::to_value(&request.questions).unwrap_or(Value::Null),
+            });
+            let outcome = self
+                .interactions
+                .pause(QUESTION, agent.id(), &owner, asked, request.signal.clone())
+                .await
+                .map_err(QuestionError::other)?;
+            serde_json::from_value(outcome).map_err(QuestionError::other)
+        })
+    }
+}
+
+impl ApprovalAnswerer for Routes {
+    /// (Play This Life: the prepended `approval/request` listener.)
+    fn answer<'a>(
+        &'a self,
+        request: &'a ApprovalRequest,
+        next: ApprovalNext<'a>,
+    ) -> ApprovalFuture<'a> {
+        Box::pin(async move {
+            let agent = &request.agent;
+            let Some(owner) = self.held(agent.id()).await? else {
+                return next.run().await;
+            };
+            let mut asked =
+                json!({ "agent": { "id": agent.id().as_str() }, "toolName": request.tool_name });
+            if let Some(reason) = &request.reason {
+                asked["reason"] = json!(reason);
+            }
+            if let Some(call) = &request.call_id {
+                asked["callId"] = json!(call);
+            }
+            let outcome = self
+                .interactions
+                .pause(APPROVAL, agent.id(), &owner, asked, request.signal.clone())
+                .await?;
+            Ok(serde_json::from_value(outcome)?)
+        })
+    }
 }
 
 #[cfg(test)]

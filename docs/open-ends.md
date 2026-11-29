@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after service tokens, step C3.
+Last updated 2026-11-29, after service tokens, step C4.
 
 ## Needs you
 
@@ -47,16 +47,19 @@ Last updated 2026-11-29, after service tokens, step C3.
     `X-Karaka-User-Credential`, the answer's `grant`), the grants, the
     `/v1/delegated-access` probe, the admitted `applicationCreate` and
     `applicationPrompt`; `/v1/health` and `chats` tokens on
-    application-http's `/v1` (C1b); and the grant on tool calls (C2:
+    application-http's `/v1` (C1b); the browser chat, its `prompt`,
+    `attach`, `answer` and `cancel`, with questions and approvals held
+    for the browser (C3, C4); and the grant on tool calls (C2:
     a `tools` token per request, carrying the turn's grant; none for a
     worker; the expired-grant message otherwise). An application with
     keys has no `toolCredential` (decided: the C1b per-route rule, on the
     tool endpoint). Left:
-    - **C4, the browser chat's `answer` and `cancel`**, and approvals
-      and questions of chats a `/chat` request opened paused for the
-      browser (an `interaction` frame, then `end` `pause`). C3 built the
-      stream with `prompt` and `attach`; until C4 the two other
-      operations answer 503.
+    - **No approval source under `serve`.** The browser chat holds
+      approvals for the browser (C4), but nothing in the binary asks for
+      one under `serve`: `--ask-before` is refused there, and no row
+      asks. Play This Life's app tools don't ask either. Allowing
+      `serve --ask-before`, or a row that asks, would exercise it end
+      to end; the hold itself is tested in `karaka-delegated-access`.
     - **Steering checks the log's open turn only.** Play This Life also
       requires the agent's status to be `running`; Karaka's agents
       don't report one. A turn left open in the log by a crash would be

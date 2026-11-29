@@ -8790,3 +8790,85 @@ The source is Play This Life's `handleChat`, `ChatStreams`, `steer`,
 --no-buffer`. I rehearsed it with `FAKE_MODEL=1`. There the stub answers
 at once, so r2 is queued, not steered: its stream skips r1's turn and
 ends at its own reply's. The steering itself needs the real model.
+
+## Service tokens, step C4: the browser chat, `answer` and `cancel`
+
+The source is Play This Life's `handleChat` (its `answer` and `cancel`
+branches, and `attach`'s `waiting`), `ChatStreams.pause` and `pending`,
+and the prepended `approval/request` and `user-questions/request`
+listeners.
+
+### What was ported
+
+- **Held interactions** (`karaka-delegated-access`,
+  `interactions.rs`). An approval or question is held for the browser
+  when it belongs to a chat a `/chat` request opened, that is a
+  top-level session of the chat preset, and that has an owner. Others
+  are handed on.
+  - A held one is kept with a fresh `eventId`.
+  - It is sent to the chat's open streams, which write
+    `{"type":"interaction",eventId,event,request}` and end with `pause`.
+    The request is `{agent:{id},toolName,reason?,callId?}` for an
+    approval and `{agent:{id},questions}` for a question, as Play This
+    Life builds them.
+  - It waits for an answer or its request's signal; cancelled, it fails
+    `Interaction cancelled`.
+  - It is withdrawn however its wait ends.
+- **Both answerers** are registered with `answerer_first`, as Play This
+  Life prepends them.
+- **`answer`**:
+  - one not waiting, another chat's or another owner's is `This request
+    is no longer waiting for an answer.` (409), checked before the
+    stream opens;
+  - an outcome its kind doesn't take is `Invalid answer.` (400): an
+    approval takes `allowed-once` or `rejected`, and a question takes
+    exactly `{answers:[{id,selected,custom?}]}`;
+  - then the stream opens, the outcome settles the interaction, and the
+    stream runs to the turn's end.
+- **`cancel`**: the stream opens; application-http's `cancel`, which
+  interrupts and keeps the queue, runs through the browser's authorized
+  address. Then the agent's `cancel(User)` drops the unread messages
+  too. An idle chat ends `idle`.
+- **`attach`** pauses at once on an interaction its chat already waits
+  on, after the catch-up.
+- **The binary** lists the run policy last. Its `answerer_first` is then
+  registered after delegated access's, so its clock pause stays
+  outermost, as Play This Life's row order has it.
+
+### Departures, with reasons
+
+- **No approval reaches the browser chat under `serve` today.** Nothing
+  in the binary asks for one there (open-ends). Questions do.
+
+### Tests
+
+- **`karaka-delegated-access`**:
+  - the question outcome's checks;
+  - an approval held, sent to a listening stream, shown again by
+    `waiting`, refused for another owner (409) and for an outcome it
+    doesn't take (400), then settled.
+- **The binary** (`the_browser_chat_answers_questions_and_cancels`):
+  - the model's `ask_user_question` pauses the prompt's stream on the
+    interaction;
+  - `attach` shows the same frame again;
+  - a stale answer is 409 and an approval's outcome is 400;
+  - the answer settles it, the stream runs to the turn's end, and the
+    model reads the choice;
+  - a second prompt's turn, held on the model, is cancelled: `turn/end`
+    is `aborted` by the `user`, and both streams end `turn`;
+  - `cancel` on the idle chat gives `ack`, then `idle`.
+- The workspace: 1817 passed and 2 ignored.
+
+### A live check
+
+`scratchpad/service-tokens-live/answer.sh`. I rehearsed it with
+`FAKE_MODEL=1`, using `fake_ask_model.py`: it asks when told to, and
+streams slowly so the cancel lands mid-turn.
+
+- the question paused the stream;
+- `attach` showed it again;
+- a stale answer got 409 and an invalid one 400;
+- the answer finished the turn;
+- the cancel ended turn 2 `aborted` by the `user`, and both streams
+  ended;
+- `cancel` on the idle chat ended `idle`.

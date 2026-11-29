@@ -70,6 +70,8 @@ pub struct Routes {
     pub identity: Arc<KarakaIdentity>,
     pub chat_agent: String,
     pub opened: Mutex<HashSet<SessionId>>,
+    /// The interactions held for the browser.
+    pub interactions: Arc<crate::interactions::Interactions>,
     pub log: Log,
 }
 

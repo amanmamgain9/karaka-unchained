@@ -28,16 +28,16 @@
 //! - **the browser chat** (`chat.rs`): `POST /karaka/browser/chat`, an
 //!   NDJSON stream per operation: `prompt` (admitted, steering a running
 //!   turn or starting one, creating the chat on its first prompt) and
-//!   `attach`, each catching up from `after`.
-//!
-//! Not yet: the chat's `answer` and `cancel`, and pausing approvals and
-//! questions for it (open-ends, "Service tokens").
+//!   `attach`, each catching up from `after`; `answer`, settling an
+//!   approval or question held for the browser (`interactions.rs`), and
+//!   `cancel`, stopping the turn and its unread messages.
 
 mod admission;
 mod chat;
 mod config;
 mod failure;
 mod grants;
+mod interactions;
 mod routes;
 mod tools;
 
@@ -48,6 +48,7 @@ pub use chat::{
 pub use config::{DelegatedAccessConfig, KEYS};
 pub use failure::Failure;
 pub use grants::{Grant, Grants};
+pub use interactions::{APPROVAL, Cancelled, Interactions, QUESTION};
 pub use routes::{
     ADMITTED_METHODS, BODY_LIMIT, HEALTH_PATH, HEALTH_SESSION, PROBE_PATH, PROTOCOL, Routes,
 };
@@ -64,6 +65,8 @@ use karaka_session::SessionStore;
 use karaka_session_persistence::SessionPersistence;
 use karaka_tools::{ExecuteListener, PreExecuteListener, ToolRegistry};
 use karaka_transport_http::{ApplicationChats, Hub};
+use karaka_user_approval::{ApprovalAnswerer, ApprovalService};
+use karaka_user_questions::{QuestionAnswerer, UserQuestions};
 use karaka_webserver::{RouteKind, WebRoute, WebServer};
 
 /// Where the plugin's lines go.
@@ -129,6 +132,8 @@ impl Plugin for DelegatedAccessPlugin {
             PortId::of::<SessionStore>(),
             PortId::of::<Hub>(),
             PortId::of::<dyn Agents>(),
+            PortId::of::<ApprovalService>(),
+            PortId::of::<UserQuestions>(),
         ]
     }
 
@@ -153,6 +158,7 @@ impl Plugin for DelegatedAccessPlugin {
             identity: ctx.get::<KarakaIdentity>(),
             chat_agent: self.config.chat_agent_id.clone(),
             opened: std::sync::Mutex::default(),
+            interactions: Arc::default(),
             log: Arc::clone(&self.log),
         });
         let server = ctx.get::<WebServer>();
@@ -174,6 +180,14 @@ impl Plugin for DelegatedAccessPlugin {
                 async move { Ok(routes.health(request.method(), request.headers()).await) }
             },
         ))?;
+        // Approvals and questions of chats a `/chat` request opened wait
+        // for the browser; at the front, as Play This Life prepends them.
+        let _ = ctx
+            .get::<ApprovalService>()
+            .answerer_first(None, Arc::clone(&routes) as Arc<dyn ApprovalAnswerer>);
+        let _ = ctx
+            .get::<UserQuestions>()
+            .answerer_first(None, Arc::clone(&routes) as Arc<dyn QuestionAnswerer>);
         let chat = Arc::clone(&routes);
         let _ = server.register(WebRoute::new(RouteKind::Exact, CHAT_PATH, move |request| {
             let routes = Arc::clone(&chat);

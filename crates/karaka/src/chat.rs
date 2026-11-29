@@ -416,11 +416,6 @@ pub fn loop_plugins(
             ServerAuthPlugin::bearer(auth)
         }));
     }
-    if let Some(policy) = run_policy {
-        plugins.push(Box::new(
-            RunPolicyPlugin::new(policy).on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
-        ));
-    }
     // Play This Life's assessment events: the save's push always; the
     // routes and the doorbell under `serve`.
     if let Some(events) = assessment {
@@ -468,6 +463,14 @@ pub fn loop_plugins(
                     .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
             ));
         }
+    }
+    // Last, so its clock pause is the outermost answerer: its
+    // `answerer_first` comes after every other plugin's, delegated
+    // access's included, as Play This Life's row comes after that one.
+    if let Some(policy) = run_policy {
+        plugins.push(Box::new(
+            RunPolicyPlugin::new(policy).on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
+        ));
     }
     Ok((plugins, storage))
 }
