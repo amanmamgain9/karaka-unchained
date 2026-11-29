@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after service tokens, step C2.
+Last updated 2026-11-29, after service tokens, step C3.
 
 ## Needs you
 
@@ -49,15 +49,18 @@ Last updated 2026-11-29, after service tokens, step C2.
     `applicationPrompt`; `/v1/health` and `chats` tokens on
     application-http's `/v1` (C1b); and the grant on tool calls (C2:
     a `tools` token per request, carrying the turn's grant; none for a
-    worker; the expired-grant message otherwise). Left:
-    - **An application with keys has no `toolCredential`** (C2, my
-      choice, applying your C1b rule to the tool endpoint: one way in
-      per route, `tools` tokens for an application on the contract).
-      Confirm or say otherwise.
-    - **C3 and C4, the browser chat** (`/karaka/browser/chat`): the
-      NDJSON stream with `attach` and `prompt` (steering a running turn,
-      creating the chat on its first prompt), then `answer` and
-      `cancel` with approvals and questions paused for the browser.
+    worker; the expired-grant message otherwise). An application with
+    keys has no `toolCredential` (decided: the C1b per-route rule, on the
+    tool endpoint). Left:
+    - **C4, the browser chat's `answer` and `cancel`**, and approvals
+      and questions of chats a `/chat` request opened paused for the
+      browser (an `interaction` frame, then `end` `pause`). C3 built the
+      stream with `prompt` and `attach`; until C4 the two other
+      operations answer 503.
+    - **Steering checks the log's open turn only.** Play This Life also
+      requires the agent's status to be `running`; Karaka's agents
+      don't report one. A turn left open in the log by a crash would be
+      steered into rather than prompted. (C3)
     - **The probe's and admission's application is a row key.** Play
       This Life reads `KARAKA_APPLICATION_ID`, else `play-this-life`; the
       binary already uses that variable for the one session `ask` opens,

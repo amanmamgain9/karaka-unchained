@@ -54,7 +54,7 @@ pub use browser::{
 };
 pub use controller::{Address, ApplicationChats, ControllerPorts, Follow, FollowFrame};
 pub use error::{AppError, Exposed, expose};
-pub use hub::Hub;
+pub use hub::{Hub, Live, Subscription};
 pub use karaka_session::random_uuid;
 pub use questions::{ApplicationAnswerer, Interactions};
 pub use routes::Routes;
@@ -138,10 +138,12 @@ impl Plugin for TransportHttpPlugin {
         "application-http"
     }
 
-    /// The chat operations, for a plugin that admits browser requests its
-    /// own way (Play This Life's delegated access: `karakaApplication`).
+    /// The chat operations, and the live fan-out, for a plugin that admits
+    /// browser requests its own way (Play This Life's delegated access:
+    /// `karakaApplication`, and its `session/event` and
+    /// `agent/assistant-stream` listeners).
     fn provides(&self) -> Vec<PortId> {
-        vec![PortId::of::<ApplicationChats>()]
+        vec![PortId::of::<ApplicationChats>(), PortId::of::<Hub>()]
     }
 
     fn requires(&self) -> Vec<PortId> {
@@ -189,6 +191,9 @@ impl Plugin for TransportHttpPlugin {
         let store = ctx.get::<SessionStore>();
         let hub = Hub::new(&store);
         store.listen(Arc::clone(&hub) as Arc<dyn SessionListener>);
+        // Every chat's live events and text, for a plugin with streams of
+        // its own (Play This Life's browser chat).
+        ctx.provide(Arc::clone(&hub));
         // Every agent's streamed text reaches its chat's follows.
         let frames = Arc::clone(&self.frames);
         let streamed = Arc::clone(&hub);

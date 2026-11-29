@@ -1015,6 +1015,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "karaka-agent",
  "karaka-browser-auth",
  "karaka-identity",
  "karaka-jws",

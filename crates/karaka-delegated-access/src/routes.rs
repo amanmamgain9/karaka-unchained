@@ -2,7 +2,8 @@
 //! (Play This Life: `apply`'s `webServer.register` calls,
 //! `readBrowserRequest` and `handleAdmission`.)
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use http::header::{
@@ -11,12 +12,15 @@ use http::header::{
 };
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
+use karaka_agent::Agents;
 use karaka_browser_auth::{BrowserAuthentication, BrowserCaller};
+use karaka_identity::KarakaIdentity;
 use karaka_server_auth::ServiceCredentials;
 use karaka_server_auth::token::{Purpose, Refusal};
 use karaka_session::SessionId;
+use karaka_session::SessionStore;
 use karaka_session_persistence::SessionPersistence;
-use karaka_transport_http::{Address, ApplicationChats, Prompt};
+use karaka_transport_http::{Address, ApplicationChats, Hub, Prompt};
 use karaka_webserver::{Response, body};
 use serde_json::{Value, json};
 
@@ -57,6 +61,15 @@ pub struct Routes {
     pub services: Arc<dyn ServiceCredentials>,
     /// The session storage the health check asks.
     pub persistence: Arc<dyn SessionPersistence>,
+    /// The browser chat's: the live fan-out, the agents it steers, the
+    /// sessions it reads, the owners it checks, its preset, and the chats
+    /// a chat request opened.
+    pub hub: Arc<Hub>,
+    pub agents: Arc<dyn Agents>,
+    pub store: Arc<SessionStore>,
+    pub identity: Arc<KarakaIdentity>,
+    pub chat_agent: String,
+    pub opened: Mutex<HashSet<SessionId>>,
     pub log: Log,
 }
 
@@ -157,7 +170,7 @@ impl Routes {
     /// once a preflight is answered. (Play This Life:
     /// `readBrowserRequest`.) The CORS headers set before a failure stay on
     /// its response.
-    async fn read_browser_request<B>(
+    pub(crate) async fn read_browser_request<B>(
         &self,
         request: Request<B>,
         headers: &mut HeaderMap,

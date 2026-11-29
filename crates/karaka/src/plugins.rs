@@ -1102,7 +1102,7 @@ mod tests {
             ),
             (
                 "- id: delegated-access\n  config: { applicationId: app, admissionUrl: 'https://app.example/a', origins: ['https://app.example'], caFile: x }\n".to_owned(),
-                "plugins.yml: plugin 1 (delegated-access): unknown key \"caFile\"; it may have applicationId, admissionUrl, origins",
+                "plugins.yml: plugin 1 (delegated-access): unknown key \"caFile\"; it may have applicationId, admissionUrl, origins, chatAgentId",
             ),
             (
                 "- name: assessment-events\n  config: { applicationId: a, tenantId: t, issuer: i, audience: au, keyId: k, origins: ['https://app.example/'] }\n".to_owned(),

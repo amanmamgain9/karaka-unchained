@@ -31,6 +31,10 @@ karaka-transport-http.workspace = true
 # URL checks are WHATWG's, through the same client's URL type.
 reqwest.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
+# The agents a prompt steers.
+karaka-agent.workspace = true
+# The chat streams' tasks and keepalive.
+tokio = { workspace = true, features = ["rt", "time", "macros"] }
 
 [dev-dependencies]
 karaka-jws.workspace = true

@@ -5,7 +5,7 @@ use reqwest::Url;
 use serde_json::{Map, Value};
 
 /// The row's keys.
-pub const KEYS: [&str; 3] = ["applicationId", "admissionUrl", "origins"];
+pub const KEYS: [&str; 4] = ["applicationId", "admissionUrl", "origins", "chatAgentId"];
 
 /// (Play This Life: the row's `config`.)
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +18,9 @@ pub struct DelegatedAccessConfig {
     pub admission_url: Url,
     /// The browser origins allowed, each exactly an origin. (`origins`.)
     pub origins: Vec<String>,
+    /// The preset a browser chat runs under: Play This Life's literal
+    /// `main-agent` unless the row names another. (`chatAgentId`.)
+    pub chat_agent_id: String,
 }
 
 impl DelegatedAccessConfig {
@@ -71,10 +74,16 @@ impl DelegatedAccessConfig {
             }
             origins.push(origin.clone());
         }
+        let chat_agent_id = match config.get("chatAgentId") {
+            None | Some(Value::Null) => crate::chat::DEFAULT_CHAT_AGENT.to_owned(),
+            Some(Value::String(id)) if !id.trim().is_empty() => id.clone(),
+            Some(_) => return Err("\"chatAgentId\" must be a non-empty string".into()),
+        };
         Ok(Self {
             application_id,
             admission_url,
             origins,
+            chat_agent_id,
         })
     }
 }

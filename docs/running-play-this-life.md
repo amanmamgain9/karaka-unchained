@@ -106,12 +106,13 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   they need literals.
 - [ ] **`delegated-access`** (`./plugins/delegated-access/index.mjs`):
   partly ported as `karaka-delegated-access` (service tokens, steps C1,
-  C1b and C2): admission on the contract, the grants,
+  C1b, C2 and C3): admission on the contract, the grants,
   `/v1/delegated-access`, `/v1/health`,
   `/karaka/browser/applicationCreate` and `applicationPrompt`, and the
-  grant on the application's tool calls. Missing: the browser chat
-  `/karaka/browser/chat` (C3, C4), and literal values plus
-  `applicationId` in the row.
+  grant on the application's tool calls, and the browser chat
+  `/karaka/browser/chat` with `prompt` and `attach` (C3). Missing: the
+  chat's `answer` and `cancel` and the paused interactions (C4), and
+  literal values plus `applicationId` in the row.
 - [x] **`tool-todo`** (`allowParallelInProgress: false`): a `tool-todo`
   row in `KARAKA_PLUGINS`, as written. Without a row the binary mounts it
   as dsh's base bundle does, `allowParallelInProgress: true`.

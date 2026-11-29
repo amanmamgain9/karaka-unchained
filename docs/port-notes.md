@@ -8672,9 +8672,9 @@ spec's "The user grant".
 
 - **The tool prefix comes from the rows**, not a literal, so another
   server name works.
-- **An application with keys has no `toolCredential`.** This is my
-  reading of your C1b rule, one way in per route, applied to the tool
-  endpoint. It is flagged in open-ends.
+- **An application with keys has no `toolCredential`.** This is your
+  C1b rule, one way in per route, applied to the tool endpoint, and you
+  confirmed it.
 
 ### Tests
 
@@ -8711,3 +8711,82 @@ allows no grant only for a worker. I rehearsed it with `FAKE_MODEL=1`:
 - the worker's call carried none, `ok (worker, no grant)`;
 - the never-admitted chat's call was never sent: its tool result is the
   expired-grant message.
+
+## Service tokens, step C3: the browser chat, `prompt` and `attach`
+
+The source is Play This Life's `handleChat`, `ChatStreams`, `steer`,
+`endsAtReply`, `liveLog` and `openTurn`.
+
+### What was ported
+
+- **`POST /karaka/browser/chat`** (`karaka-delegated-access`,
+  `chat.rs`):
+  - `readBrowserRequest`, as for the admitted methods;
+  - the request read as Play This Life's `chatRequest` schema, else
+    `Invalid chat request.` (400);
+  - a `chatId` other than the credential's is `Chat access is
+    forbidden.` (403);
+  - the chat is marked opened, for C4's pauses.
+- **The stream**, `application/x-ndjson` with `no-store`, written as the
+  frames arrive:
+  - it opens before the operation runs, through application-http's
+    `Hub`, now a port, so the events the operation appends are heard;
+  - `ack`, then the log after `after`, then what arrived meanwhile, each
+    event once by its `seq`;
+  - text deltas are sent only once caught up, and only at or past the
+    cursor; those queued before are dropped, as Play This Life drops
+    them while not live;
+  - a newline every 15 s;
+  - `end` at the closing turn: `turn`, or for `attach` with no open turn
+    `idle`;
+  - a failure after the stream opened is an `error` frame with the
+    browser error.
+- **`prompt`**:
+  - first admitted, with its grant kept;
+  - steered into a running turn when the chat's live session is a
+    top-level `main-agent` one with an open turn: under the chat lock,
+    after `authorizeSession`, the text parts as a user message with the
+    request's `rpcId`, a repeated request id a duplicate, then
+    `markReady`;
+  - otherwise the chat is created when neither the store nor storage
+    has it, then prompted through `ApplicationChats`;
+  - its stream ends at the `turn/end` after its own echo
+    (`endsAtReply`).
+- **`attach`**: a live session that isn't a top-level `main-agent` one
+  is 403; a live one is authorized; an unloaded chat is read through the
+  authorized `events` path.
+- **The row** gains `chatAgentId` (default `main-agent`).
+
+### Departures, with reasons
+
+- **The steer checks the log's open turn only.** Karaka's agents report
+  no `running` status (open-ends).
+- **`chatAgentId` is a row key.** Play This Life's `main-agent` is the
+  default.
+- **`answer` and `cancel` answer 503 until C4.**
+
+### Tests
+
+- `parse_chat_request` follows the schema: each operation's keys, the
+  bounds, `after` of at least -1 and an integer, and the refusals.
+- **The binary**
+  (`the_browser_chat_streams_a_prompt_steers_and_attaches`, with a model
+  held until released):
+  - the first prompt creates the chat;
+  - a second, sent while the turn waits on the model, steers into it:
+    both streams show one turn with both messages, both end `turn`, and
+    the model's second call has the steered text;
+  - the first stream got the live text delta;
+  - `attach` after the last event gives `ack` then `end idle`; from -1
+    it gives every event once, in order;
+  - the repeated request is `duplicate: true`;
+  - another chat is 403 with the browser error, and a malformed
+    operation is 400.
+- The workspace: 1814 passed and 2 ignored.
+
+### A live check
+
+`scratchpad/service-tokens-live/chat.sh` drives the stream with `curl
+--no-buffer`. I rehearsed it with `FAKE_MODEL=1`. There the stub answers
+at once, so r2 is queued, not steered: its stream skips r1's turn and
+ends at its own reply's. The steering itself needs the real model.

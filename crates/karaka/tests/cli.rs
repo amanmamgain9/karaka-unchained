@@ -4018,6 +4018,278 @@ fn an_application_tool_call_carries_its_requests_grant() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The NDJSON frames of a whole chunked response, keepalive newlines left
+/// out.
+fn ndjson_frames(raw: &str) -> Vec<Value> {
+    let (_, mut rest) = raw.split_once("\r\n\r\n").expect("a head");
+    let mut body = String::new();
+    while let Some((size, after)) = rest.split_once("\r\n") {
+        let size = usize::from_str_radix(size.trim(), 16).expect("a chunk size");
+        if size == 0 {
+            break;
+        }
+        body.push_str(&after[..size]);
+        rest = &after[size + 2..];
+    }
+    body.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("{line}")))
+        .collect()
+}
+
+// `serve`'s browser chat: a prompt on a new chat creates it and streams
+// its events to the turn that answers it; a second prompt sent while that
+// turn runs steers into it; attach catches up from `after`; a repeated
+// request is a duplicate.
+#[test]
+fn the_browser_chat_streams_a_prompt_steers_and_attaches() {
+    use std::io::BufRead;
+    use std::sync::mpsc;
+
+    let dir = scratch("browser-chat");
+    let (browser, browser_pem) = browser_key();
+    let (karaka_private, _) = service_key();
+    let indent = |pem: &str, by: usize| -> String {
+        pem.lines()
+            .map(|line| format!("{}{line}\n", " ".repeat(by)))
+            .collect()
+    };
+    let owner =
+        serde_json::json!({ "applicationId": "app", "tenantId": "tenant", "userId": "user" });
+    let admitted = http_response(
+        "200 OK",
+        &[("content-type", "application/json")],
+        &serde_json::json!({ "owner": owner, "grant": "grant-1", "expiresAt": unix_now() * 1000 + 600_000 }).to_string(),
+    );
+    let (admission_address, _admission) = serve(vec![admitted.clone(), admitted.clone(), admitted]);
+    // The model: the first call waits for `release`, so a second prompt
+    // arrives while the turn runs; the second call answers the steer.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (release, released) = mpsc::channel::<()>();
+    let (arrived, arrival) = mpsc::channel::<()>();
+    let model = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (index, reply) in ["First answer.", "Steered answer."].into_iter().enumerate() {
+            let (mut socket, _) = listener.accept().unwrap();
+            requests.push(read_request(&mut socket));
+            if index == 0 {
+                arrived.send(()).unwrap();
+                released.recv().unwrap();
+            }
+            socket
+                .write_all(streamed(&anthropic_text(reply)).as_bytes())
+                .unwrap();
+        }
+        requests
+    });
+    std::fs::write(
+        dir.join("plugins.yml"),
+        format!(
+            "- name: server-auth\n  config:\n    karakaId: local\n    signingKeyId: karaka-1\n    signingKeyCredential: KARAKA_SIGNING_KEY\n    applications:\n      - {{ id: app, chatCredential: APP_CHAT, toolCredential: APP_TOOLS }}\n\
+             - id: browser-auth\n  config:\n    applicationId: app\n    issuer: https://app.example\n    audience: karaka\n    maxTokenAgeSeconds: 1800\n    keys:\n      - id: browser-1\n        algorithm: ES256\n        publicKey: |\n{}\
+             - id: application-http\n  config:\n    path: /v1\n    handleQuestions: false\n    browserPath: /karaka/browser\n    browserAgentIds: [main]\n    browserMethods: [applicationHistory, applicationFollow, applicationCancel]\n    browserOrigins: [https://app.example]\n\
+             - id: delegated-access\n  config:\n    applicationId: app\n    admissionUrl: http://{admission_address}/api/agent/admission\n    origins: [https://app.example]\n    chatAgentId: main\n",
+            indent(&browser_pem, 10),
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("presets.yml"), "- id: main\n  name: Main agent\n").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_karaka"));
+    command
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in VARIABLES {
+        command.env_remove(name);
+    }
+    let nowhere = std::env::temp_dir().join(format!("karaka-cli-no-skills-{}", std::process::id()));
+    for name in ["DSH_HOME", "DSH_AGENTS_HOME", "DSH_BUNDLED_SKILL_DIR"] {
+        command.env(name, nowhere.join(name));
+    }
+    command
+        .env("ANTHROPIC_API_KEY", "test-key")
+        .env("ANTHROPIC_BASE_URL", format!("http://{address}"))
+        .env("KARAKA_PORT", "0")
+        .env("KARAKA_PLUGINS", dir.join("plugins.yml"))
+        .env("KARAKA_PRESETS", dir.join("presets.yml"))
+        .env("KARAKA_SESSIONS", dir.join("sessions"))
+        .env("KARAKA_SIGNING_KEY", karaka_private.replace('\n', "\\n"));
+    let mut child = command.spawn().expect("the binary runs");
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let origin = line
+        .trim()
+        .strip_prefix("karaka: listening on http://")
+        .unwrap_or_else(|| panic!("{line:?}"))
+        .to_owned();
+    let token = browser_token(&browser, "chat-1");
+    let open = |body: Value| -> TcpStream {
+        let body = body.to_string();
+        let mut socket = TcpStream::connect(&origin).unwrap();
+        socket
+            .write_all(
+                format!(
+                    "POST /karaka/browser/chat HTTP/1.1\r\nHost: x\r\nOrigin: https://app.example\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        socket
+    };
+    let whole = |mut socket: TcpStream| -> String {
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let prompt = |request: &str, text: &str, after: i64| {
+        serde_json::json!({ "op": "prompt", "chatId": "chat-1", "after": after, "requestId": request,
+            "content": [{ "type": "text", "text": text }] })
+    };
+
+    // The first prompt creates the chat; its turn waits on the model.
+    let first = open(prompt("r1", "Hello", -1));
+    arrival.recv().unwrap();
+    // A second prompt while that turn runs joins it.
+    let second = open(prompt("r2", "And also this", -1));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    release.send(()).unwrap();
+    let first = whole(first);
+    let second = whole(second);
+    assert!(first.starts_with("HTTP/1.1 200 "), "{first}");
+    assert!(
+        first
+            .to_ascii_lowercase()
+            .contains("content-type: application/x-ndjson"),
+        "{first}"
+    );
+    let first = ndjson_frames(&first);
+    let second = ndjson_frames(&second);
+    for frames in [&first, &second] {
+        assert_eq!(
+            frames[0],
+            serde_json::json!({ "type": "ack", "duplicate": false }),
+            "{frames:?}"
+        );
+        assert_eq!(
+            frames.last().unwrap(),
+            &serde_json::json!({ "type": "end", "reason": "turn" }),
+            "{frames:?}"
+        );
+    }
+    let events = |frames: &[Value]| -> Vec<(String, Option<String>)> {
+        frames
+            .iter()
+            .filter(|frame| frame["type"] == "event")
+            .map(|frame| {
+                (
+                    frame["event"]["type"].as_str().unwrap().to_owned(),
+                    frame["event"]["data"]["source"]["rpcId"]
+                        .as_str()
+                        .map(str::to_owned),
+                )
+            })
+            .collect()
+    };
+    // One turn: both messages, then the answers, then its end.
+    let seen = events(&first);
+    let types: Vec<&str> = seen.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(
+        types.iter().filter(|kind| **kind == "turn/start").count(),
+        1,
+        "{types:?}"
+    );
+    assert_eq!(
+        types.iter().filter(|kind| **kind == "turn/end").count(),
+        1,
+        "{types:?}"
+    );
+    assert!(
+        seen.contains(&("user/message".to_owned(), Some("r1".to_owned()))),
+        "{seen:?}"
+    );
+    assert!(
+        seen.contains(&("user/message".to_owned(), Some("r2".to_owned()))),
+        "{seen:?}"
+    );
+    // Text streamed live on the first stream, at the cursor of its events.
+    assert!(
+        first
+            .iter()
+            .any(|frame| frame["type"] == "text-delta" && frame["text"] == "First answer."),
+        "{first:?}"
+    );
+    let sent = model.join().unwrap();
+    assert!(
+        self::body(&sent[1]).contains("And also this"),
+        "{}",
+        self::body(&sent[1])
+    );
+
+    // Attach after the last event: nothing new, and no open turn.
+    let last = first
+        .iter()
+        .filter(|frame| frame["type"] == "event")
+        .filter_map(|frame| frame["event"]["seq"].as_i64())
+        .max()
+        .unwrap();
+    let attach = |after: i64| {
+        ndjson_frames(&whole(open(
+            serde_json::json!({ "op": "attach", "chatId": "chat-1", "after": after }),
+        )))
+    };
+    assert_eq!(
+        attach(last),
+        [
+            serde_json::json!({ "type": "ack", "duplicate": false }),
+            serde_json::json!({ "type": "end", "reason": "idle" })
+        ]
+    );
+    // From the start, every event once, in order.
+    let caught = attach(-1);
+    let seqs: Vec<i64> = caught
+        .iter()
+        .filter_map(|frame| frame["event"]["seq"].as_i64())
+        .collect();
+    assert_eq!(seqs, (0..=last).collect::<Vec<_>>());
+    // The same request again is a duplicate; its stream ends at its turn.
+    let again = ndjson_frames(&whole(open(prompt("r1", "Hello", -1))));
+    assert_eq!(
+        again[0],
+        serde_json::json!({ "type": "ack", "duplicate": true })
+    );
+    assert_eq!(
+        again.last().unwrap(),
+        &serde_json::json!({ "type": "end", "reason": "turn" })
+    );
+
+    // Another chat than the credential's, and a malformed operation.
+    let refused = whole(open(
+        serde_json::json!({ "op": "attach", "chatId": "chat-2", "after": -1 }),
+    ));
+    assert!(refused.starts_with("HTTP/1.1 403 "), "{refused}");
+    assert!(refused.ends_with(r#"{"ok":false,"error":{"code":"gateway/forbidden","message":"Chat access is forbidden.","details":{}}}"#), "{refused}");
+    let bad = whole(open(
+        serde_json::json!({ "op": "attach", "chatId": "chat-1" }),
+    ));
+    assert!(bad.starts_with("HTTP/1.1 400 "), "{bad}");
+    assert!(bad.contains("Invalid chat request."), "{bad}");
+
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = child.wait().unwrap();
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    assert!(status.success(), "{rest}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The ids of the sessions stored under `root`, in no order.
 fn stored_ids(root: &Path) -> Vec<String> {
     tokio::runtime::Builder::new_current_thread()

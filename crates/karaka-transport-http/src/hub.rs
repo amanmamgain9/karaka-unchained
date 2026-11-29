@@ -145,6 +145,11 @@ impl<T> Subscription<T> {
     pub async fn recv(&mut self) -> Option<T> {
         self.receiver.recv().await
     }
+
+    /// The next item already here, without waiting.
+    pub fn try_recv(&mut self) -> Option<T> {
+        self.receiver.try_recv().ok()
+    }
 }
 
 impl<T> Drop for Subscription<T> {

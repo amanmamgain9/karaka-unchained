@@ -253,3 +253,5 @@ A verifier that isn't configured (no keys) refuses every token with
    `toolCredential`; `owner` and `expiresAt` (milliseconds) stay. The
    user credential travels as `X-Karaka-User-Credential: Bearer
    <credential>`.
+7. **An application with public keys has no `toolCredential`**: its
+   tool endpoint gets `tools` tokens, by decision 5's per-route rule.

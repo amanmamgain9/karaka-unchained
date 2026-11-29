@@ -25,10 +25,16 @@
 //!   application's MCP tools finds its turn's request and runs under that
 //!   request's grant, so server-auth's `tools` token carries it.
 //!
-//! Not yet: the browser chat stream (`/karaka/browser/chat`) (open-ends,
-//! "Service tokens").
+//! - **the browser chat** (`chat.rs`): `POST /karaka/browser/chat`, an
+//!   NDJSON stream per operation: `prompt` (admitted, steering a running
+//!   turn or starting one, creating the chat on its first prompt) and
+//!   `attach`, each catching up from `after`.
+//!
+//! Not yet: the chat's `answer` and `cancel`, and pausing approvals and
+//! questions for it (open-ends, "Service tokens").
 
 mod admission;
+mod chat;
 mod config;
 mod failure;
 mod grants;
@@ -36,6 +42,9 @@ mod routes;
 mod tools;
 
 pub use admission::{Admission, USER_CREDENTIAL_HEADER};
+pub use chat::{
+    CHAT_PATH, ChatRequest, DEFAULT_CHAT_AGENT, KEEPALIVE, Operation, open_turn, parse_chat_request,
+};
 pub use config::{DelegatedAccessConfig, KEYS};
 pub use failure::Failure;
 pub use grants::{Grant, Grants};
@@ -46,6 +55,7 @@ pub use tools::{NO_GRANT, NOT_OWNED, ToolAccess, turn_request_id};
 
 use std::sync::Arc;
 
+use karaka_agent::Agents;
 use karaka_browser_auth::BrowserAuthentication;
 use karaka_identity::KarakaIdentity;
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
@@ -53,7 +63,7 @@ use karaka_server_auth::ServiceCredentials;
 use karaka_session::SessionStore;
 use karaka_session_persistence::SessionPersistence;
 use karaka_tools::{ExecuteListener, PreExecuteListener, ToolRegistry};
-use karaka_transport_http::ApplicationChats;
+use karaka_transport_http::{ApplicationChats, Hub};
 use karaka_webserver::{RouteKind, WebRoute, WebServer};
 
 /// Where the plugin's lines go.
@@ -117,6 +127,8 @@ impl Plugin for DelegatedAccessPlugin {
             PortId::of::<ToolRegistry>(),
             PortId::of::<KarakaIdentity>(),
             PortId::of::<SessionStore>(),
+            PortId::of::<Hub>(),
+            PortId::of::<dyn Agents>(),
         ]
     }
 
@@ -135,6 +147,12 @@ impl Plugin for DelegatedAccessPlugin {
             browser: ctx.get::<BrowserAuthentication>(),
             services,
             persistence: ctx.get::<dyn SessionPersistence>(),
+            hub: ctx.get::<Hub>(),
+            agents: ctx.get::<dyn Agents>(),
+            store: ctx.get::<SessionStore>(),
+            identity: ctx.get::<KarakaIdentity>(),
+            chat_agent: self.config.chat_agent_id.clone(),
+            opened: std::sync::Mutex::default(),
             log: Arc::clone(&self.log),
         });
         let server = ctx.get::<WebServer>();
@@ -156,6 +174,11 @@ impl Plugin for DelegatedAccessPlugin {
                 async move { Ok(routes.health(request.method(), request.headers()).await) }
             },
         ))?;
+        let chat = Arc::clone(&routes);
+        let _ = server.register(WebRoute::new(RouteKind::Exact, CHAT_PATH, move |request| {
+            let routes = Arc::clone(&chat);
+            async move { Ok(routes.chat(request).await) }
+        }))?;
         for method in ADMITTED_METHODS {
             let routes = Arc::clone(&routes);
             let _ = server.register(WebRoute::new(
