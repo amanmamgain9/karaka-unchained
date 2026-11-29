@@ -114,14 +114,17 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   `caFile`, and "only when a database URL is set" becomes "include the row
   or not".
 - [ ] **`assessment-events`** (path-named): ported; all nine keys match.
-  Missing: the path name, literal values; `serviceCredential` is a
-  stand-in for PTL's service token.
+  Missing: the path name, literal values. The worker route takes an
+  `assessment-work` service token checked with the application's
+  `publicKeys` in server-auth (service tokens, step B).
 - [ ] **`play-this-life-tools`** (`@karaka-ai/mcp-application`):
   expressible with literals. Missing: PTL signs a token per call from the
   chat's grant; the binary sends server-auth's fixed `toolCredential`.
 - [ ] **`application-run-policy`** (path-named): ported; keys match.
-  Missing: the path name, literal numbers and URL; the binary also needs
-  `usageCredential` (a stand-in), which PTL's row lacks.
+  Missing: the path name, literal numbers and URL. Each delivery attempt
+  signs a fresh `usage` token with server-auth's signing key (service
+  tokens, step B), so the binary needs server-auth's `karakaId`,
+  `signingKeyId` and `signingKeyCredential`.
 
 ## Profile rows PTL inherits unpatched
 
@@ -173,9 +176,9 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
 - [x] `agents/main-agent/tools.mjs`: ask-user per preset; see above.
 - [ ] `plugins/delegated-access/index.mjs`: not ported; see above.
 - [x] `plugins/application-run-policy/{index,usage-outbox}.mjs`:
-  `karaka-application-run-policy` (signer is a stand-in).
+  `karaka-application-run-policy` (usage signed with service tokens).
 - [x] `plugins/assessment-events/index.mjs`: `karaka-assessment-events`
-  (service token is a stand-in).
+  (the worker's `assessment-work` service token).
 - [x] `plugins/session-postgres/{index,store,runtime,provision}.mjs`:
   `karaka-session-postgres` and `karaka provision-postgres`.
 
@@ -243,17 +246,18 @@ a patch file may name (`patch.rs`,
 - **`assessment-events`** (`./plugins/assessment-events/index.mjs`):
   `name: '@play-this-life/assessment-events'`, with `applicationId`,
   `tenantId`, `issuer`, `audience`, `keyId` and `origins` written out,
-  `caFile` as above, and `serviceCredential` naming the variable its
-  stand-in bearer comes from (open-ends, "Service tokens"). It reads
-  `KARAKA_BROWSER_PUBLIC_KEY` itself.
+  `caFile` as above. It reads `KARAKA_BROWSER_PUBLIC_KEY` itself. The
+  worker's key goes in server-auth's `publicKeys` for the application
+  (`docs/service-tokens.md`).
 - **`play-this-life-tools`** (`@karaka-ai/mcp-application`):
   `applicationId: play-this-life`, `url` written out
   (`http://127.0.0.1:3002/api/karaka/tools` locally).
 - **`application-run-policy`** (`./plugins/application-run-policy/
   index.mjs`): `name: '@play-this-life/application-run-policy'`, with
   `applicationId`, `usageUrl`, `maxSteps: 100` and `maxDurationMs:
-  600000` written out, and `usageCredential` naming its stand-in
-  signer's variable (open-ends, "Service tokens").
+  600000` written out. Its tokens are signed with the server-auth row's
+  `karakaId`, `signingKeyId` and `signingKeyCredential`
+  (`docs/service-tokens.md`).
 
 ### `agents/*/agent.cordis.yml`
 

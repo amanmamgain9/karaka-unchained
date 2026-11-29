@@ -31,7 +31,8 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 [dev-dependencies]
 karaka-agent.workspace = true
 karaka-model.workspace = true
-karaka-credentials.workspace = true
+# Fresh test keys for the worker's service tokens.
+karaka-jws.workspace = true
 karaka-system-prompt.workspace = true
 ring = "0.17"
 http-body-util.workspace = true

@@ -10,16 +10,17 @@ use std::time::Duration;
 use karaka_agent::{Agent, Agents};
 use karaka_agent_loop::{AgentLoopPlugin, LoopConfig};
 use karaka_application_run_policy::{RunPolicy, RunPolicyConfig, RunPolicyPlugin, TIME_LIMIT};
-use karaka_credentials::{CredentialRef, EnvCredentials};
 use karaka_identity::{
     ApplicationId, ApplicationOwner, KarakaIdentity, KarakaIdentityPlugin, TenantId, UserId,
 };
+use karaka_jws::SigningKey;
 use karaka_kernel::Runtime;
 use karaka_model::{
     Block, Event, EventStream, FinishReason, Model, ModelError, ModelRegistry, ModelsPlugin,
     Request, ToolCall, ToolSchema, Usage, stream_of,
 };
-use karaka_server_auth::{FixedServiceCredential, ServiceCredentialsPlugin};
+use karaka_server_auth::token::{Keys, Party, Purpose, Signer, Verifier};
+use karaka_server_auth::{ServiceCredentialsPlugin, ServiceTokens};
 use karaka_session::{
     CancelCause, Entry, SessionEvent, SessionId, SessionStore, SessionsPlugin, TurnEndReason,
     UserMessage, UserSource,
@@ -187,6 +188,8 @@ struct Harness {
     policy: Arc<RunPolicy>,
     app_runs: Arc<AtomicUsize>,
     lines: Arc<Mutex<Vec<String>>>,
+    /// The application's side: Karaka's public key, and its replay cache.
+    app_side: Verifier,
     _runtime: Runtime,
 }
 
@@ -213,11 +216,20 @@ impl Harness {
     async fn new(config: RunPolicyConfig, replies: Vec<Vec<Event>>) -> Self {
         let lines: Arc<Mutex<Vec<String>>> = Arc::default();
         let heard = Arc::clone(&lines);
-        let credentials = EnvCredentials::with_lookup(Arc::new(|name| {
-            (name == "USAGE_TOKEN").then(|| "test-usage-token".to_owned())
-        }));
-        let signer = FixedServiceCredential::new(Arc::new(credentials))
-            .signing(CredentialRef::new("USAGE_TOKEN").unwrap());
+        // A fresh test key; Karaka is `karaka:local`.
+        let der = SigningKey::generate_pkcs8().unwrap();
+        let key = SigningKey::from_pkcs8_der(&der).unwrap();
+        let app_side = Verifier::new(
+            Party::Karaka("local".into()),
+            Party::App("app".into()),
+            Keys::new([("karaka-1", key.public_key_pem().as_str())]).unwrap(),
+        );
+        let signer = ServiceTokens::new(
+            Some("local"),
+            Some(Signer::new("karaka-1", key)),
+            Vec::new(),
+        )
+        .unwrap();
         let runtime = Runtime::start(vec![
             Box::new(ModelsPlugin),
             Box::new(SessionsPlugin),
@@ -272,6 +284,7 @@ impl Harness {
             policy: runtime.get::<RunPolicy>(),
             app_runs,
             lines,
+            app_side,
             _runtime: runtime,
         }
     }
@@ -545,10 +558,20 @@ async fn usage_is_delivered_retried_after_a_500_and_never_twice() {
             head.contains("\r\ncontent-type: application/json\r\n"),
             "{head}"
         );
-        assert!(
-            head.contains("\r\nauthorization: bearer test-usage-token\r\n"),
-            "{head}"
-        );
+        // Each attempt, the refused ones too, a fresh `usage` token the
+        // application takes once.
+        let token = request
+            .split("\r\n")
+            .find_map(|line| {
+                let (name, value) = line.split_once(": ")?;
+                name.eq_ignore_ascii_case("authorization")
+                    .then_some(value)?
+                    .strip_prefix("Bearer ")
+            })
+            .unwrap_or_else(|| panic!("{head}"));
+        h.app_side
+            .verify(token, Purpose::Usage, now())
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
         assert_eq!(body, expected(&h.events("chat"), 0));
     }
 
@@ -570,4 +593,11 @@ async fn usage_is_delivered_retried_after_a_500_and_never_twice() {
     );
     // Usage is accounting: no content goes out.
     assert!(!requests.concat().contains("first"));
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
 }

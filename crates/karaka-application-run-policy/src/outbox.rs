@@ -12,18 +12,20 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use karaka_server_auth::ServiceCredentials;
+use karaka_server_auth::token::Purpose;
 use serde_json::{Map, Value};
 
 /// How long one delivery may take. (`AbortSignal.timeout(10_000)`.)
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The service and purpose each request's token is signed for.
-/// (`signServiceCredential("karaka", "usage")`.)
-const SERVICE: &str = "karaka";
-const PURPOSE: &str = "usage";
+/// The purpose each request's token is signed for, to the application.
+/// (`signServiceCredential("karaka", "usage")`; `docs/service-tokens.md`.)
+const PURPOSE: Purpose = Purpose::Usage;
 
 pub(crate) struct Outbox {
     url: String,
+    /// The application the tokens are signed to.
+    application: String,
     client: reqwest::Client,
     credentials: Arc<dyn ServiceCredentials>,
     /// In the order the keys were first enqueued, as a JavaScript `Map`.
@@ -33,7 +35,11 @@ pub(crate) struct Outbox {
 }
 
 impl Outbox {
-    pub fn new(url: String, credentials: Arc<dyn ServiceCredentials>) -> Result<Self, String> {
+    pub fn new(
+        url: String,
+        application: String,
+        credentials: Arc<dyn ServiceCredentials>,
+    ) -> Result<Self, String> {
         // No redirect is followed: `redirect: "error"` fails one, and a
         // redirect's status isn't 2xx, so it fails here too.
         let client = reqwest::Client::builder()
@@ -42,6 +48,7 @@ impl Outbox {
             .map_err(|error| format!("couldn't build the usage client: {error}"))?;
         Ok(Self {
             url,
+            application,
             client,
             credentials,
             pending: Mutex::new(Vec::new()),
@@ -86,7 +93,9 @@ impl Outbox {
             let Some((key, record)) = self.pending().first().cloned() else {
                 return Ok(());
             };
-            let token = self.credentials.sign(SERVICE, PURPOSE).await?;
+            // A fresh token for every attempt, a retry too: the
+            // application's replay cache refuses one sent twice.
+            let token = self.credentials.sign(&self.application, PURPOSE, None)?;
             let body = Value::Object(record).to_string();
             let response = self
                 .client

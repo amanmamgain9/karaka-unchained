@@ -4,7 +4,7 @@
 //! `KARAKA_TEST_POSTGRES_URL`, a throwaway server's admin URL; without it
 //! it says it was skipped.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http::header::HeaderValue;
@@ -15,10 +15,11 @@ use karaka_assessment_events::{
     AssessmentEventsConfig, EventsVerifier, Routes, SAVE_TOOL, STREAMS_PER_PLAYER, Streams, ring,
 };
 use karaka_browser_auth::encode_url;
-use karaka_credentials::{CredentialRef, EnvCredentials};
 use karaka_identity::{ApplicationId, ApplicationOwner, KarakaIdentity, TenantId, UserId};
+use karaka_jws::SigningKey;
 use karaka_model::{ToolCall, ToolSchema};
-use karaka_server_auth::FixedServiceCredential;
+use karaka_server_auth::ServiceTokens;
+use karaka_server_auth::token::{Keys, Party, Purpose, Refusal, Signer};
 use karaka_session::{CancelCause, SessionId, SessionStore, UserMessage};
 use karaka_session_postgres::Tls;
 use karaka_tools::{Tool, ToolFuture, ToolOutput, ToolRegistry, ToolRun};
@@ -88,20 +89,52 @@ fn header() -> Value {
     json!({ "alg": "ES256", "kid": "browser-v1" })
 }
 
-/// The routes, with the stand-in accepting `WORKER_TOKEN`'s value.
+/// The application's worker key, fresh for this test run: its signer,
+/// and its SPKI PEM.
+static WORKER_KEY: LazyLock<(Signer, String)> = LazyLock::new(|| {
+    let der = SigningKey::generate_pkcs8().unwrap();
+    let key = SigningKey::from_pkcs8_der(&der).unwrap();
+    let public = key.public_key_pem();
+    (Signer::new("worker-1", key), public)
+});
+
+/// A fresh `assessment-work` token from the application to `karaka:local`.
+fn worker_token() -> String {
+    WORKER_KEY
+        .0
+        .sign(
+            &Party::App("play-this-life".into()),
+            &Party::Karaka("local".into()),
+            Purpose::AssessmentWork,
+            None,
+            now(),
+        )
+        .unwrap()
+}
+
+/// Karaka `local`'s service tokens, trusting the worker's key.
+fn services() -> Arc<ServiceTokens> {
+    let keys = Keys::new([("worker-1", WORKER_KEY.1.as_str())]).unwrap();
+    Arc::new(
+        ServiceTokens::new(Some("local"), None, vec![("play-this-life".into(), keys)]).unwrap(),
+    )
+}
+
+/// The routes, accepting the worker's tokens, and the lines they log.
 fn routes(pem: Option<&str>) -> (Routes, Arc<Streams>) {
+    routes_logging(pem, Arc::default())
+}
+
+fn routes_logging(pem: Option<&str>, lines: Arc<Mutex<Vec<String>>>) -> (Routes, Arc<Streams>) {
     let streams = Streams::new();
-    let credentials = EnvCredentials::with_lookup(Arc::new(|name| {
-        (name == "WORKER_TOKEN").then(|| "worker-secret".to_owned())
-    }));
-    let services = FixedServiceCredential::new(Arc::new(credentials))
-        .accepting(CredentialRef::new("WORKER_TOKEN").unwrap());
     let verifier = EventsVerifier::new(&config(), pem).unwrap();
     let routes = Routes::new(
         Arc::clone(&streams),
         config().origins,
         verifier,
-        Arc::new(services),
+        services(),
+        "play-this-life".into(),
+        Arc::new(move |line: &str| lines.lock().unwrap().push(line.to_owned())),
     );
     (routes, streams)
 }
@@ -355,7 +388,7 @@ async fn an_open_stream_gets_a_heartbeat_every_25_seconds() {
     let response = routes
         .work(
             &Method::GET,
-            &headers(&[("authorization", "Bearer worker-secret".into())]),
+            &headers(&[("authorization", format!("Bearer {}", worker_token()))]),
         )
         .await;
     let mut body = response.into_body();
@@ -365,22 +398,53 @@ async fn an_open_stream_gets_a_heartbeat_every_25_seconds() {
 }
 
 #[tokio::test]
-async fn the_worker_route_needs_its_credential_and_a_listening_doorbell() {
-    let (routes, streams) = routes(None);
+async fn the_worker_route_needs_a_fresh_token_and_a_listening_doorbell() {
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (routes, streams) = routes_logging(None, Arc::clone(&lines));
     let posted = routes.work(&Method::POST, &HeaderMap::new()).await;
     assert_eq!(posted.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(
         header_of(&posted, "cache-control").as_deref(),
         Some("no-store")
     );
-    for authorization in [
-        None,
-        Some("Bearer wrong"),
-        Some("worker-secret"),
-        Some("Bearer  worker-secret"),
-    ] {
+    let used = worker_token();
+    let delegated = WORKER_KEY
+        .0
+        .sign(
+            &Party::App("play-this-life".into()),
+            &Party::Karaka("local".into()),
+            Purpose::DelegatedAccess,
+            None,
+            now(),
+        )
+        .unwrap();
+    let other = SigningKey::from_pkcs8_der(&SigningKey::generate_pkcs8().unwrap()).unwrap();
+    let forged = Signer::new("worker-1", other)
+        .sign(
+            &Party::App("play-this-life".into()),
+            &Party::Karaka("local".into()),
+            Purpose::AssessmentWork,
+            None,
+            now(),
+        )
+        .unwrap();
+    let cases = [
+        (None, "SERVICE_TOKEN_MISSING"),
+        (Some("Bearer wrong".to_owned()), "SERVICE_TOKEN_MALFORMED"),
+        (Some(worker_token()), "SERVICE_TOKEN_MISSING"),
+        (
+            Some(format!("Bearer  {}", worker_token())),
+            "SERVICE_TOKEN_MISSING",
+        ),
+        (
+            Some(format!("Bearer {delegated}")),
+            "SERVICE_TOKEN_AUDIENCE",
+        ),
+        (Some(format!("Bearer {forged}")), "SERVICE_TOKEN_SIGNATURE"),
+    ];
+    for (authorization, code) in &cases {
         let request = match authorization {
-            Some(value) => headers(&[("authorization", value.into())]),
+            Some(value) => headers(&[("authorization", value.clone())]),
             None => HeaderMap::new(),
         };
         let refused = routes.work(&Method::GET, &request).await;
@@ -393,11 +457,32 @@ async fn the_worker_route_needs_its_credential_and_a_listening_doorbell() {
             header_of(&refused, "cache-control").as_deref(),
             Some("no-store")
         );
+        assert_eq!(
+            header_of(&refused, "content-type").as_deref(),
+            Some("application/json")
+        );
+        let body = refused.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, Refusal::BODY.as_bytes(), "{authorization:?}");
+        assert_eq!(
+            lines.lock().unwrap().pop().as_deref(),
+            Some(format!("Assessment worker's service token refused: {code}").as_str()),
+            "{authorization:?}"
+        );
     }
-    let request = headers(&[("authorization", "bearer worker-secret".into())]);
+    // Accepted while the doorbell isn't listening: 503, and the token is
+    // spent.
+    let request = headers(&[("authorization", format!("bearer {used}"))]);
     let waiting = routes.work(&Method::GET, &request).await;
     assert_eq!(waiting.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(!streams.listened());
+    let replayed = routes.work(&Method::GET, &request).await;
+    assert_eq!(replayed.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        lines.lock().unwrap().pop().as_deref(),
+        Some("Assessment worker's service token refused: SERVICE_TOKEN_REPLAYED")
+    );
+    // A fresh one opens the stream.
+    let request = headers(&[("authorization", format!("Bearer {}", worker_token()))]);
     let response = routes.work(&Method::GET, &request).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -537,7 +622,9 @@ async fn a_saves_push_reaches_only_its_players_streams_and_never_the_agent() {
         Arc::clone(&streams),
         config().origins,
         EventsVerifier::new(&config(), Some(&pem)).unwrap(),
-        Arc::new(FixedServiceCredential::new(Arc::new(EnvCredentials::new()))),
+        services(),
+        "play-this-life".into(),
+        Arc::new(|_: &str| {}),
     );
     let open = |user: &str| {
         let token = sign(&key, header(), claims(user));
@@ -650,7 +737,7 @@ async fn a_notify_wakes_a_worker_and_so_does_a_reconnect() {
     let response = routes
         .work(
             &Method::GET,
-            &headers(&[("authorization", "Bearer worker-secret".into())]),
+            &headers(&[("authorization", format!("Bearer {}", worker_token()))]),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);

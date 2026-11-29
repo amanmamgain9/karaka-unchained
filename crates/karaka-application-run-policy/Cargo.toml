@@ -34,7 +34,8 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 # The tests run the real loop, with a scripted model.
 karaka-agent-loop.workspace = true
 karaka-model.workspace = true
-karaka-credentials.workspace = true
+# Fresh test keys for the usage tokens.
+karaka-jws.workspace = true
 karaka-session-projection.workspace = true
 karaka-system-prompt.workspace = true
 futures-util.workspace = true

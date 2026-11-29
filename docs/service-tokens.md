@@ -186,8 +186,31 @@ A verifier that isn't configured (no keys) refuses every token with
   (and grant) on verifying. ES256 through `ring`, already a dependency;
   the base64url and SPKI code `karaka-browser-auth` had now lives in
   `karaka-jws`, which both crates use, with PKCS #8 signing added. The
-  tokens are `karaka-server-auth::token`. Configured from `server-auth`
-  rows: Karaka's id and signing key, each application's public keys.
+  tokens are `karaka-server-auth::token`. Configured from the
+  `server-auth` row, read when the runtime starts:
+
+  ```yaml
+  - name: server-auth
+    config:
+      karakaId: local                       # this deployment
+      signingKeyId: karaka-1
+      signingKeyCredential: KARAKA_SIGNING_KEY   # PKCS #8 PEM, by reference only
+      applications:
+        - id: play-this-life
+          chatCredential: PTL_CHAT
+          toolCredential: PTL_TOOLS
+          publicKeys:
+            - { kid: app-1, publicKeyCredential: PTL_SERVICE_PUBLIC_KEY }
+            - kid: app-2
+              publicKey: |
+                -----BEGIN PUBLIC KEY-----
+                ...
+  ```
+
+  A PEM read from a credential may have `\n` for its newlines, as Play
+  This Life reads them. Each usage delivery attempt signs a fresh `usage`
+  token; `/v1/assessment-work` verifies `assessment-work` tokens from its
+  application's keys.
 - **TypeScript**: Karaka's SDK exports `signServiceToken`,
   `verifyServiceToken`, `issueGrant` and `verifyGrant` for applications.
 - **Shared vectors**: `crates/karaka-server-auth/tests/vectors/

@@ -108,7 +108,12 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
   server-auth          applications, each with an id, a chatCredential
                        and a toolCredential: the names of environment
                        variables holding the bearer values, read at
-                       every use
+                       every use. Service tokens: karakaId, with
+                       signingKeyId and signingKeyCredential (the
+                       variable holding Karaka's PKCS #8 ES256 key), and
+                       each application's publicKeys, a list of { kid,
+                       publicKey } (SPKI PEM) or { kid,
+                       publicKeyCredential }, read at start
   mcp-application      an application's MCP endpoint: applicationId,
                        serverName, url, headers, toolCallTimeoutMs,
                        failOnStartupError, allow, deny, reconnect
@@ -134,10 +139,8 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        must be the ones the log recorded, run once) and
                        requestIdTools (which must pass the turn's
                        request id as batchId); each assistant message's
-                       usage is posted to usageUrl. usageCredential
-                       names the variable whose value each post sends
-                       as its bearer, a stand-in for Play This Life's
-                       signed service token
+                       usage is posted to usageUrl, each attempt with a
+                       fresh usage token signed with server-auth's key
   assessment-events    Play This Life's assessment pushes: the save
                        tool's push goes to its player's browsers and is
                        taken out of what the agent reads. Under serve,
@@ -147,9 +150,9 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        applicationId, tenantId, issuer, audience, keyId),
                        and GET /v1/assessment-work rings the worker when
                        the database (urlEnvironment, caFile, ssl) sends
-                       NOTIFY assessment_work. serviceCredential names the
-                       variable whose value the worker's bearer must be,
-                       a stand-in for Play This Life's service token
+                       NOTIFY assessment_work, for an assessment-work
+                       token signed with one of its application's
+                       publicKeys in server-auth
   session-postgres     chat's and serve's sessions in Postgres, in Play
                        This Life's tables, in place of KARAKA_SESSIONS
                        (never both): urlEnvironment (KARAKA_DATABASE_URL),

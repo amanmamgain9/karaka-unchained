@@ -382,35 +382,30 @@ pub fn loop_plugins(
         plugins.push(Box::new(ServerAuthPlugin::bearer(auth)));
     }
     // Play This Life's run policy: bounds on its application's sessions,
-    // and their usage, posted with a stand-in bearer until its signed
-    // service tokens are ported.
+    // and their usage, each delivery attempt a fresh signed `usage` token.
     let serving = matches!(mode, Mode::Serve(_));
     let run_policy = global.run_policy.take();
     let assessment = global.assessment_events.take();
-    let signs = run_policy
-        .as_ref()
-        .map(|(_, credential)| credential.clone());
-    let accepts = assessment
-        .as_ref()
-        .and_then(|(_, credential)| credential.clone());
-    // The stand-in service credential: what the run policy signs with, and
-    // what the assessment worker's route accepts.
+    // Karaka's service tokens: what the run policy signs, and what the
+    // assessment worker's route verifies, from server-auth's keys.
     if run_policy.is_some() || (serving && assessment.is_some()) {
         if !credentials {
             plugins.push(Box::new(CredentialsPlugin::with(
                 crate::launch::credentials(),
             )));
         }
-        plugins.push(Box::new(ServiceCredentialsPlugin::fixed(signs, accepts)));
+        plugins.push(Box::new(ServiceCredentialsPlugin::tokens(std::mem::take(
+            &mut global.service_tokens,
+        ))));
     }
-    if let Some((policy, _)) = run_policy {
+    if let Some(policy) = run_policy {
         plugins.push(Box::new(
             RunPolicyPlugin::new(policy).on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
         ));
     }
     // Play This Life's assessment events: the save's push always; the
     // routes and the doorbell under `serve`.
-    if let Some((events, _)) = assessment {
+    if let Some(events) = assessment {
         let plugin = AssessmentEventsPlugin::new(events)
             .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}")));
         plugins.push(Box::new(if serving { plugin.serving() } else { plugin }));

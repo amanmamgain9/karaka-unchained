@@ -97,7 +97,11 @@ impl RunPolicy {
         credentials: Arc<dyn ServiceCredentials>,
         log: Log,
     ) -> Result<Arc<Self>, String> {
-        let outbox = Outbox::new(config.usage_url.clone(), credentials)?;
+        let outbox = Outbox::new(
+            config.usage_url.clone(),
+            config.application_id.clone(),
+            credentials,
+        )?;
         Ok(Arc::new_cyclic(|me| Self {
             config,
             store,

@@ -112,6 +112,8 @@ impl Plugin for AssessmentEventsPlugin {
                 self.config.origins.clone(),
                 verifier,
                 ctx.get::<dyn ServiceCredentials>(),
+                self.config.application_id.clone(),
+                Arc::clone(&self.log),
             ));
             let server = ctx.get::<WebServer>();
             let work = Arc::clone(&routes);

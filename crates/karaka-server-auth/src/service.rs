@@ -1,157 +1,274 @@
-//! The credential Karaka sends a service it calls on its own behalf, such
-//! as the usage endpoint Play This Life's run policy delivers to.
+//! The service tokens of calls between Karaka and an application's server
+//! that aren't a user's: the usage Karaka delivers, the assessment worker's
+//! stream it serves. The contract is `docs/service-tokens.md`; the tokens
+//! themselves are [`crate::token`].
 //!
-//! Play This Life signs a fresh short-lived ES256 token per request,
-//! `signServiceCredential("karaka", purpose)` in
-//! `server/agents/access/service-auth.ts`. Porting that is waiting on the
-//! user (port-notes, "Service tokens between the app and Karaka"), so it
-//! isn't here. [`ServiceCredentials`] is the seam such a signer will fill.
-//!
-//! [`FixedServiceCredential`] is a **stand-in** until then: one fixed
-//! bearer to send, and one to accept, each a credential reference resolved
-//! at every use, the same for every purpose. It is not Play This Life's
-//! scheme: an app that verifies `karaka-service+jwt` tokens refuses what it
-//! sends, and it accepts no token the app signs.
+//! [`ServiceCredentials`] is the seam; [`ServiceTokens`] is Karaka's side
+//! of the contract, configured by the `server-auth` row's `karakaId`,
+//! `signingKeyId` and `signingKeyCredential`, and each application's
+//! `publicKeys` ([`ServiceTokenConfig`]). Its keys are read once, when the
+//! runtime starts: a rotation names a new `kid`, which is a config change
+//! anyway (the spec's "Keys").
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use karaka_credentials::{CredentialRef, Credentials};
+use karaka_jws::SigningKey;
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
 
-use crate::AuthFuture;
+use crate::token::{Keys, Party, Purpose, Refusal, Signer, Verified, Verifier};
 
-/// The tokens of calls between Karaka and a service: those Karaka signs,
-/// and those a service's calls carry. (Play This Life:
+/// The tokens of calls between Karaka and an application's server: those
+/// Karaka signs, and those an application's calls carry. (Play This Life:
 /// `signServiceCredential` and `verifyServiceCredential` in
-/// `server/agents/access/service-auth.ts`.)
+/// `server/agents/access/service-auth.ts`; the contract replaces them.)
 pub trait ServiceCredentials: Send + Sync {
-    /// The token, without `Bearer `, for `service` (the caller's name, such
-    /// as `karaka`) and `purpose` (such as `usage`), asked for before each
-    /// request.
+    /// A fresh token, without `Bearer `, from this Karaka to
+    /// `application` for `purpose`, carrying `grant` when the purpose takes
+    /// one. Ask for one before every attempt, a retry too: a token is
+    /// never sent twice.
     ///
     /// # Errors
     ///
-    /// The signer isn't configured, or failed.
-    fn sign<'a>(&'a self, service: &'a str, purpose: &'a str) -> AuthFuture<'a, String>;
+    /// No signing key is configured, the purpose isn't one Karaka signs,
+    /// or the random source failed.
+    fn sign(
+        &self,
+        application: &str,
+        purpose: Purpose,
+        grant: Option<&str>,
+    ) -> Result<String, String>;
 
-    /// Whether `token`, a request's bearer, was signed by `service` (such
-    /// as `app`) for `purpose` (such as `service-api`).
+    /// Checks `token`, a request's bearer, as one `application` signed for
+    /// `purpose` to this Karaka, and remembers its `jti`.
     ///
     /// # Errors
     ///
-    /// The token isn't accepted, or the verifier isn't configured: either
-    /// refuses the request.
-    fn verify<'a>(
-        &'a self,
-        token: &'a str,
-        service: &'a str,
-        purpose: &'a str,
-    ) -> AuthFuture<'a, ()>;
+    /// The first check it fails. The caller answers every refusal with
+    /// 401 and [`Refusal::BODY`], and logs the code.
+    fn verify(&self, token: &str, application: &str, purpose: Purpose)
+    -> Result<Verified, Refusal>;
 }
 
-/// A stand-in: it signs with the value of one credential reference, and
-/// accepts a bearer equal to another's, compared in constant time, the same
-/// for every service and purpose. See the module docs.
-pub struct FixedServiceCredential {
-    signs: Option<CredentialRef>,
-    accepts: Option<CredentialRef>,
-    credentials: Arc<dyn Credentials>,
+/// Karaka's signing key: its `kid`, and the credential reference whose
+/// value is the PKCS #8 PEM. (`signingKeyId`, `signingKeyCredential`.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SigningKeyConfig {
+    pub kid: String,
+    pub credential: CredentialRef,
 }
 
-impl FixedServiceCredential {
-    /// Neither signing nor accepting yet.
-    pub fn new(credentials: Arc<dyn Credentials>) -> Self {
-        Self {
-            signs: None,
-            accepts: None,
-            credentials,
-        }
-    }
-
-    /// Signs with `reference`'s value.
-    pub fn signing(self, reference: CredentialRef) -> Self {
-        Self {
-            signs: Some(reference),
-            ..self
-        }
-    }
-
-    /// Accepts a bearer equal to `reference`'s value.
-    pub fn accepting(self, reference: CredentialRef) -> Self {
-        Self {
-            accepts: Some(reference),
-            ..self
-        }
-    }
-
-    async fn value(&self, reference: Option<&CredentialRef>, role: &str) -> Result<String, String> {
-        let Some(reference) = reference else {
-            return Err(format!(
-                "no service credential is configured to {role} with"
-            ));
-        };
-        match self.credentials.resolve(reference).await? {
-            Some(resolved) => Ok(resolved.value),
-            None => Err(format!(
-                "service credential \"{}\" is not configured",
-                reference.as_str()
-            )),
-        }
-    }
+/// Where an application's public key comes from: the SPKI PEM itself, or
+/// a credential reference whose value is. (`publicKey`,
+/// `publicKeyCredential`.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PublicKeySource {
+    Inline(String),
+    Credential(CredentialRef),
 }
 
-impl fmt::Debug for FixedServiceCredential {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FixedServiceCredential")
-            .field("signs", &self.signs.as_ref().map(CredentialRef::as_str))
-            .field("accepts", &self.accepts.as_ref().map(CredentialRef::as_str))
-            .finish_non_exhaustive()
-    }
+/// One `{ kid, publicKey | publicKeyCredential }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicKeyConfig {
+    pub kid: String,
+    pub source: PublicKeySource,
 }
 
-impl ServiceCredentials for FixedServiceCredential {
-    fn sign<'a>(&'a self, _service: &'a str, _purpose: &'a str) -> AuthFuture<'a, String> {
-        Box::pin(self.value(self.signs.as_ref(), "sign"))
-    }
+/// The `server-auth` row's service-token keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServiceTokenConfig {
+    /// This deployment's id: `karaka:<id>` signs, and is the audience.
+    pub karaka_id: Option<String>,
+    pub signing: Option<SigningKeyConfig>,
+    /// Each application's public keys, by application id, in row order;
+    /// an application without `publicKeys` isn't here.
+    pub applications: Vec<(String, Vec<PublicKeyConfig>)>,
+}
 
-    fn verify<'a>(
-        &'a self,
-        token: &'a str,
-        _service: &'a str,
-        _purpose: &'a str,
-    ) -> AuthFuture<'a, ()> {
-        Box::pin(async move {
-            let expected = self.value(self.accepts.as_ref(), "verify").await?;
-            if crate::equal_secret(token, &expected) {
-                Ok(())
-            } else {
-                Err("the service credential was not accepted".into())
+impl ServiceTokenConfig {
+    /// Reads the keys with `credentials` and makes the signer and the
+    /// verifiers.
+    ///
+    /// # Errors
+    ///
+    /// A credential that isn't configured, or a key that doesn't import.
+    /// No message quotes a key.
+    pub async fn resolve(&self, credentials: &dyn Credentials) -> Result<ServiceTokens, String> {
+        let signer = match &self.signing {
+            Some(signing) => {
+                let key = read_pem(credentials, &signing.credential, "signing key").await?;
+                let key = SigningKey::from_pkcs8_pem(&key).map_err(|error| {
+                    format!(
+                        "server-auth: signing key credential \"{}\": {error}",
+                        signing.credential.as_str()
+                    )
+                })?;
+                Some(Signer::new(&signing.kid, key))
             }
+            None => None,
+        };
+        let mut applications = Vec::new();
+        for (id, keys) in &self.applications {
+            let mut pems = Vec::new();
+            for key in keys {
+                let value = match &key.source {
+                    PublicKeySource::Inline(pem) => pem.clone(),
+                    PublicKeySource::Credential(reference) => {
+                        read_pem(
+                            credentials,
+                            reference,
+                            &format!("application \"{id}\" public key"),
+                        )
+                        .await?
+                    }
+                };
+                pems.push((key.kid.as_str(), value));
+            }
+            let keys = Keys::new(pems.iter().map(|(kid, pem)| (*kid, pem.as_str())))
+                .map_err(|error| format!("server-auth: application \"{id}\": {error}"))?;
+            applications.push((id.clone(), keys));
+        }
+        ServiceTokens::new(self.karaka_id.as_deref(), signer, applications)
+    }
+}
+
+/// A PEM from a credential reference, its escaped newlines restored, as
+/// Play This Life reads one from the environment (`service-auth.ts`,
+/// `pem.replaceAll("\\n", "\n")`).
+async fn read_pem(
+    credentials: &dyn Credentials,
+    reference: &CredentialRef,
+    what: &str,
+) -> Result<String, String> {
+    match credentials.resolve(reference).await? {
+        Some(resolved) => Ok(resolved.value.replace("\\n", "\n")),
+        None => Err(format!(
+            "server-auth: {what} credential \"{}\" is not configured",
+            reference.as_str()
+        )),
+    }
+}
+
+/// Karaka's side of the contract: its signer, and a verifier, with its
+/// replay cache, per application.
+pub struct ServiceTokens {
+    karaka: Option<Party>,
+    signer: Option<Signer>,
+    verifiers: HashMap<String, Verifier>,
+}
+
+impl ServiceTokens {
+    /// `karaka_id` signs with `signer` and is the audience of every
+    /// application's keys.
+    ///
+    /// # Errors
+    ///
+    /// A signer or keys without a Karaka id, or an application given
+    /// twice.
+    pub fn new(
+        karaka_id: Option<&str>,
+        signer: Option<Signer>,
+        applications: Vec<(String, Keys)>,
+    ) -> Result<Self, String> {
+        let karaka = karaka_id.map(|id| Party::Karaka(id.to_owned()));
+        if karaka.is_none() && (signer.is_some() || !applications.is_empty()) {
+            return Err(
+                "server-auth: service tokens need \"karakaId\", the deployment that signs them \
+                 and is their audience"
+                    .into(),
+            );
+        }
+        let mut verifiers = HashMap::new();
+        for (id, keys) in applications {
+            let verifier = Verifier::new(
+                Party::App(id.clone()),
+                karaka.clone().expect("checked above"),
+                keys,
+            );
+            if verifiers.insert(id.clone(), verifier).is_some() {
+                return Err(format!("server-auth: duplicate application id \"{id}\""));
+            }
+        }
+        Ok(Self {
+            karaka,
+            signer,
+            verifiers,
         })
     }
+
+    fn now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    }
 }
 
-/// Provides [`ServiceCredentials`]: the stand-in over credential
-/// references, which requires [`Credentials`], or a signer it is given.
+impl fmt::Debug for ServiceTokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServiceTokens")
+            .field("karaka", &self.karaka.as_ref().map(Party::name))
+            .field("signs", &self.signer.as_ref().map(|signer| &signer.kid))
+            .field("applications", &self.verifiers.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl ServiceCredentials for ServiceTokens {
+    fn sign(
+        &self,
+        application: &str,
+        purpose: Purpose,
+        grant: Option<&str>,
+    ) -> Result<String, String> {
+        let (Some(karaka), Some(signer)) = (&self.karaka, &self.signer) else {
+            return Err(format!(
+                "server-auth: no signing key is configured to sign {} tokens with",
+                purpose.name()
+            ));
+        };
+        signer.sign(
+            karaka,
+            &Party::App(application.to_owned()),
+            purpose,
+            grant,
+            Self::now(),
+        )
+    }
+
+    /// An application with no keys refuses every token as
+    /// `SERVICE_TOKEN_KEY`, as the contract has an unconfigured verifier.
+    fn verify(
+        &self,
+        token: &str,
+        application: &str,
+        purpose: Purpose,
+    ) -> Result<Verified, Refusal> {
+        match self.verifiers.get(application) {
+            Some(verifier) => verifier.verify(token, purpose, Self::now()),
+            None if token.is_empty() => Err(Refusal::Missing),
+            None => Err(Refusal::Key),
+        }
+    }
+}
+
+/// Provides [`ServiceCredentials`]: [`ServiceTokens`] from the row's keys,
+/// read through [`Credentials`] at setup, or a provider it is given.
 pub struct ServiceCredentialsPlugin {
     source: Source,
 }
 
 enum Source {
-    Fixed {
-        signs: Option<CredentialRef>,
-        accepts: Option<CredentialRef>,
-    },
+    Tokens(ServiceTokenConfig),
     Given(Arc<dyn ServiceCredentials>),
 }
 
 impl ServiceCredentialsPlugin {
-    /// The stand-in: it signs with `signs`'s value and accepts `accepts`'s,
-    /// each resolved at every use.
-    pub fn fixed(signs: Option<CredentialRef>, accepts: Option<CredentialRef>) -> Self {
+    pub fn tokens(config: ServiceTokenConfig) -> Self {
         Self {
-            source: Source::Fixed { signs, accepts },
+            source: Source::Tokens(config),
         }
     }
 
@@ -180,26 +297,19 @@ impl Plugin for ServiceCredentialsPlugin {
 
     fn requires(&self) -> Vec<PortId> {
         match self.source {
-            Source::Fixed { .. } => vec![PortId::of::<dyn Credentials>()],
+            Source::Tokens(_) => vec![PortId::of::<dyn Credentials>()],
             Source::Given(_) => Vec::new(),
         }
     }
 
     async fn setup(&self, ctx: &mut PluginContext<'_>) -> Result<(), BoxError> {
-        let signer: Arc<dyn ServiceCredentials> = match &self.source {
-            Source::Fixed { signs, accepts } => {
-                let mut fixed = FixedServiceCredential::new(ctx.get::<dyn Credentials>());
-                if let Some(signs) = signs {
-                    fixed = fixed.signing(signs.clone());
-                }
-                if let Some(accepts) = accepts {
-                    fixed = fixed.accepting(accepts.clone());
-                }
-                Arc::new(fixed)
+        let provider: Arc<dyn ServiceCredentials> = match &self.source {
+            Source::Tokens(config) => {
+                Arc::new(config.resolve(&*ctx.get::<dyn Credentials>()).await?)
             }
-            Source::Given(signer) => Arc::clone(signer),
+            Source::Given(provider) => Arc::clone(provider),
         };
-        ctx.provide(signer);
+        ctx.provide(provider);
         Ok(())
     }
 }
@@ -207,43 +317,152 @@ impl Plugin for ServiceCredentialsPlugin {
 #[cfg(test)]
 mod tests {
     use karaka_credentials::EnvCredentials;
+    use karaka_jws::pem;
 
     use super::*;
 
+    fn key() -> (String, String) {
+        let der = SigningKey::generate_pkcs8().unwrap();
+        let public = SigningKey::from_pkcs8_der(&der).unwrap().public_key_pem();
+        (pem("PRIVATE KEY", &der), public)
+    }
+
+    fn lookup(values: Vec<(&'static str, String)>) -> EnvCredentials {
+        EnvCredentials::with_lookup(Arc::new(move |name| {
+            values
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, value)| value.clone())
+        }))
+    }
+
     #[tokio::test]
-    async fn the_stand_in_resolves_its_reference_at_every_use() {
-        let value = Arc::new(std::sync::Mutex::new(None::<String>));
-        let seen = Arc::clone(&value);
-        let credentials = EnvCredentials::with_lookup(Arc::new(move |name| {
-            (name == "USAGE_TOKEN")
-                .then(|| seen.lock().unwrap().clone())
-                .flatten()
-        }));
-        let signer = FixedServiceCredential::new(Arc::new(credentials))
-            .signing(CredentialRef::new("USAGE_TOKEN").unwrap())
-            .accepting(CredentialRef::new("USAGE_TOKEN").unwrap());
-        assert_eq!(
-            signer.sign("karaka", "usage").await.unwrap_err(),
-            "service credential \"USAGE_TOKEN\" is not configured"
+    async fn the_keys_are_read_by_reference_and_inline() {
+        let (karaka_private, karaka_public) = key();
+        let (app_private, app_public) = key();
+        let (_, other_public) = key();
+        let config = ServiceTokenConfig {
+            karaka_id: Some("local".into()),
+            signing: Some(SigningKeyConfig {
+                kid: "karaka-1".into(),
+                credential: CredentialRef::new("KARAKA_SIGNING").unwrap(),
+            }),
+            applications: vec![(
+                "app".into(),
+                vec![
+                    PublicKeyConfig {
+                        kid: "app-1".into(),
+                        source: PublicKeySource::Credential(CredentialRef::new("APP_KEY").unwrap()),
+                    },
+                    PublicKeyConfig {
+                        kid: "app-2".into(),
+                        source: PublicKeySource::Inline(other_public),
+                    },
+                ],
+            )],
+        };
+        // Escaped newlines, as a one-line environment variable has them.
+        let credentials = lookup(vec![
+            ("KARAKA_SIGNING", karaka_private.replace('\n', "\\n")),
+            ("APP_KEY", app_public),
+        ]);
+        let tokens = config.resolve(&credentials).await.unwrap();
+
+        // Karaka signs usage; the application verifies it with Karaka's key.
+        let usage = tokens.sign("app", Purpose::Usage, None).unwrap();
+        let app_side = Verifier::new(
+            Party::Karaka("local".into()),
+            Party::App("app".into()),
+            Keys::new([("karaka-1", karaka_public.as_str())]).unwrap(),
         );
-        *value.lock().unwrap() = Some("first".into());
-        assert_eq!(signer.sign("karaka", "usage").await.unwrap(), "first");
-        *value.lock().unwrap() = Some("rotated".into());
-        assert_eq!(signer.sign("karaka", "usage").await.unwrap(), "rotated");
-        // It accepts the value it is given, and nothing else.
-        assert!(signer.verify("rotated", "app", "service-api").await.is_ok());
+        app_side
+            .verify(&usage, Purpose::Usage, ServiceTokens::now())
+            .unwrap();
+        assert_ne!(tokens.sign("app", Purpose::Usage, None).unwrap(), usage);
+        assert!(tokens.sign("app", Purpose::AssessmentWork, None).is_err());
+
+        // The application signs assessment work; Karaka verifies it once.
+        let app = Signer::new("app-1", SigningKey::from_pkcs8_pem(&app_private).unwrap());
+        let work = app
+            .sign(
+                &Party::App("app".into()),
+                &Party::Karaka("local".into()),
+                Purpose::AssessmentWork,
+                None,
+                ServiceTokens::now(),
+            )
+            .unwrap();
+        tokens
+            .verify(&work, "app", Purpose::AssessmentWork)
+            .unwrap();
         assert_eq!(
-            signer
-                .verify("rotatee", "app", "service-api")
-                .await
-                .unwrap_err(),
-            "the service credential was not accepted"
+            tokens.verify(&work, "app", Purpose::AssessmentWork),
+            Err(Refusal::Replayed)
         );
-        assert!(signer.verify("", "app", "service-api").await.is_err());
-        let unset = FixedServiceCredential::new(Arc::new(EnvCredentials::new()));
         assert_eq!(
-            unset.verify("x", "app", "service-api").await.unwrap_err(),
-            "no service credential is configured to verify with"
+            tokens.verify(&work, "app", Purpose::DelegatedAccess),
+            Err(Refusal::Audience)
+        );
+        assert_eq!(
+            tokens.verify(&work, "elsewhere", Purpose::AssessmentWork),
+            Err(Refusal::Key)
+        );
+        assert_eq!(
+            tokens.verify("", "elsewhere", Purpose::AssessmentWork),
+            Err(Refusal::Missing)
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_and_bad_keys_are_refused_without_quoting_them() {
+        let config = ServiceTokenConfig {
+            karaka_id: Some("local".into()),
+            signing: Some(SigningKeyConfig {
+                kid: "karaka-1".into(),
+                credential: CredentialRef::new("KARAKA_SIGNING").unwrap(),
+            }),
+            applications: Vec::new(),
+        };
+        assert_eq!(
+            config.resolve(&lookup(Vec::new())).await.unwrap_err(),
+            "server-auth: signing key credential \"KARAKA_SIGNING\" is not configured"
+        );
+        let error = config
+            .resolve(&lookup(vec![("KARAKA_SIGNING", "secret-ish".into())]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "server-auth: signing key credential \"KARAKA_SIGNING\": \"pkcs8\" must be PKCS#8 formatted string"
+        );
+        let config = ServiceTokenConfig {
+            karaka_id: Some("local".into()),
+            signing: None,
+            applications: vec![(
+                "app".into(),
+                vec![PublicKeyConfig {
+                    kid: "app-1".into(),
+                    source: PublicKeySource::Credential(CredentialRef::new("APP_KEY").unwrap()),
+                }],
+            )],
+        };
+        assert_eq!(
+            config.resolve(&lookup(Vec::new())).await.unwrap_err(),
+            "server-auth: application \"app\" public key credential \"APP_KEY\" is not configured"
+        );
+        // Without a signing key, nothing is signed.
+        let tokens = ServiceTokenConfig::default()
+            .resolve(&lookup(Vec::new()))
+            .await
+            .unwrap();
+        assert_eq!(
+            tokens.sign("app", Purpose::Usage, None).unwrap_err(),
+            "server-auth: no signing key is configured to sign usage tokens with"
+        );
+        assert!(
+            ServiceTokens::new(None, None, vec![("app".into(), Keys::default())])
+                .unwrap_err()
+                .contains("\"karakaId\"")
         );
     }
 }

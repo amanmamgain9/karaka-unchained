@@ -8352,3 +8352,102 @@ and the spec says where Karaka's contract differs from them.
 ### A live check
 
 None: nothing sends or receives these tokens until step B.
+
+## Service tokens, step B: the run policy's usage and the assessment worker
+
+The contract is `service-tokens.md`. This step replaces the fixed-bearer
+stand-in with the tokens step A built.
+
+### What was ported
+
+- **The seam** (`karaka-server-auth`, `service.rs`). `ServiceCredentials`
+  now takes the application and a `Purpose`. `sign` takes an optional
+  grant and returns a fresh token. `verify` returns `Verified` or a
+  `Refusal`, so the caller can log the code. Both are synchronous, since
+  the keys are already read.
+- **`ServiceTokens`** is Karaka's side. It holds Karaka's signer and one
+  verifier per application, each with its own replay cache.
+  `FixedServiceCredential` is removed.
+- **The `server-auth` row** (`ServerAuthConfig::from_json`) gains
+  `karakaId`, and `signingKeyId` with `signingKeyCredential`, which must
+  come together; the signing key is only ever given by reference. Each
+  application gains an optional `publicKeys` list of `{ kid, publicKey }`
+  (inline SPKI PEM, imported when the row is read) or
+  `{ kid, publicKeyCredential }`. Any key needs `karakaId`.
+  `BearerConfig::from_json` reads the same row and keeps Karaka's bearer
+  part, so Karaka's own config is unchanged.
+- **`ServiceCredentialsPlugin::tokens`** reads the referenced keys
+  through `Credentials` at setup, restoring `\n` as Play This Life does
+  (`service-auth.ts`, `pem.replaceAll("\\n", "\n")`). A missing or bad key
+  fails the start, and no message quotes a key.
+- **The run policy's outbox** signs `usage` to `app:<applicationId>` on
+  every attempt, inside the flush loop. A retry after a 500 is a new
+  token.
+- **`/v1/assessment-work`** verifies `assessment-work` from its row's
+  `applicationId`. Every refusal is 401 with
+  `{"error":"invalid_service_token"}`, `application/json`, and
+  `no-store`. The log gets `Assessment worker's service token refused:
+  <code>`. A missing or unparsable `Authorization` is
+  `SERVICE_TOKEN_MISSING`.
+- **The binary** (`plugins.rs`, `chat.rs`, `main.rs`'s help). An
+  `application-run-policy` row needs server-auth's signing key, and is
+  refused without one. `usageCredential` and `serviceCredential` are
+  refused with a message that names the new keys and the spec.
+
+### Departures, with reasons
+
+- **Keys are read once, at start.** Bearers are read at every use.
+  Rotating a key means listing a new `kid`, which is a config change and
+  a restart anyway (the spec's "Keys"). This also keeps the seam
+  synchronous.
+- **A token is spent even when the route then answers 503.** It passed
+  every check, so its `jti` is remembered. A worker signs a fresh one for
+  its next attempt, as the contract requires.
+- **The old keys aren't supported.** You asked for none, so they are
+  refused with a pointer to the new ones.
+
+### Tests
+
+- **`karaka-server-auth`** (unit tests in `service.rs`), on fresh keys:
+  - a key by reference with escaped newlines, and one inline;
+  - usage signed and verified by the application's side, two signs
+    giving two tokens;
+  - assessment work verified once, then `REPLAYED`, the wrong purpose
+    `AUDIENCE`, an unknown application `KEY`, an empty token `MISSING`;
+  - missing or bad keys refused without quoting them;
+  - no signing key, no signing;
+  - keys without `karakaId` refused.
+- **`karaka-application-run-policy`**: the delivery test checks every
+  posted token, the refused attempt included, with the application's
+  verifier and its replay cache, so a resent token would fail.
+- **`karaka-assessment-events`**: the worker route with fresh tokens,
+  and a case per refusal: none, malformed, no `Bearer`, two spaces,
+  another purpose, a forged signature. Each case checks the one body,
+  `content-type`, `cache-control` and the logged code. Then 503 with a
+  good token, the same token `REPLAYED`, and a fresh one opening the
+  stream.
+- **The binary**:
+  - 10 row refusals (`plugins.rs`): the signing key missing, alone or
+    without `karakaId`; the old keys; a bad inline key; both or neither
+    key source; a repeated `kid`; an unknown key.
+  - `tests/cli.rs`, all keys made fresh per run: the run-policy CLI test
+    signs with a key read from a one-line variable and checks each
+    posted token with the application's side, for `chat` and `ask`, and
+    refuses `usageCredential`.
+  - The `serve` test has an inline public key, and checks the 401 body,
+    another purpose refused, 503 for a good token, and the logged
+    `MISSING` and `AUDIENCE` codes.
+- The workspace: 1798 passed and 2 ignored.
+
+### A live check
+
+`scratchpad/service-tokens-live/run.sh`, rehearsed with `FAKE_MODEL=1`.
+It makes fresh test keys in a new work dir and runs one `karaka serve`
+with server-auth, application-http, the run policy and assessment
+events. A small Python endpoint, `svc_tokens.py`, checks the usage tokens
+with the contract's checks. Curl got 503 for a good worker token. It got
+401 and the one body for the same token again, a forged one, an expired
+one, `typ: JWT`, `delegated-access` and none. These logged `REPLAYED`,
+`SIGNATURE`, `TIME`, `HEADER`, `AUDIENCE` and `MISSING`. One owned chat
+turn posted usage twice, the first refused with 500, with two different
+`jti`s, and both tokens verified.

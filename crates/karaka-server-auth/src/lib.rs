@@ -8,9 +8,12 @@
 //! request. Another scheme, such as Play This Life's delegated access,
 //! is another [`ServerAuth`], given to [`ServerAuthPlugin::with`].
 //!
-//! [`ServiceCredentials`] (`service.rs`) is the token Karaka sends a
-//! service it calls on its own behalf, with a fixed-bearer stand-in until
-//! Play This Life's signed tokens are ported.
+//! [`ServiceCredentials`] (`service.rs`) is the service tokens of calls
+//! that aren't a user's, as `docs/service-tokens.md` has them: Karaka's
+//! usage deliveries, the assessment worker's stream. The row's
+//! `karakaId`, `signingKeyId`, `signingKeyCredential` and each
+//! application's `publicKeys` configure them; Karaka's own row has none of
+//! these.
 //!
 //! Karaka passes an `AbortSignal` to both calls; here dropping the future
 //! cancels it, so `server authentication cancelled` has nowhere to appear.
@@ -18,7 +21,10 @@
 mod service;
 pub mod token;
 
-pub use service::{FixedServiceCredential, ServiceCredentials, ServiceCredentialsPlugin};
+pub use service::{
+    PublicKeyConfig, PublicKeySource, ServiceCredentials, ServiceCredentialsPlugin,
+    ServiceTokenConfig, ServiceTokens, SigningKeyConfig,
+};
 
 use std::fmt;
 use std::future::Future;
@@ -84,8 +90,36 @@ pub struct BearerConfig {
 impl BearerConfig {
     /// Reads Karaka's row config: `applications`, a list of mappings each
     /// with `id`, `chatCredential` and `toolCredential`, all required, as
-    /// its schema has them. A key it doesn't know is refused. The values
-    /// are checked when the provider is made.
+    /// its schema has them. A key it doesn't know is refused; the
+    /// service-token keys are known, and read by [`ServerAuthConfig`]. The
+    /// values are checked when the provider is made.
+    ///
+    /// # Errors
+    ///
+    /// A missing or misshapen field, said with `at`.
+    pub fn from_json(value: &Value, at: &str) -> Result<Self, String> {
+        ServerAuthConfig::from_json(value, at).map(|config| config.bearer)
+    }
+}
+
+/// The whole `server-auth` row: Karaka's bearers, and the service-token
+/// keys `docs/service-tokens.md` adds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerAuthConfig {
+    pub bearer: BearerConfig,
+    pub tokens: ServiceTokenConfig,
+}
+
+/// The row's keys besides `applications`.
+const TOKEN_KEYS: [&str; 3] = ["karakaId", "signingKeyId", "signingKeyCredential"];
+
+impl ServerAuthConfig {
+    /// Reads the row: Karaka's `applications` (see
+    /// [`BearerConfig::from_json`]), each optionally with `publicKeys`, a
+    /// list of `{ kid, publicKey }` or `{ kid, publicKeyCredential }`; and
+    /// `karakaId`, with `signingKeyId` and `signingKeyCredential` together.
+    /// A signing key is only ever a credential reference, never inline.
+    /// Inline public keys are imported now.
     ///
     /// # Errors
     ///
@@ -94,19 +128,48 @@ impl BearerConfig {
         let Value::Object(map) = value else {
             return Err(format!("{at} must be a mapping"));
         };
-        if let Some(key) = map.keys().find(|key| *key != "applications") {
+        if let Some(key) = map
+            .keys()
+            .find(|key| *key != "applications" && !TOKEN_KEYS.contains(&key.as_str()))
+        {
             return Err(format!("{at}: unknown key \"{key}\""));
         }
+        let text = |map: &serde_json::Map<String, Value>, key: &str, at: &str| match map.get(key) {
+            Some(Value::String(text)) if !text.is_empty() => Ok(Some(text.clone())),
+            Some(Value::String(_)) => Err(format!("{at}: \"{key}\" must not be empty")),
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => Err(format!("{at}: \"{key}\" must be a string")),
+        };
+        let reference = |name: String, at: &str| {
+            CredentialRef::new(&name).map_err(|error| format!("{at}: {error}"))
+        };
+        let karaka_id = text(map, "karakaId", at)?;
+        let signing = match (
+            text(map, "signingKeyId", at)?,
+            text(map, "signingKeyCredential", at)?,
+        ) {
+            (Some(kid), Some(credential)) => Some(SigningKeyConfig {
+                kid,
+                credential: reference(credential, at)?,
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(format!(
+                    "{at}: \"signingKeyId\" and \"signingKeyCredential\" go together"
+                ));
+            }
+        };
         let Some(Value::Array(rows)) = map.get("applications") else {
             return Err(format!("{at} needs \"applications\", a list"));
         };
         let mut applications = Vec::new();
+        let mut keyed = Vec::new();
         for (index, row) in rows.iter().enumerate() {
             let at = format!("{at}: application {}", index + 1);
             let Value::Object(row) = row else {
                 return Err(format!("{at} must be a mapping"));
             };
-            const KEYS: [&str; 3] = ["id", "chatCredential", "toolCredential"];
+            const KEYS: [&str; 4] = ["id", "chatCredential", "toolCredential", "publicKeys"];
             if let Some(key) = row.keys().find(|key| !KEYS.contains(&key.as_str())) {
                 return Err(format!("{at}: unknown key \"{key}\""));
             }
@@ -115,13 +178,68 @@ impl BearerConfig {
                 None | Some(Value::Null) => Err(format!("{at} needs \"{key}\"")),
                 Some(_) => Err(format!("{at}: \"{key}\" must be a string")),
             };
+            let id = field("id")?;
             applications.push(ApplicationCredentialConfig {
-                id: field("id")?,
+                id: id.clone(),
                 chat_credential: field("chatCredential")?,
                 tool_credential: field("toolCredential")?,
             });
+            let keys = match row.get("publicKeys") {
+                None | Some(Value::Null) => continue,
+                Some(Value::Array(keys)) => keys,
+                Some(_) => return Err(format!("{at}: \"publicKeys\" must be a list")),
+            };
+            let mut configs = Vec::new();
+            for (number, key) in keys.iter().enumerate() {
+                let at = format!("{at}: public key {}", number + 1);
+                let Value::Object(key) = key else {
+                    return Err(format!("{at} must be a mapping"));
+                };
+                const KEYS: [&str; 3] = ["kid", "publicKey", "publicKeyCredential"];
+                if let Some(name) = key.keys().find(|name| !KEYS.contains(&name.as_str())) {
+                    return Err(format!("{at}: unknown key \"{name}\""));
+                }
+                let kid = text(key, "kid", &at)?.ok_or(format!("{at} needs \"kid\""))?;
+                let source = match (
+                    text(key, "publicKey", &at)?,
+                    text(key, "publicKeyCredential", &at)?,
+                ) {
+                    (Some(pem), None) => {
+                        token::Keys::new([(kid.as_str(), pem.as_str())])
+                            .map_err(|error| format!("{at}: {error}"))?;
+                        PublicKeySource::Inline(pem)
+                    }
+                    (None, Some(name)) => PublicKeySource::Credential(reference(name, &at)?),
+                    _ => {
+                        return Err(format!(
+                            "{at} needs one of \"publicKey\" and \"publicKeyCredential\""
+                        ));
+                    }
+                };
+                if configs
+                    .iter()
+                    .any(|known: &PublicKeyConfig| known.kid == kid)
+                {
+                    return Err(format!("{at}: key \"{kid}\" is listed twice"));
+                }
+                configs.push(PublicKeyConfig { kid, source });
+            }
+            keyed.push((id, configs));
         }
-        Ok(Self { applications })
+        if karaka_id.is_none() && (signing.is_some() || !keyed.is_empty()) {
+            return Err(format!(
+                "{at}: service-token keys need \"karakaId\", this deployment's id, which signs \
+                 Karaka's tokens and is the audience of the applications'"
+            ));
+        }
+        Ok(Self {
+            bearer: BearerConfig { applications },
+            tokens: ServiceTokenConfig {
+                karaka_id,
+                signing,
+                applications: keyed,
+            },
+        })
     }
 }
 

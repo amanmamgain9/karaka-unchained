@@ -29,20 +29,23 @@
 //!   `servers`, the application endpoints expected;
 //! - `server-auth` (`@karaka-ai/server-auth`): the shared-bearer provider,
 //!   `applications` with `id`, `chatCredential` and `toolCredential`, each
-//!   credential an environment variable's name, read at every use;
+//!   credential an environment variable's name, read at every use; and the
+//!   service tokens (`docs/service-tokens.md`): `karakaId`, with
+//!   `signingKeyId` and `signingKeyCredential` (Karaka's PKCS #8 key, only
+//!   ever by reference), and each application's `publicKeys`, a list of
+//!   `{ kid, publicKey }` (SPKI PEM) or `{ kid, publicKeyCredential }`,
+//!   read when the runtime starts;
 //! - `mcp-application` (`@karaka-ai/mcp-application`): one application's
 //!   endpoint, with Karaka's config;
 //! - `application-run-policy` (`@play-this-life/application-run-policy`):
 //!   Play This Life's bounds on an application's sessions, and its usage
-//!   delivery, with the plugin's config, plus `usageCredential`, the
-//!   environment variable whose value each delivery sends as its bearer: a
-//!   stand-in for Play This Life's signed service token;
+//!   delivery, with the plugin's config; each delivery attempt signs a
+//!   fresh `usage` token with server-auth's signing key;
 //! - `assessment-events` (`@play-this-life/assessment-events`): the save
 //!   tool's push to its player's browsers, and under `serve`, the two
-//!   event routes and the doorbell, with the plugin's config, plus
-//!   `serviceCredential`, the variable whose value the worker route
-//!   accepts as its bearer: a stand-in for Play This Life's signed
-//!   service token;
+//!   event routes and the doorbell, with the plugin's config; the worker
+//!   route takes an `assessment-work` token signed with one of its
+//!   application's `publicKeys` in server-auth;
 //! - `session-postgres` (`session-persistence-postgres`, the row's id in
 //!   Play This Life, or `@play-this-life/session-postgres`, the plugin's
 //!   package): the sessions kept in Postgres, with the plugin's config, in
@@ -101,11 +104,10 @@ use karaka_assessment_events::AssessmentEventsConfig;
 use karaka_browser_auth::{BrowserAuthConfig, BrowserAuthentication};
 use karaka_compaction_basic::ResolvedConfig as CompactionConfig;
 use karaka_compaction_tool_result_pruner::ResolvedConfig as PrunerConfig;
-use karaka_credentials::CredentialRef;
 use karaka_credentials::EnvCredentials;
 use karaka_mcp_application::{ApplicationCatalog, ApplicationConfig};
 use karaka_mcp_client::McpServerConfig;
-use karaka_server_auth::{BearerConfig, BearerServerAuth};
+use karaka_server_auth::{BearerConfig, BearerServerAuth, ServerAuthConfig, ServiceTokenConfig};
 use karaka_session_log_deepseek::SessionLogConfig;
 use karaka_session_postgres::PostgresConfig;
 use karaka_session_query::SessionQueryConfig;
@@ -173,18 +175,18 @@ pub struct GlobalPlugins {
     pub catalog: Vec<String>,
     /// The `server-auth` row's applications.
     pub server_auth: Option<BearerConfig>,
+    /// The `server-auth` row's service-token keys; none without one.
+    pub service_tokens: ServiceTokenConfig,
     /// Every `mcp-application` row's endpoint.
     pub applications: Vec<ApplicationConfig>,
     /// The `application-http` row's routes.
     pub transport: Option<TransportConfig>,
     /// The `browser-auth` row's verifier.
     pub browser_auth: Option<BrowserAuthConfig>,
-    /// The `application-run-policy` row's policy, and the credential
-    /// reference its stand-in signer sends.
-    pub run_policy: Option<(RunPolicyConfig, CredentialRef)>,
-    /// The `assessment-events` row's config, and the credential reference
-    /// its stand-in verifier accepts.
-    pub assessment_events: Option<(AssessmentEventsConfig, Option<CredentialRef>)>,
+    /// The `application-run-policy` row's policy.
+    pub run_policy: Option<RunPolicyConfig>,
+    /// The `assessment-events` row's config.
+    pub assessment_events: Option<AssessmentEventsConfig>,
     /// The `session-postgres` row's store, and where the row is.
     pub postgres: Option<(PostgresConfig, String)>,
     /// What the `compaction-basic` row asks for.
@@ -254,6 +256,7 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
     // rows.
     let mut catalog_at: Option<String> = None;
     let mut auth_at: Option<String> = None;
+    let mut run_policy_at: Option<String> = None;
     let mut compaction_at: Option<String> = None;
     let mut pruner_at: Option<String> = None;
     let mut extensions_at: Option<String> = None;
@@ -367,11 +370,12 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                 if auth_at.is_some() {
                     return Err(format!("{place}: only one server-auth row may be given"));
                 }
-                let config = BearerConfig::from_json(config, &place)?;
+                let config = ServerAuthConfig::from_json(config, &place)?;
                 // Its ids and references, checked now rather than at start.
-                BearerServerAuth::new(&config, Arc::new(EnvCredentials::new()))
+                BearerServerAuth::new(&config.bearer, Arc::new(EnvCredentials::new()))
                     .map_err(|error| format!("{place}: {error}"))?;
-                plugins.server_auth = Some(config);
+                plugins.server_auth = Some(config.bearer);
+                plugins.service_tokens = config.tokens;
                 auth_at = Some(place);
             }
             "mcp-application" | "@karaka-ai/mcp-application" => {
@@ -397,19 +401,12 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                         "{place}: only one application-run-policy row may be given"
                     ));
                 }
-                let mut keys = karaka_application_run_policy::KEYS.to_vec();
-                keys.push("usageCredential");
-                let map = object(config, &place, &keys)?;
+                gone(config, "usageCredential", &place)?;
+                let map = object(config, &place, &karaka_application_run_policy::KEYS)?;
                 let policy =
                     RunPolicyConfig::from_json(map).map_err(|error| format!("{place}: {error}"))?;
-                // A stand-in for Play This Life's signed service token.
-                let credential = string(map, "usageCredential", &place)?.ok_or(format!(
-                    "{place} needs \"usageCredential\", the variable whose value usage \
-                     deliveries send as their bearer"
-                ))?;
-                let credential =
-                    CredentialRef::new(&credential).map_err(|error| format!("{place}: {error}"))?;
-                plugins.run_policy = Some((policy, credential));
+                plugins.run_policy = Some(policy);
+                run_policy_at = Some(place);
             }
             "assessment-events" | "@play-this-life/assessment-events" => {
                 if plugins.assessment_events.is_some() {
@@ -417,9 +414,8 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                         "{place}: only one assessment-events row may be given"
                     ));
                 }
-                let mut keys = karaka_assessment_events::KEYS.to_vec();
-                keys.push("serviceCredential");
-                let map = object(config, &place, &keys)?;
+                gone(config, "serviceCredential", &place)?;
+                let map = object(config, &place, &karaka_assessment_events::KEYS)?;
                 let events = AssessmentEventsConfig::from_json(map, &place).map_err(|error| {
                     if error.starts_with(&place) {
                         error
@@ -427,14 +423,7 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                         format!("{place}: {error}")
                     }
                 })?;
-                // A stand-in for Play This Life's signed service token.
-                let credential = match string(map, "serviceCredential", &place)? {
-                    Some(name) => Some(
-                        CredentialRef::new(&name).map_err(|error| format!("{place}: {error}"))?,
-                    ),
-                    None => None,
-                };
-                plugins.assessment_events = Some((events, credential));
+                plugins.assessment_events = Some(events);
             }
             "session-postgres"
             | "session-persistence-postgres"
@@ -535,6 +524,14 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
         }
     }
     check_applications(&plugins, catalog_at.as_deref(), &endpoints_at)?;
+    if let Some(at) = &run_policy_at
+        && plugins.service_tokens.signing.is_none()
+    {
+        return Err(format!(
+            "{at}: needs a server-auth row with \"karakaId\", \"signingKeyId\" and \
+             \"signingKeyCredential\", to sign its usage deliveries"
+        ));
+    }
     if let Some(at) = &transport_at
         && plugins.server_auth.is_none()
     {
@@ -562,6 +559,19 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
 
 /// Adds a provider row, refusing a route an earlier row registers: dsh's
 /// registry refuses a second adapter on one route.
+/// Refuses a stand-in key the service tokens replaced, saying what took
+/// its place.
+fn gone(config: &Value, key: &str, at: &str) -> Result<(), String> {
+    if config.get(key).is_none() {
+        return Ok(());
+    }
+    Err(format!(
+        "{at}: \"{key}\" is gone: service tokens replaced the fixed bearer. Give the \
+         server-auth row \"karakaId\", \"signingKeyId\" and \"signingKeyCredential\", and \
+         the application's \"publicKeys\" (docs/service-tokens.md)"
+    ))
+}
+
 fn add_provider(rows: &mut Vec<ProviderRow>, row: ProviderRow) -> Result<(), String> {
     for route in &row.routes {
         if let Some(earlier) = rows.iter().find(|earlier| {
@@ -978,12 +988,48 @@ mod tests {
                 "plugins.yml: plugin 1 (browser-auth): browser-auth: key \"k\": \"spki\" must be SPKI formatted string",
             ),
             (
-                "- name: application-run-policy\n  config: { applicationId: app, usageUrl: 'http://127.0.0.1:1/u', maxSteps: 0, maxDurationMs: 1, applicationTools: [], requestIdTools: [], usageCredential: U }\n".to_owned(),
+                "- name: application-run-policy\n  config: { applicationId: app, usageUrl: 'http://127.0.0.1:1/u', maxSteps: 0, maxDurationMs: 1, applicationTools: [], requestIdTools: [] }\n".to_owned(),
                 "plugins.yml: plugin 1 (application-run-policy): Invalid maxSteps.",
             ),
             (
                 "- name: application-run-policy\n  config: { applicationId: app, usageUrl: 'http://127.0.0.1:1/u', maxSteps: 1, maxDurationMs: 1, applicationTools: [], requestIdTools: [] }\n".to_owned(),
-                "plugins.yml: plugin 1 (application-run-policy) needs \"usageCredential\", the variable whose value usage deliveries send as their bearer",
+                "plugins.yml: plugin 1 (application-run-policy): needs a server-auth row with \"karakaId\", \"signingKeyId\" and \"signingKeyCredential\", to sign its usage deliveries",
+            ),
+            (
+                "- name: server-auth\n  config: { karakaId: local, applications: [] }\n- name: application-run-policy\n  config: { applicationId: app, usageUrl: 'http://127.0.0.1:1/u', maxSteps: 1, maxDurationMs: 1, applicationTools: [], requestIdTools: [] }\n".to_owned(),
+                "plugins.yml: plugin 2 (application-run-policy): needs a server-auth row with \"karakaId\", \"signingKeyId\" and \"signingKeyCredential\", to sign its usage deliveries",
+            ),
+            (
+                "- name: application-run-policy\n  config: { applicationId: app, usageUrl: 'http://127.0.0.1:1/u', maxSteps: 1, maxDurationMs: 1, applicationTools: [], requestIdTools: [], usageCredential: U }\n".to_owned(),
+                "plugins.yml: plugin 1 (application-run-policy): \"usageCredential\" is gone: service tokens replaced the fixed bearer. Give the server-auth row \"karakaId\", \"signingKeyId\" and \"signingKeyCredential\", and the application's \"publicKeys\" (docs/service-tokens.md)",
+            ),
+            (
+                "- name: assessment-events\n  config: { applicationId: a, tenantId: t, issuer: i, audience: au, keyId: k, origins: ['https://app.example'], serviceCredential: S }\n".to_owned(),
+                "plugins.yml: plugin 1 (assessment-events): \"serviceCredential\" is gone: service tokens replaced the fixed bearer. Give the server-auth row \"karakaId\", \"signingKeyId\" and \"signingKeyCredential\", and the application's \"publicKeys\" (docs/service-tokens.md)",
+            ),
+            (
+                "- name: server-auth\n  config: { signingKeyId: k, signingKeyCredential: K, applications: [] }\n".to_owned(),
+                "plugins.yml: plugin 1 (server-auth): service-token keys need \"karakaId\", this deployment's id, which signs Karaka's tokens and is the audience of the applications'",
+            ),
+            (
+                "- name: server-auth\n  config: { karakaId: local, signingKeyId: k, applications: [] }\n".to_owned(),
+                "plugins.yml: plugin 1 (server-auth): \"signingKeyId\" and \"signingKeyCredential\" go together",
+            ),
+            (
+                "- name: server-auth\n  config: { karakaId: local, applications: [{ id: app, chatCredential: C, toolCredential: T, publicKeys: [{ kid: k, publicKey: nope }] }] }\n".to_owned(),
+                "plugins.yml: plugin 1 (server-auth): application 1: public key 1: key \"k\": \"spki\" must be SPKI formatted string",
+            ),
+            (
+                "- name: server-auth\n  config: { karakaId: local, applications: [{ id: app, chatCredential: C, toolCredential: T, publicKeys: [{ kid: k, publicKey: a, publicKeyCredential: B }] }] }\n".to_owned(),
+                "plugins.yml: plugin 1 (server-auth): application 1: public key 1 needs one of \"publicKey\" and \"publicKeyCredential\"",
+            ),
+            (
+                "- name: server-auth\n  config: { karakaId: local, applications: [{ id: app, chatCredential: C, toolCredential: T, publicKeys: [{ kid: k, publicKeyCredential: B }, { kid: k, publicKeyCredential: D }] }] }\n".to_owned(),
+                "plugins.yml: plugin 1 (server-auth): application 1: public key 2: key \"k\" is listed twice",
+            ),
+            (
+                "- name: server-auth\n  config: { karakaId: local, signingKey: x, applications: [] }\n".to_owned(),
+                "plugins.yml: plugin 1 (server-auth): unknown key \"signingKey\"",
             ),
             (
                 "- name: assessment-events\n  config: { applicationId: a, tenantId: t, issuer: i, audience: au, keyId: k, origins: ['https://app.example/'] }\n".to_owned(),

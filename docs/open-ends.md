@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after service tokens, step A.
+Last updated 2026-11-29, after service tokens, step B.
 
 ## Needs you
 
@@ -31,23 +31,17 @@ Last updated 2026-11-29, after service tokens, step A.
 - **Service tokens between the app and Karaka.** Decided: Karaka defines
   the contract and the app will use Karaka's SDK for it; the spec is
   `service-tokens.md`, its choices decided. Nothing in founder-game-todo
-  or aug-finalizations/karaka changes until separately approved. Step A
-  built the tokens themselves (`karaka-server-auth::token`: sign, verify,
-  the replay cache, grants) and the shared vectors; nothing uses them
-  yet. Left:
-  - **Step B, the wiring.** Until it lands, the run policy's usage
-    deliveries send a **stand-in**: one fixed bearer, the value of the
-    row's `usageCredential` variable, through `karaka-server-auth`'s
-    `ServiceCredentials` seam (`FixedServiceCredential`), where the
-    contract has Karaka sign a fresh `usage` token per attempt. An app
-    verifying those tokens refuses it. The assessment worker's route
-    (`/v1/assessment-work`) verifies its caller through the same seam's
-    `verify`: the stand-in accepts one fixed bearer, the value of the
-    row's `serviceCredential` variable, compared in constant time, where
-    the contract has an `assessment-work` token, so the app's real worker
-    is refused until then. Step B replaces both with `token`'s signer and
-    verifier, configured from `server-auth` rows (Karaka's id, kid and
-    signing key; the application's id and public keys).
+  or aug-finalizations/karaka changes until separately approved. Steps A
+  and B built the tokens (`karaka-server-auth::token`) and wired them:
+  the run policy signs a fresh `usage` token per delivery attempt, and
+  `/v1/assessment-work` verifies `assessment-work` tokens, both from the
+  `server-auth` row's `karakaId`, signing key and application
+  `publicKeys`. The stand-in (`FixedServiceCredential`,
+  `usageCredential`, `serviceCredential`) is gone; the old keys are
+  refused with a pointer to the new ones. Play This Life's own worker and
+  usage route still use its `service-auth.ts` tokens (`app`/`service-api`
+  and its own claims), so they and Karaka refuse each other until the app
+  uses Karaka's SDK (below). Left:
   - **Step C, delegated access.** The admission grant and the tools
     calls that carry it (`plugins/delegated-access`), on the
     `delegated-access` and `tools` purposes; the binary still sends
@@ -56,7 +50,12 @@ Last updated 2026-11-29, after service tokens, step A.
     `verifyServiceToken`, `issueGrant` and `verifyGrant`, verifying the
     same vector file, and each side verifying the other's tokens; then
     the live check of a run calling an app's tool endpoint with a grant.
-  (Service tokens, step A; Application run policy; Assessment events)
+  - **No key, no warning.** A `serve` with an assessment-events row
+    whose application has no `publicKeys` starts, and refuses every
+    worker token as `SERVICE_TOKEN_KEY`, as the contract has an
+    unconfigured verifier. Only the log says why.
+  (Service tokens, steps A and B; Application run policy; Assessment
+  events)
 
 ## Small fixes in what is built
 

@@ -3945,8 +3945,9 @@ fn a_session_id_ask_cannot_adopt_is_refused_with_dshs_words() {
 }
 
 // With an application-run-policy row, a chat its application owns posts
-// each answer's usage to the usage endpoint, with the stand-in bearer, as
-// the turn is stored; accounting and identity only, never what was said.
+// each answer's usage to the usage endpoint, with a fresh `usage` service
+// token signed with server-auth's key, as the turn is stored; accounting
+// and identity only, never what was said.
 #[test]
 fn a_run_policy_posts_an_owned_chats_usage() {
     let (usage_address, usage) = serve(vec![http_response("200 OK", &[], "")]);
@@ -3955,8 +3956,26 @@ fn a_run_policy_posts_an_owned_chats_usage() {
     let row = |address: SocketAddr| {
         let usage_address = address;
         format!(
-            "- id: application-run-policy\n  config:\n    applicationId: app\n    usageUrl: http://{usage_address}/api/agent/usage\n    maxSteps: 5\n    maxDurationMs: 60000\n    applicationTools: []\n    requestIdTools: []\n    usageCredential: APP_USAGE\n"
+            "- name: server-auth\n  config:\n    karakaId: local\n    signingKeyId: karaka-1\n    signingKeyCredential: KARAKA_SIGNING_KEY\n    applications: []\n- id: application-run-policy\n  config:\n    applicationId: app\n    usageUrl: http://{usage_address}/api/agent/usage\n    maxSteps: 5\n    maxDurationMs: 60000\n    applicationTools: []\n    requestIdTools: []\n"
         )
+    };
+    // A fresh test key, its PEM on one line as an environment variable
+    // holds it; the application's side checks the tokens with its public
+    // half.
+    let (private, public) = service_key();
+    let app_side = karaka_server_auth::token::Verifier::new(
+        karaka_server_auth::token::Party::Karaka("local".into()),
+        karaka_server_auth::token::Party::App("app".into()),
+        karaka_server_auth::token::Keys::new([("karaka-1", public.as_str())]).unwrap(),
+    );
+    let check_token = |request: &str| {
+        let token = request
+            .split("\r\n")
+            .find_map(|line| line.strip_prefix("authorization: Bearer "))
+            .unwrap_or_else(|| panic!("{request}"));
+        app_side
+            .verify(token, karaka_server_auth::token::Purpose::Usage, unix_now())
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
     };
     std::fs::write(&plugins, row(usage_address)).unwrap();
     let (address, server) = serve(vec![streamed(&anthropic_text("Counted."))]);
@@ -3965,7 +3984,7 @@ fn a_run_policy_posts_an_owned_chats_usage() {
         ("ANTHROPIC_API_KEY", "test-key".to_owned()),
         ("ANTHROPIC_BASE_URL", format!("http://{address}")),
         ("KARAKA_PLUGINS", plugins.display().to_string()),
-        ("APP_USAGE", "stand-in-token".to_owned()),
+        ("KARAKA_SIGNING_KEY", private.replace('\n', "\\n")),
     ]);
     let output = karaka(&["chat"], &env, "a private thought\n");
     let stderr = text(&output.stderr);
@@ -3980,10 +3999,7 @@ fn a_run_policy_posts_an_owned_chats_usage() {
         request.starts_with("post /api/agent/usage http/1.1\r\n"),
         "{request}"
     );
-    assert!(
-        request.contains("\r\nauthorization: bearer stand-in-token\r\n"),
-        "{request}"
-    );
+    check_token(&posted[0]);
     assert!(
         request.contains("\r\ncontent-type: application/json\r\n"),
         "{request}"
@@ -4028,8 +4044,24 @@ fn a_run_policy_posts_an_owned_chats_usage() {
     server.join().unwrap();
     let posted = usage.join().unwrap();
     assert_eq!(posted.len(), 1);
+    check_token(&posted[0]);
     let record: Value = serde_json::from_str(body(&posted[0])).unwrap();
     assert_eq!(record["chatId"], "ask");
+
+    // The old stand-in key is refused, pointing at the new ones.
+    std::fs::write(
+        &plugins,
+        format!("{}    usageCredential: APP_USAGE\n", row(usage_address)),
+    )
+    .unwrap();
+    let output = karaka(&["ask", "hi"], &env, "");
+    assert!(!output.status.success());
+    assert!(
+        text(&output.stderr)
+            .contains("\"usageCredential\" is gone: service tokens replaced the fixed bearer."),
+        "{}",
+        text(&output.stderr)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4051,8 +4083,9 @@ fn request_once(origin: &str, request: &str, wait: std::time::Duration) -> Strin
 }
 
 // `serve` with an assessment-events row mounts its two routes: the worker's
-// behind the stand-in service credential, refused while no doorbell
-// listens, and the browsers' behind an origin and an events credential.
+// behind an `assessment-work` service token from the application's key in
+// server-auth, refused while no doorbell listens, and the browsers' behind
+// an origin and an events credential.
 #[test]
 fn serve_mounts_the_assessment_routes() {
     use std::io::BufRead;
@@ -4060,11 +4093,34 @@ fn serve_mounts_the_assessment_routes() {
     let (key, pem) = browser_key();
     let dir = scratch("assessment");
     let plugins = dir.join("plugins.yml");
+    // The worker's fresh test key; its public half inline in the row.
+    let (worker_private, worker_public) = service_key();
+    let indented: String = worker_public
+        .lines()
+        .map(|line| format!("              {line}\n"))
+        .collect();
     std::fs::write(
         &plugins,
-        "- id: assessment-events\n  config:\n    applicationId: app\n    tenantId: tenant\n    issuer: https://app.example\n    audience: karaka\n    keyId: browser-1\n    origins: [https://app.example]\n    serviceCredential: APP_SERVICE\n",
+        format!(
+            "- name: server-auth\n  config:\n    karakaId: local\n    applications:\n      - id: app\n        chatCredential: APP_CHAT\n        toolCredential: APP_TOOLS\n        publicKeys:\n          - kid: worker-1\n            publicKey: |\n{indented}- id: assessment-events\n  config:\n    applicationId: app\n    tenantId: tenant\n    issuer: https://app.example\n    audience: karaka\n    keyId: browser-1\n    origins: [https://app.example]\n"
+        ),
     )
     .unwrap();
+    let worker = karaka_server_auth::token::Signer::new(
+        "worker-1",
+        karaka_jws::SigningKey::from_pkcs8_pem(&worker_private).unwrap(),
+    );
+    let worker_token = |purpose| {
+        worker
+            .sign(
+                &karaka_server_auth::token::Party::App("app".into()),
+                &karaka_server_auth::token::Party::Karaka("local".into()),
+                purpose,
+                None,
+                unix_now(),
+            )
+            .unwrap()
+    };
     let mut command = Command::new(env!("CARGO_BIN_EXE_karaka"));
     command
         .arg("serve")
@@ -4083,7 +4139,6 @@ fn serve_mounts_the_assessment_routes() {
         .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
         .env("KARAKA_PORT", "0")
         .env("KARAKA_PLUGINS", &plugins)
-        .env("APP_SERVICE", "worker-secret")
         .env("KARAKA_BROWSER_PUBLIC_KEY", pem.replace('\n', "\\n"));
     let mut child = command.spawn().expect("the binary runs");
     let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
@@ -4108,10 +4163,26 @@ fn serve_mounts_the_assessment_routes() {
             .contains("cache-control: no-store"),
         "{work}"
     );
+    assert!(
+        work.ends_with("\r\n\r\n{\"error\":\"invalid_service_token\"}"),
+        "{work}"
+    );
+    // Another purpose's token is refused the same way.
+    let work = get(
+        "/v1/assessment-work",
+        &format!(
+            "Authorization: Bearer {}\r\n",
+            worker_token(karaka_server_auth::token::Purpose::DelegatedAccess)
+        ),
+    );
+    assert!(work.starts_with("HTTP/1.1 401 "), "{work}");
     // No database: the doorbell never listens.
     let work = get(
         "/v1/assessment-work",
-        "Authorization: Bearer worker-secret\r\n",
+        &format!(
+            "Authorization: Bearer {}\r\n",
+            worker_token(karaka_server_auth::token::Purpose::AssessmentWork)
+        ),
     );
     assert!(work.starts_with("HTTP/1.1 503 "), "{work}");
     let forbidden = get(
@@ -4181,7 +4252,37 @@ fn serve_mounts_the_assessment_routes() {
         .unwrap();
     assert!(killed.success());
     assert!(child.wait().unwrap().success());
+    // Each refusal's code is logged, never sent.
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stderr, &mut rest).unwrap();
+    assert!(
+        rest.contains("karaka: Assessment worker's service token refused: SERVICE_TOKEN_MISSING\n"),
+        "{rest}"
+    );
+    assert!(
+        rest.contains(
+            "karaka: Assessment worker's service token refused: SERVICE_TOKEN_AUDIENCE\n"
+        ),
+        "{rest}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fresh P-256 key for service tokens: the PKCS #8 PEM, and the SPKI
+/// PEM of its public half.
+fn service_key() -> (String, String) {
+    let der = karaka_jws::SigningKey::generate_pkcs8().unwrap();
+    let public = karaka_jws::SigningKey::from_pkcs8_der(&der)
+        .unwrap()
+        .public_key_pem();
+    (karaka_jws::pem("PRIVATE KEY", &der), public)
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
 }
 
 /// A database of a test's own, shared with karaka-session-postgres's tests.
