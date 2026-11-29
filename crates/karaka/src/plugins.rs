@@ -71,6 +71,10 @@
 //!   TypeScript profile restates; `never` is the only `openAt` Karaka
 //!   accepts until it has the SQLite search index. `application-http`
 //!   needs it;
+//! - `llm-deepseek` (`@deepseek-ai/dsh-llm-deepseek-api-key`): dsh's
+//!   official DeepSeek route, with its config (`providers.rs`). With a
+//!   provider row, the rows say where requests go, and `KARAKA_PROVIDER`
+//!   and the binary's other routing variables are refused (`config.rs`);
 //! - `tool-todo` (`@deepseek-ai/dsh-tool-todo`): the model's task list,
 //!   with dsh's one key, `allowParallelInProgress`, which its config
 //!   requires. It is mounted without a row as dsh's base bundle mounts it,
@@ -99,6 +103,8 @@ use karaka_session_log_deepseek::SessionLogConfig;
 use karaka_session_postgres::PostgresConfig;
 use karaka_session_query::SessionQueryConfig;
 use karaka_tool_todo::TodoConfig;
+
+use crate::providers::ProviderRow;
 use karaka_transport_http::{BrowserConfig, TransportConfig, normalize_base};
 use serde_json::{Map, Value};
 use yaml_rust2::YamlLoader;
@@ -176,6 +182,8 @@ pub struct GlobalPlugins {
     pub session_query: Row<SessionQueryConfig>,
     /// What the `tool-todo` row asks for.
     pub todo: Row<TodoRow>,
+    /// The model provider rows, in the file's order (`providers.rs`).
+    pub providers: Vec<ProviderRow>,
     /// The file, for errors that name it.
     pub at: String,
 }
@@ -422,6 +430,21 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 plugins.session_query = Row::Configured(config);
                 session_query_at = Some(place);
             }
+            "llm-deepseek" | "@deepseek-ai/dsh-llm-deepseek-api-key" => {
+                if let Some(earlier) = plugins.providers.iter().find(|row| {
+                    row.routes
+                        .iter()
+                        .any(|route| route.route == crate::providers::DEEPSEEK_ROUTE)
+                }) {
+                    return Err(format!(
+                        "{place}: only one llm-deepseek row may be given; {} is one",
+                        earlier.at
+                    ));
+                }
+                plugins
+                    .providers
+                    .push(crate::providers::deepseek(config, &place)?);
+            }
             "tool-todo" | "@deepseek-ai/dsh-tool-todo" => {
                 // dsh: `allowParallelInProgress: z.boolean().required()`
                 // (`todo/tool-todo/src/index.ts:41-43`).
@@ -453,7 +476,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite and tool-todo"
+                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo and llm-deepseek"
                 ));
             }
         }
@@ -798,7 +821,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite and tool-todo",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo and llm-deepseek",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),

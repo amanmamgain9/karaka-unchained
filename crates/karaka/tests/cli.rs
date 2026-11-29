@@ -622,6 +622,139 @@ fn a_model_error_says_whether_to_try_again() {
     );
 }
 
+/// An `llm-deepseek` row, as Karaka's profile writes it, registers dsh's
+/// `deepseek-official` route with the row's settings, and the run needs no
+/// `KARAKA_PROVIDER`; the endpoint falls back to `DEEPSEEK_BASE_URL`, as
+/// dsh's row does.
+#[test]
+fn a_deepseek_row_is_the_provider() {
+    let dir = scratch("deepseek-row");
+    let plugins = dir.join("plugins.yml");
+    std::fs::write(
+        &plugins,
+        "- id: llm-deepseek\n  name: '@deepseek-ai/dsh-llm-deepseek-api-key'\n  config:\n    apiKeyEnv: TEAM_DEEPSEEK_KEY\n    reasoningEffort: max\n    maxTokens: 4096\n",
+    )
+    .unwrap();
+    let (address, server) = serve_once(streamed(DEEPSEEK_HELLO));
+    let output = run(
+        &["ask", "hi"],
+        &[
+            ("KARAKA_PLUGINS", plugins.display().to_string()),
+            ("TEAM_DEEPSEEK_KEY", "row-key".into()),
+            ("DEEPSEEK_BASE_URL", format!("http://{address}/anthropic")),
+        ],
+        "",
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "Hello, world\n");
+    let sent = server.join().expect("the server ran");
+    let (head, body) = sent.split_once("\r\n\r\n").expect("headers, then a body");
+    assert!(
+        head.to_lowercase().contains("\r\nx-api-key: row-key\r\n"),
+        "{head}"
+    );
+    assert!(body.contains(r#""model":"deepseek-flash""#), "{body}");
+    assert!(body.contains(r#""max_tokens":4096"#), "{body}");
+    assert!(
+        body.contains(r#""output_config":{"effort":"max"}"#),
+        "{body}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A vendor's variable that dsh's rows don't read, such as an ambient
+/// `ANTHROPIC_BASE_URL`, is ignored with a DeepSeek row: neither read nor
+/// refused.
+#[test]
+fn a_deepseek_row_ignores_an_ambient_anthropic_base_url() {
+    let dir = scratch("deepseek-row-ambient");
+    let plugins = dir.join("plugins.yml");
+    std::fs::write(&plugins, "- id: llm-deepseek\n").unwrap();
+    let (address, server) = serve_once(streamed(DEEPSEEK_HELLO));
+    let output = run(
+        &["ask", "hi"],
+        &[
+            ("KARAKA_PLUGINS", plugins.display().to_string()),
+            ("DEEPSEEK_API_KEY", "k".into()),
+            ("DEEPSEEK_BASE_URL", format!("http://{address}/anthropic")),
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:1".into()),
+            ("OPENAI_BASE_URL", "http://127.0.0.1:1/v1".into()),
+        ],
+        "",
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "Hello, world\n");
+    let sent = server.join().expect("the server ran");
+    assert!(sent.starts_with("POST /anthropic/v1/messages "), "{sent}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// With a provider row, the binary's own variables that say where
+/// requests go are refused, naming the variable and the row.
+#[test]
+fn a_provider_row_refuses_the_provider_variables() {
+    let dir = scratch("deepseek-row-refusal");
+    let plugins = dir.join("plugins.yml");
+    std::fs::write(&plugins, "- id: llm-deepseek\n").unwrap();
+    let at = format!(
+        "KARAKA_PLUGINS ({}): plugin 1 (llm-deepseek)",
+        plugins.display()
+    );
+    for name in ["KARAKA_PROVIDER", "KARAKA_MAX_TOKENS", "DEEPSEEK_THINKING"] {
+        let value = match name {
+            "KARAKA_MAX_TOKENS" => "100",
+            "DEEPSEEK_THINKING" => "enabled",
+            _ => "deepseek",
+        };
+        let output = run(
+            &["ask", "hi"],
+            &[
+                ("KARAKA_PLUGINS", plugins.display().to_string()),
+                (name, value.into()),
+            ],
+            "",
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            text(&output.stderr),
+            format!(
+                "karaka: {name} is set, but {at} configures the model providers; with provider \
+                 rows only the rows say where requests go, so unset {name}\n"
+            )
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A row whose key nothing supplies still registers its route; the call
+/// is refused, in dsh's words, before anything is sent.
+#[test]
+fn a_deepseek_row_without_a_key_refuses_the_call_not_the_start() {
+    let dir = scratch("deepseek-row-no-key");
+    let plugins = dir.join("plugins.yml");
+    std::fs::write(&plugins, "- id: llm-deepseek\n").unwrap();
+    let output = run(
+        &["ask", "hi"],
+        &[
+            ("KARAKA_PLUGINS", plugins.display().to_string()),
+            // Nothing listens here; nothing is sent.
+            ("DEEPSEEK_BASE_URL", "http://127.0.0.1:1/anthropic".into()),
+        ],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains(
+            "llm-deepseek: no API key for provider route \"deepseek-official\"; store \
+             DEEPSEEK_API_KEY through the credentials service"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("connection"), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_missing_key_fails_before_any_call() {
     let output = karaka(&["ask", "hi"], &[], "");

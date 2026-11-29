@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
 use karaka_model::{
-    Effort, ModelEntry, ModelRegistry, RegistryError, RetryPolicyConfig, RouteModels,
+    Effort, MissingCredential, Model, ModelEntry, ModelRegistry, RegistryError, RetryPolicyConfig,
+    RouteModels,
 };
 use serde::Deserialize;
 
@@ -95,11 +96,24 @@ impl fmt::Debug for OpenAiConfig {
 #[derive(Debug)]
 pub struct OpenAiPlugin {
     config: OpenAiConfig,
+    missing_credential: Option<String>,
 }
 
 impl OpenAiPlugin {
     pub fn new(config: OpenAiConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            missing_credential: None,
+        }
+    }
+
+    /// Registers the route, but refuses each call with `message` before
+    /// anything is sent: its credential isn't configured. dsh's adapters
+    /// resolve the key per request and fail the request that finds none.
+    #[must_use]
+    pub fn with_missing_credential(mut self, message: impl Into<String>) -> Self {
+        self.missing_credential = Some(message.into());
+        self
     }
 }
 
@@ -157,8 +171,12 @@ impl Plugin for OpenAiPlugin {
         }
         // An empty or taken route fails here. Its error becomes this
         // plugin's setup error, which the runtime reports by plugin name.
+        let model: Arc<dyn Model> = match &self.missing_credential {
+            Some(message) => Arc::new(MissingCredential::new(Arc::new(model), message.clone())),
+            None => Arc::new(model),
+        };
         ctx.get::<ModelRegistry>()
-            .register(self.config.route.clone(), Arc::new(model))?;
+            .register(self.config.route.clone(), model)?;
         Ok(())
     }
 }

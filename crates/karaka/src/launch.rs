@@ -56,6 +56,17 @@ pub fn credentials() -> Arc<dyn Credentials> {
     }
 }
 
+/// A credential reference a provider row names, through the local
+/// store over the launch environment, as dsh's adapters resolve their
+/// `apiKeyEnv`.
+pub fn credential(name: &str) -> Option<String> {
+    let reference = CredentialRef::new(name).ok()?;
+    match CREDENTIALS.get() {
+        Some(credentials) => credentials.resolve_now(&reference).map(|found| found.value),
+        None => std::env::var(name).ok(),
+    }
+}
+
 /// One setting: a model key through the credentials, as dsh's adapters
 /// resolve theirs; anything else from the process environment.
 pub fn setting(name: &str) -> Option<String> {

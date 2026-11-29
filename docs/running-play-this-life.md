@@ -54,10 +54,10 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
 
 ## `karaka.cordis.yml`, top level
 
-- [ ] **`llm-deepseek`** (`thinking: enabled`, `reasoningEffort: max`,
-  `maxTokens`): only `KARAKA_PROVIDER=deepseek`, `DEEPSEEK_THINKING`,
-  `KARAKA_EFFORT`, `KARAKA_MAX_TOKENS`. Missing: one provider per process,
-  so DeepSeek and Anthropic can't both be routes; PTL's variable names.
+- [x] **`llm-deepseek`** (`thinking: enabled`, `reasoningEffort: max`,
+  `maxTokens`): an `llm-deepseek` row, as written, registering
+  `deepseek-official` (step 1 of model providers). Its `maxTokens` is
+  `!!js`, so it needs a literal.
 - [ ] **`agent-default-model`** (`anthropic`, `KARAKA_MODEL` or
   `claude-haiku-5-5`, `medium`): `KARAKA_PROVIDER`, `KARAKA_MODEL`,
   `KARAKA_EFFORT`, mounted only with `application-http`. Missing: the row,

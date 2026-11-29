@@ -16,6 +16,7 @@ mod current_time;
 mod launch;
 mod plugins;
 mod presets;
+mod providers;
 mod questions;
 
 use std::ffi::OsString;
@@ -393,10 +394,12 @@ async fn run(command: Command) -> ExitCode {
     let result = match command {
         Command::Ask(question, options) => ask(Some(question), options).await,
         Command::AskFromStdin(options) => ask(None, options).await,
-        Command::Chat(options) => match Config::from_env(launch::setting) {
-            Ok(config) => chat::chat(config, options).await,
-            Err(message) => Err(message),
-        },
+        Command::Chat(options) => {
+            match Config::from_env_with(&launch::setting, &launch::credential) {
+                Ok(config) => chat::chat(config, options).await,
+                Err(message) => Err(message),
+            }
+        }
         Command::Serve(options) => serve(options).await,
         Command::ProvisionPostgres(destination) => {
             return provision_postgres(destination).await;
@@ -423,7 +426,7 @@ async fn ask(question: Option<String>, options: Options) -> Result<(), String> {
     } = options;
     // The settings are read before stdin, so a mistake in them shows at once,
     // not after someone has typed out a question.
-    let config = Config::from_env(launch::setting)?;
+    let config = Config::from_env_with(&launch::setting, &launch::credential)?;
     let question = match question {
         Some(question) => question,
         None => read_stdin()?,
@@ -562,7 +565,7 @@ async fn run_ask(
 /// Starts the runtime with the webserver, says where it listens, and runs
 /// until Ctrl-C or SIGTERM, then closes every connection.
 async fn serve(options: Options) -> Result<(), String> {
-    let config = Config::from_env(launch::setting)?;
+    let config = Config::from_env_with(&launch::setting, &launch::credential)?;
     let listen = config::listen(|name: &str| std::env::var(name).ok())?;
     let (plugins, storage) =
         chat::loop_plugins(config, &options.approvals, chat::Mode::Serve(listen))?;

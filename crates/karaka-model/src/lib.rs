@@ -7,6 +7,7 @@
 
 mod assembler;
 mod catalog;
+mod credential;
 mod info;
 mod message;
 mod model;
@@ -18,6 +19,7 @@ mod wording;
 
 pub use assembler::BlockAssembler;
 pub use catalog::{DEFAULT_CONTEXT_WINDOW, ModelEntry, RouteModels, installed_catalog};
+pub use credential::MissingCredential;
 pub use info::{
     INVALID_MODEL_CONTEXT, INVALID_MODEL_MAX_TOKENS, ModelInfo, ModelInfoError, NO_ADAPTER,
     UNKNOWN_MODEL, resolve_model_info,

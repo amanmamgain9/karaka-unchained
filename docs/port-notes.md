@@ -4061,8 +4061,10 @@ registry, and MCP servers to the binary.
   joined into one text.
 - **`McpClients` holds the name reservations,** rather than a
   module-level map.
-- **A preset's allow list masks its own MCP tools,** as dsh's does
-  (open ends).
+- **A preset's allow list masked its own MCP tools** at this step. It no
+  longer does: a scope's restriction leaves the tools filed in it alone,
+  as dsh's `view` leaves an agent's own layer outside every restriction
+  (see "The gap list, 2").
 
 ## MCP application, step A
 
@@ -7844,3 +7846,88 @@ Open questions for the plan: whether a route's display name and
 `KARAKA_MAX_TOKENS` (the row's wins for its route); and whether pi-ai
 compat settings beyond `apiKeyEnv`, `reasoning` and `models` are needed
 by any deployment Karaka runs (Play This Life uses none).
+
+## Model providers, step 1: the `llm-deepseek` row
+
+The plan (see "The gap list, 3") with the coordinator's decision: with a
+provider row, the rows say where requests go, and the variables that say
+it otherwise are refused.
+
+### What dsh does
+
+`llm-deepseek-api-key` registers one route, `deepseek-official`
+(`llm-deepseek-api-key/src/index.ts:15`), with the protocol fields of
+`llm-deepseek` (`llm-deepseek/src/config.ts:91-110`) and `apiKeyEnv`
+(`DEEPSEEK_API_KEY` unless set). Its key resolves through the
+credentials on each request, and a request that finds none fails with
+`MISSING_CREDENTIAL` (`index.ts:19-34`); the route stays registered. Its
+endpoint is `baseURL`, else `DEEPSEEK_BASE_URL`, else DeepSeek's
+(`config.ts:300`).
+
+### What was ported
+
+- **`providers.rs`** (new, in the binary): the row's parse into a
+  `RouteRow` (route, `apiKeyEnv`, adapter, endpoint, effort, output
+  limit, window, models), and its `Provider`, the key resolved through
+  the credentials.
+  - Honoured: `apiKeyEnv`, `baseURL`, `thinking`, `reasoningEffort`
+    (`off` only with thinking disabled, as dsh says; Karaka's profile
+    turns reasoning off by turning thinking off), `maxTokens`,
+    `defaultContextWindow`, `models` (`id`, `contextWindow`,
+    `maxTokens`).
+  - Refused with `… is dsh's, but Karaka's DeepSeek adapter can't
+    honour it; remove it`: the image and file limits,
+    `streamIdleTimeoutMs`, and `retryPolicy` (open end). `protocol` gets
+    dsh's message; other keys are unknown.
+- **A route without a key** (`karaka-model`'s `MissingCredential`,
+  `with_missing_credential` on both adapters): registered, sized by its
+  catalog, and each call refused before anything is sent, with dsh's
+  message (`llm-deepseek: no API key for provider route
+  "deepseek-official"; store DEEPSEEK_API_KEY through the credentials
+  service …`), naming Karaka's store where dsh names its Models page.
+  The kind is `AUTH`; dsh's code is `MISSING_CREDENTIAL`.
+- **The config** (`config.rs`): `from_env_with(lookup, credential)` reads
+  the plugins file once (it now lives in `Config::global`, which
+  `loop_plugins` takes). With a provider row, the binary's own routing
+  variables are refused (`X is set, but <row> configures the model
+  providers; with provider rows only the rows say where requests go, so
+  unset X`): `KARAKA_PROVIDER`, `KARAKA_ROUTE`, `KARAKA_MAX_TOKENS`,
+  `KARAKA_MAX_RETRIES`, and Karaka's coinages `ANTHROPIC_CACHE`,
+  `ANTHROPIC_THINKING_DISPLAY` and `DEEPSEEK_THINKING`, which neither dsh
+  nor pi-ai nor the vendors' SDKs read. Vendor names are left as dsh
+  leaves them: `DEEPSEEK_BASE_URL` is the DeepSeek row's fallback
+  endpoint; `ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL` are ignored, since
+  no dsh row reads them (pi-ai 1.1.0 always passes the route's own
+  `baseURL` to its SDK clients, `api/anthropic-messages.js:756`, and its
+  provider data lists no base-URL variable for `anthropic` or `openai`,
+  `llm-pi-ai/src/provider-data.generated.ts:12`). The first row's route
+  is the default, with `KARAKA_MODEL` or its own model; `model_plugins`
+  mounts the registry and every route.
+- **The binary** (`main.rs`, `launch.rs`): `launch::credential` resolves
+  any reference through the store over the launch environment.
+
+### Departures, with reasons
+
+- **Only the binary's own names are refused.** A first cut refused the
+  vendors' base-URL variables too, and an ambient `ANTHROPIC_BASE_URL`
+  stopped a DeepSeek-only run; the vendor names now follow dsh, read
+  where its row reads them and ignored where it doesn't.
+- **Keys are read once, at start**, as before; a missing one no longer
+  fails the start for a row's route, as in dsh.
+
+### Tests
+
+- **The row, 3** (`providers.rs`): the keys honoured and the provider
+  built with the resolved key; a row without a key (the default
+  reference, the default model, dsh's message, and the endpoint from
+  `DEEPSEEK_BASE_URL`); each refusal, and `off` with thinking disabled.
+- **The binary, 4** (`tests/cli.rs`): an ask through the row's route
+  with its key reference, output limit and effort and no
+  `KARAKA_PROVIDER`; three of the binary's variables refused, naming the
+  row; an ambient `ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL` ignored; a
+  row without a key failing the turn with dsh's message, nothing sent.
+- The workspace: 1780 passed and 1 ignored.
+
+### A live check
+
+The step 3 live check covers it: a real DeepSeek ask through the row.

@@ -15,13 +15,16 @@ use karaka_model::{Effort, ModelEntry, ModelsPlugin, RetryPolicyConfig};
 use karaka_openai::{OpenAiConfig, OpenAiPlugin};
 use karaka_webserver::WebServerConfig;
 
+use crate::plugins::GlobalPlugins;
+use crate::providers::ProviderRow;
+
 /// Used when `KARAKA_MODEL` isn't set and the provider is Anthropic.
 const DEFAULT_ANTHROPIC_MODEL: &str = "claude-opus-5-5";
 
 /// Used when `KARAKA_MODEL` isn't set and the provider is DeepSeek. dsh's
 /// default (`bundle/base/cordis.patch.yml:94`), the first model in
 /// llm-deepseek's catalog (`models.ts:8`).
-const DEFAULT_DEEPSEEK_MODEL: &str = "deepseek-flash";
+pub const DEFAULT_DEEPSEEK_MODEL: &str = "deepseek-flash";
 
 /// Everything `karaka ask` needs besides the question, and everything
 /// `karaka chat` needs.
@@ -50,6 +53,13 @@ pub struct Config {
     /// Who owns the sessions this process opens: the application an
     /// application endpoint's tools are offered to.
     pub owner: Option<ApplicationOwner>,
+    /// The other routes provider rows register, beside `provider`'s.
+    pub more_providers: Vec<Provider>,
+    /// The routes whose key nothing supplies, each with the message its
+    /// calls are refused with.
+    pub missing_credentials: Vec<(String, String)>,
+    /// The global plugin rows `plugins` names, read once.
+    pub global: GlobalPlugins,
 }
 
 /// The model provider, with its plugin's config. Kept apart from the plugin
@@ -72,22 +82,97 @@ impl Provider {
         }
     }
 
-    /// The plugins to start: the model registry, and the provider's plugin,
-    /// which registers its model there. With `extensions`, the DeepSeek
-    /// profile sends the DeepSeek request-extension registry's fields, as
-    /// dsh's official DeepSeek adapter does; the other providers send none.
-    pub fn plugins(self, extensions: bool) -> Vec<Box<dyn DynPlugin>> {
-        let provider: Box<dyn DynPlugin> = match self {
-            Self::DeepSeek(config) if extensions => {
-                Box::new(AnthropicPlugin::new(config).with_request_extensions())
-            }
+    /// The provider's plugin, which registers its model. With
+    /// `extensions`, the DeepSeek profile sends the DeepSeek
+    /// request-extension registry's fields, as dsh's official DeepSeek
+    /// adapter does; the other providers send none. With `missing`, the
+    /// route is registered and refuses each call with it: nothing supplies
+    /// its key.
+    pub fn plugin(self, extensions: bool, missing: Option<&str>) -> Box<dyn DynPlugin> {
+        match self {
             Self::Anthropic(config) | Self::DeepSeek(config) => {
-                Box::new(AnthropicPlugin::new(config))
+                let deepseek = config.profile == Profile::DeepSeek;
+                let mut plugin = AnthropicPlugin::new(config);
+                if deepseek && extensions {
+                    plugin = plugin.with_request_extensions();
+                }
+                if let Some(message) = missing {
+                    plugin = plugin.with_missing_credential(message);
+                }
+                Box::new(plugin)
             }
-            Self::OpenAi(config) => Box::new(OpenAiPlugin::new(config)),
-        };
-        vec![Box::new(ModelsPlugin), provider]
+            Self::OpenAi(config) => {
+                let mut plugin = OpenAiPlugin::new(config);
+                if let Some(message) = missing {
+                    plugin = plugin.with_missing_credential(message);
+                }
+                Box::new(plugin)
+            }
+        }
     }
+}
+
+/// The model registry and every route's plugin: `provider`'s, then
+/// `more`'s, each refusing its calls when `missing` names its route.
+pub fn model_plugins(
+    provider: Provider,
+    more: Vec<Provider>,
+    missing: &[(String, String)],
+    extensions: bool,
+) -> Vec<Box<dyn DynPlugin>> {
+    let mut plugins: Vec<Box<dyn DynPlugin>> = vec![Box::new(ModelsPlugin)];
+    for provider in std::iter::once(provider).chain(more) {
+        let message = missing
+            .iter()
+            .find(|(route, _)| route == provider.route())
+            .map(|(_, message)| message.as_str());
+        plugins.push(provider.plugin(extensions, message));
+    }
+    plugins
+}
+
+/// The binary's own variables that say where requests go, which provider
+/// rows say instead: Karaka's coinages, which neither dsh nor the vendors
+/// read. Vendor names are left as dsh leaves them with its rows:
+/// `DEEPSEEK_BASE_URL` is the DeepSeek row's fallback endpoint
+/// (`llm-deepseek/src/config.ts:300`); `ANTHROPIC_BASE_URL` and
+/// `OPENAI_BASE_URL` are read by no dsh row, since pi-ai always hands its
+/// SDK clients the route's own `baseURL` (`api/anthropic-messages.js:756`),
+/// so they are ignored, neither read nor refused.
+const PROVIDER_VARIABLES: [&str; 7] = [
+    "KARAKA_PROVIDER",
+    "KARAKA_ROUTE",
+    "KARAKA_MAX_TOKENS",
+    "KARAKA_MAX_RETRIES",
+    "ANTHROPIC_CACHE",
+    "ANTHROPIC_THINKING_DISPLAY",
+    "DEEPSEEK_THINKING",
+];
+
+/// The rows' routes: the first route as the default, `KARAKA_MODEL` or
+/// its own default as the model, and the rest beside it.
+type FromRows = (Provider, String, Vec<Provider>, Vec<(String, String)>);
+
+fn from_rows(
+    rows: &[ProviderRow],
+    model: Option<String>,
+    credential: &dyn Fn(&str) -> Option<String>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<FromRows, String> {
+    let mut routes = rows.iter().flat_map(|row| row.routes.iter());
+    let first = routes.next().ok_or("the provider rows register no route")?;
+    let model = model.unwrap_or_else(|| first.default_model());
+    let mut missing = Vec::new();
+    let mut provider = |route: &crate::providers::RouteRow| {
+        let (provider, message) = route.provider(credential, env);
+        if let Some(message) = message {
+            missing.push((route.route.clone(), message));
+        }
+        provider
+    };
+    let default = provider(first);
+    let more: Vec<Provider> = routes.map(&mut provider).collect();
+    Ok((default, model, more, missing))
 }
 
 impl Config {
@@ -97,8 +182,38 @@ impl Config {
     ///
     /// A variable that is empty, or only spaces, counts as not set, as it
     /// would in a shell line like `OPENAI_API_KEY= karaka ask ...`.
+    #[cfg(test)]
     pub fn from_env(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        Self::from_env_with(&lookup, &lookup)
+    }
+
+    /// As [`from_env`](Self::from_env), with each provider row's
+    /// `apiKeyEnv` resolved through `credential`, as dsh's adapters
+    /// resolve theirs through the credentials.
+    ///
+    /// The plugins file `KARAKA_PLUGINS` names is read here, once. With a
+    /// provider row in it, the rows say where requests go:
+    /// `KARAKA_PROVIDER` and the provider variables are refused.
+    pub fn from_env_with(
+        lookup: &dyn Fn(&str) -> Option<String>,
+        credential: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
         let var = |name: &str| lookup(name).filter(|value| !value.trim().is_empty());
+        let global = match var("KARAKA_PLUGINS") {
+            Some(path) => crate::plugins::load(std::path::Path::new(&path))?,
+            None => GlobalPlugins::default(),
+        };
+        if let Some(row) = global.providers.first() {
+            for name in PROVIDER_VARIABLES {
+                if var(name).is_some() {
+                    return Err(format!(
+                        "{name} is set, but {} configures the model providers; with provider \
+                         rows only the rows say where requests go, so unset {name}",
+                        row.at
+                    ));
+                }
+            }
+        }
 
         let model = var("KARAKA_MODEL");
         let provider = var("KARAKA_PROVIDER");
@@ -119,128 +234,134 @@ impl Config {
                 ..RetryPolicyConfig::default()
             }),
         };
-        let (provider, model) = match provider {
-            "anthropic" => {
-                let api_key = var("ANTHROPIC_API_KEY").ok_or(
+        let rows = (!global.providers.is_empty()).then_some(&global.providers);
+        let (provider, model, more_providers, missing_credentials) = if let Some(rows) = rows {
+            from_rows(rows, model, credential, &var)?
+        } else {
+            let (provider, model) = match provider {
+                "anthropic" => {
+                    let api_key = var("ANTHROPIC_API_KEY").ok_or(
                     "ANTHROPIC_API_KEY is not set. The anthropic provider needs it to call the API.",
                 )?;
-                let thinking_display = match var("ANTHROPIC_THINKING_DISPLAY") {
-                    Some(value) => choice(
-                        "ANTHROPIC_THINKING_DISPLAY",
-                        &value,
-                        &[
-                            ("summarized", ThinkingDisplay::Summarized),
-                            ("omitted", ThinkingDisplay::Omitted),
-                        ],
-                    )?,
-                    // The answer printer shows reasoning, dimmed, so ask for
-                    // reasoning it can show. Anthropic's own default sends
-                    // it empty.
-                    None => ThinkingDisplay::Summarized,
-                };
-                let cache = match var("ANTHROPIC_CACHE") {
-                    Some(value) => choice(
-                        "ANTHROPIC_CACHE",
-                        &value,
-                        &[
-                            ("short", CacheMode::Short),
-                            ("long", CacheMode::Long),
-                            ("off", CacheMode::Off),
-                        ],
-                    )?,
-                    None => CacheMode::default(),
-                };
-                let config = AnthropicConfig {
-                    route,
-                    api_key,
-                    base_url: var("ANTHROPIC_BASE_URL"),
-                    // The request carries `KARAKA_MAX_TOKENS` and
-                    // `KARAKA_EFFORT` itself.
-                    default_max_tokens: None,
-                    default_effort: None,
-                    thinking_display: Some(thinking_display),
-                    cache,
-                    profile: Profile::Anthropic,
-                    thinking: None,
-                    retry_policy: retry_policy.clone(),
-                    models: None,
-                    default_context_window: None,
-                };
-                let model = model.unwrap_or_else(|| DEFAULT_ANTHROPIC_MODEL.to_owned());
-                (Provider::Anthropic(config), model)
-            }
-            "deepseek" => {
-                let api_key = var("DEEPSEEK_API_KEY").ok_or(
+                    let thinking_display = match var("ANTHROPIC_THINKING_DISPLAY") {
+                        Some(value) => choice(
+                            "ANTHROPIC_THINKING_DISPLAY",
+                            &value,
+                            &[
+                                ("summarized", ThinkingDisplay::Summarized),
+                                ("omitted", ThinkingDisplay::Omitted),
+                            ],
+                        )?,
+                        // The answer printer shows reasoning, dimmed, so ask for
+                        // reasoning it can show. Anthropic's own default sends
+                        // it empty.
+                        None => ThinkingDisplay::Summarized,
+                    };
+                    let cache = match var("ANTHROPIC_CACHE") {
+                        Some(value) => choice(
+                            "ANTHROPIC_CACHE",
+                            &value,
+                            &[
+                                ("short", CacheMode::Short),
+                                ("long", CacheMode::Long),
+                                ("off", CacheMode::Off),
+                            ],
+                        )?,
+                        None => CacheMode::default(),
+                    };
+                    let config = AnthropicConfig {
+                        route,
+                        api_key,
+                        base_url: var("ANTHROPIC_BASE_URL"),
+                        // The request carries `KARAKA_MAX_TOKENS` and
+                        // `KARAKA_EFFORT` itself.
+                        default_max_tokens: None,
+                        default_effort: None,
+                        thinking_display: Some(thinking_display),
+                        cache,
+                        profile: Profile::Anthropic,
+                        thinking: None,
+                        retry_policy: retry_policy.clone(),
+                        models: None,
+                        default_context_window: None,
+                    };
+                    let model = model.unwrap_or_else(|| DEFAULT_ANTHROPIC_MODEL.to_owned());
+                    (Provider::Anthropic(config), model)
+                }
+                "deepseek" => {
+                    let api_key = var("DEEPSEEK_API_KEY").ok_or(
                     "DEEPSEEK_API_KEY is not set. The deepseek provider needs it to call the API.",
                 )?;
-                // Unset leaves thinking on, as in dsh.
-                let thinking = match var("DEEPSEEK_THINKING") {
-                    Some(value) => Some(choice(
-                        "DEEPSEEK_THINKING",
-                        &value,
-                        &[
-                            ("enabled", DeepSeekThinking::Enabled),
-                            ("disabled", DeepSeekThinking::Disabled),
-                        ],
-                    )?),
-                    None => None,
-                };
-                let config = AnthropicConfig {
-                    route,
-                    api_key,
-                    // dsh reads the same variable (`config.ts:118`).
-                    base_url: var("DEEPSEEK_BASE_URL"),
-                    // The request carries `KARAKA_MAX_TOKENS` and
-                    // `KARAKA_EFFORT` itself. Without them, DeepSeek's
-                    // profile sends dsh's defaults: 256,000 and high.
-                    default_max_tokens: None,
-                    default_effort: None,
-                    thinking_display: None,
-                    cache: CacheMode::default(),
-                    profile: Profile::DeepSeek,
-                    thinking,
-                    retry_policy: retry_policy.clone(),
-                    models: None,
-                    default_context_window: None,
-                };
-                let model = model.unwrap_or_else(|| DEFAULT_DEEPSEEK_MODEL.to_owned());
-                (Provider::DeepSeek(config), model)
-            }
-            "openai" => {
-                let base_url = var("OPENAI_BASE_URL").ok_or(
+                    // Unset leaves thinking on, as in dsh.
+                    let thinking = match var("DEEPSEEK_THINKING") {
+                        Some(value) => Some(choice(
+                            "DEEPSEEK_THINKING",
+                            &value,
+                            &[
+                                ("enabled", DeepSeekThinking::Enabled),
+                                ("disabled", DeepSeekThinking::Disabled),
+                            ],
+                        )?),
+                        None => None,
+                    };
+                    let config = AnthropicConfig {
+                        route,
+                        api_key,
+                        // dsh reads the same variable (`config.ts:118`).
+                        base_url: var("DEEPSEEK_BASE_URL"),
+                        // The request carries `KARAKA_MAX_TOKENS` and
+                        // `KARAKA_EFFORT` itself. Without them, DeepSeek's
+                        // profile sends dsh's defaults: 256,000 and high.
+                        default_max_tokens: None,
+                        default_effort: None,
+                        thinking_display: None,
+                        cache: CacheMode::default(),
+                        profile: Profile::DeepSeek,
+                        thinking,
+                        retry_policy: retry_policy.clone(),
+                        models: None,
+                        default_context_window: None,
+                    };
+                    let model = model.unwrap_or_else(|| DEFAULT_DEEPSEEK_MODEL.to_owned());
+                    (Provider::DeepSeek(config), model)
+                }
+                "openai" => {
+                    let base_url = var("OPENAI_BASE_URL").ok_or(
                     "OPENAI_BASE_URL is not set. It is the server's URL before /chat/completions, for example:\n  \
                      OpenAI:   https://api.openai.com/v1\n  \
                      DeepSeek: https://api.deepseek.com\n  \
                      Ollama:   http://localhost:11434/v1",
                 )?;
-                // Each OpenAI-compatible server has its own models, so there
-                // is no default that would work everywhere.
-                let model = model.ok_or(
+                    // Each OpenAI-compatible server has its own models, so there
+                    // is no default that would work everywhere.
+                    let model = model.ok_or(
                     "KARAKA_MODEL is not set. The openai provider has no default model, so name the one the server should run.",
                 )?;
-                let config = OpenAiConfig {
-                    route,
-                    base_url,
-                    api_key: var("OPENAI_API_KEY"),
-                    default_effort: None,
-                    thinking: None,
-                    max_tokens_field: Default::default(),
-                    system_messages_in_history: false,
-                    retry_policy: retry_policy.clone(),
-                    // The one model this setup names is the one the route
-                    // serves, as a dsh route lists its models. pi-ai's
-                    // catalog still sizes it when it knows it; otherwise it
-                    // gets pi-ai's guess, 262,144.
-                    models: vec![ModelEntry::new(model.clone())],
-                    default_context_window: None,
-                };
-                (Provider::OpenAi(config), model)
-            }
-            other => {
-                return Err(format!(
-                    "KARAKA_PROVIDER is \"{other}\", but it must be \"anthropic\", \"deepseek\" or \"openai\""
-                ));
-            }
+                    let config = OpenAiConfig {
+                        route,
+                        base_url,
+                        api_key: var("OPENAI_API_KEY"),
+                        default_effort: None,
+                        thinking: None,
+                        max_tokens_field: Default::default(),
+                        system_messages_in_history: false,
+                        retry_policy: retry_policy.clone(),
+                        // The one model this setup names is the one the route
+                        // serves, as a dsh route lists its models. pi-ai's
+                        // catalog still sizes it when it knows it; otherwise it
+                        // gets pi-ai's guess, 262,144.
+                        models: vec![ModelEntry::new(model.clone())],
+                        default_context_window: None,
+                    };
+                    (Provider::OpenAi(config), model)
+                }
+                other => {
+                    return Err(format!(
+                        "KARAKA_PROVIDER is \"{other}\", but it must be \"anthropic\", \"deepseek\" or \"openai\""
+                    ));
+                }
+            };
+            (provider, model, Vec::new(), Vec::new())
         };
 
         let max_tokens = match var("KARAKA_MAX_TOKENS") {
@@ -322,6 +443,9 @@ impl Config {
             preset: var("KARAKA_PRESET"),
             plugins: var("KARAKA_PLUGINS").map(PathBuf::from),
             owner,
+            more_providers,
+            missing_credentials,
+            global,
         })
     }
 }
@@ -546,9 +670,7 @@ mod tests {
     fn the_plugins_are_the_registry_and_the_provider() {
         let config = config(&[("ANTHROPIC_API_KEY", "k"), ("KARAKA_ROUTE", "team")])
             .expect("the config reads");
-        let names: Vec<String> = config
-            .provider
-            .plugins(false)
+        let names: Vec<String> = super::model_plugins(config.provider, Vec::new(), &[], false)
             .iter()
             .map(|plugin| plugin.name().to_owned())
             .collect();
@@ -710,9 +832,7 @@ mod tests {
     fn the_deepseek_plugin_is_named_after_its_route() {
         let config = config(&[("KARAKA_PROVIDER", "deepseek"), ("DEEPSEEK_API_KEY", "k")])
             .expect("the config reads");
-        let names: Vec<String> = config
-            .provider
-            .plugins(false)
+        let names: Vec<String> = super::model_plugins(config.provider, Vec::new(), &[], false)
             .iter()
             .map(|plugin| plugin.name().to_owned())
             .collect();

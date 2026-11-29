@@ -78,7 +78,6 @@ fn effort_name(effort: Effort) -> &'static str {
         Effort::Max => "max",
     }
 }
-use crate::plugins::GlobalPlugins;
 use crate::questions::{Lines, TerminalAnswerer, TerminalApprover};
 
 /// The session a chat runs in, unless `KARAKA_SESSION` names another.
@@ -124,7 +123,7 @@ const SHORT_RESULT: usize = 80;
 /// A presets or plugins file that doesn't read or fit, or both stores
 /// asked for.
 pub fn loop_plugins(
-    config: Config,
+    mut config: Config,
     approvals: &Approvals,
     mode: Mode,
 ) -> Result<(Vec<Box<dyn DynPlugin>>, Storage), String> {
@@ -138,10 +137,7 @@ pub fn loop_plugins(
         )?),
         None => None,
     };
-    let mut global = match &config.plugins {
-        Some(path) => crate::plugins::load(path)?,
-        None => GlobalPlugins::default(),
-    };
+    let mut global = std::mem::take(&mut config.global);
     if let (Some((_, at)), Some(sessions)) = (&global.postgres, &config.sessions) {
         return Err(format!(
             "{at}: keeps the sessions in Postgres, so KARAKA_SESSIONS ({}) must not be set too",
@@ -194,7 +190,12 @@ pub fn loop_plugins(
         .mounted()
         .is_some();
     let session_log = std::mem::take(&mut global.session_log).mounted();
-    let mut plugins: Vec<Box<dyn DynPlugin>> = config.provider.plugins(extensions);
+    let mut plugins: Vec<Box<dyn DynPlugin>> = crate::config::model_plugins(
+        config.provider,
+        config.more_providers,
+        &config.missing_credentials,
+        extensions,
+    );
     if extensions {
         plugins.push(Box::new(
             DeepSeekLlmApiExtensionsPlugin::new()

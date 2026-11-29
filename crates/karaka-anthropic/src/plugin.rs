@@ -7,7 +7,8 @@ use std::sync::Arc;
 use karaka_deepseek_llm_api_extensions::DeepSeekLlmApiExtensions;
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
 use karaka_model::{
-    Effort, ModelEntry, ModelRegistry, RegistryError, RetryPolicyConfig, RouteModels,
+    Effort, MissingCredential, Model, ModelEntry, ModelRegistry, RegistryError, RetryPolicyConfig,
+    RouteModels,
 };
 use serde::Deserialize;
 
@@ -126,6 +127,7 @@ impl fmt::Debug for AnthropicConfig {
 pub struct AnthropicPlugin {
     config: AnthropicConfig,
     extensions: bool,
+    missing_credential: Option<String>,
 }
 
 impl AnthropicPlugin {
@@ -133,7 +135,18 @@ impl AnthropicPlugin {
         Self {
             config,
             extensions: false,
+            missing_credential: None,
         }
+    }
+
+    /// Registers the route, but refuses each call with `message` before
+    /// anything is sent: its credential isn't configured, and `api_key`
+    /// is never used. dsh's adapters resolve the key per request and fail
+    /// the request that finds none (`llm-deepseek-api-key/src/index.ts:19-34`).
+    #[must_use]
+    pub fn with_missing_credential(mut self, message: impl Into<String>) -> Self {
+        self.missing_credential = Some(message.into());
+        self
     }
 
     /// Sends the DeepSeek request-extension registry's fields with every
@@ -290,8 +303,12 @@ impl Plugin for AnthropicPlugin {
         };
         // An empty or taken route fails here. Its error becomes this
         // plugin's setup error, which the runtime reports by plugin name.
+        let model: Arc<dyn Model> = match &self.missing_credential {
+            Some(message) => Arc::new(MissingCredential::new(Arc::new(model), message.clone())),
+            None => Arc::new(model),
+        };
         ctx.get::<ModelRegistry>()
-            .register(self.config.route.clone(), Arc::new(model))?;
+            .register(self.config.route.clone(), model)?;
         Ok(())
     }
 }

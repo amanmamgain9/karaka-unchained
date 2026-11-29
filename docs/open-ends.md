@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after the tool-todo row, the ask-user preset row and the owner variables.
+Last updated 2026-11-29, after model providers step 1: the `llm-deepseek` row.
 
 ## Needs you
 
@@ -596,11 +596,16 @@ From Play This Life's plugin list:
   and the profile's `KARAKA_SYSTEM_PROMPT`; the binary reads
   `KARAKA_EFFORT`, one `KARAKA_MAX_TOKENS` and `KARAKA_SYSTEM`.
   (Credentials, step A: the gap list)
-- **One model provider per process.** `KARAKA_PROVIDER` picks one route;
-  dsh mounts several adapters side by side (Play This Life's file has
-  `llm-deepseek` and `llm-pi-ai`'s `anthropic`), and `agent-default-model`
-  picks the default route. A plan for provider rows in `KARAKA_PLUGINS`
-  is proposed, not built. (The gap list: model providers)
+- **Model providers, steps 2 and 3.** The `llm-deepseek` row is built
+  (step 1). Still to come: the `llm-pi-ai` row, whose `providers` become
+  Anthropic or OpenAI-compatible routes beside it (step 2), and the
+  `agent-default-model` row, which picks the default route; until it,
+  the first row's route is the default, with `KARAKA_MODEL` or the
+  route's own model (step 3). (Model providers, step 1)
+- **The DeepSeek row's retry policy.** dsh's `retryPolicy` is camelCase
+  (`maxRetries`); Karaka's `RetryPolicyConfig` reads snake_case, so the
+  row refuses `retryPolicy` for now, with the image and file limits its
+  adapter can't honour. (Model providers, step 1)
 - **Play This Life's own global rows** that `KARAKA_PLUGINS` can't name
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,
