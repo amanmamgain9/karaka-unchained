@@ -27,6 +27,10 @@ karaka-system-prompt.workspace = true
 karaka-session-projection.workspace = true
 # Each session's token accounting, and the measurements compaction reads.
 karaka-token-meter.workspace = true
+# dsh's compaction, on the host plane as its base bundle mounts it: the
+# seam's summary-error hooks, and the basic engine with its triggers.
+karaka-compaction.workspace = true
+karaka-compaction-basic.workspace = true
 # The host's files, behind the filesystem seam.
 karaka-fs-local.workspace = true
 # Each session's working directory, shown to the model.
@@ -94,10 +98,9 @@ httpdate.workspace = true
 # `signal` for `serve`'s Ctrl-C and SIGTERM.
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "signal"] }
 
-# `ask`'s fresh `session-<uuid>`, from the system's random source.
-ring = "0.17"
-
 [dev-dependencies]
+# The browser-auth tests sign their own tokens.
+ring = "0.17"
 tokio = { workspace = true, features = ["rt", "net", "io-util", "time"] }
 # The Postgres tests set up a database of their own, and put TLS in front
 # of it, as karaka-session-postgres's tests do; the same pinned versions.

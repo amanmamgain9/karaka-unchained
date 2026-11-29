@@ -24,7 +24,6 @@ mod browser;
 mod controller;
 mod error;
 mod hub;
-mod ids;
 mod questions;
 mod routes;
 mod state;
@@ -56,7 +55,7 @@ pub use browser::{
 pub use controller::{Address, ApplicationChats, ControllerPorts, Follow, FollowFrame};
 pub use error::{AppError, Exposed, expose};
 pub use hub::Hub;
-pub use ids::random_uuid;
+pub use karaka_session::random_uuid;
 pub use questions::{ApplicationAnswerer, Interactions};
 pub use routes::Routes;
 pub use state::{ApplicationState, application_state, fold};

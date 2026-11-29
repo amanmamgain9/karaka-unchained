@@ -23,14 +23,18 @@ karaka-session.workspace = true
 karaka-token-meter.workspace = true
 # The config is read as JSON, as dsh's row is.
 serde_json.workspace = true
-# `select!`, to stop waiting for a summary when the turn is cancelled.
-tokio = { workspace = true, features = ["macros"] }
-# Random ids for a compaction and its checkpoint, as `ask`'s session ids
-# are made.
-ring = "0.17"
+# `select!`, to stop waiting for a summary when the turn is cancelled;
+# `rt` to wait for an agent to go idle, to reset its overflow count.
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 futures-core.workspace = true
-# The plugin's test starts the ports it requires.
+# The plugin's tests start the ports it requires, and the real loop.
 karaka-session-projection.workspace = true
+karaka-agent-loop.workspace = true
+karaka-system-prompt.workspace = true
+karaka-tools.workspace = true
+karaka-retry.workspace = true
+karaka-fs-local.workspace = true
+karaka-working-directory.workspace = true

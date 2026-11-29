@@ -12,7 +12,9 @@ use serde_json::json;
 
 #[tokio::test]
 async fn the_plugin_provides_the_engine_port() {
-    let config = resolve_config(&json!({ "thresholdRatio": 0.5, "retainTokens": 10 })).unwrap();
+    let config =
+        resolve_config(&json!({ "auto": false, "thresholdRatio": 0.5, "retainTokens": 10 }))
+            .unwrap();
     let runtime = Runtime::start(vec![
         Box::new(CompactionBasicPlugin::new(config)),
         Box::new(SessionsPlugin),

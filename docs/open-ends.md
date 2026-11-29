@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after compaction step D1, the basic engine.
+Last updated 2026-11-29, after compaction step D2, compacting on its own.
 
 ## Needs you
 
@@ -168,7 +168,9 @@ Last updated 2026-11-29, after compaction step D1, the basic engine.
   user-questions and approval answerer chains, and the tool registry's
   `tools/pre-execute` gate and its `tools/execute` waterfall. Still
   missing: `tools/post-execute`, `agent/turn-stopping`. The pre-step decision has
-  no `startsRequestSeries`, which waits on compaction. (Kernel gaps;
+  no `startsRequestSeries`, which only dsh's goal round driver sets
+  (compaction starts a new series through the surface's replacement
+  count). (Kernel gaps; Compaction, step D2;
   Skills, step C)
 - **`presentAs` and `tools/result`** in the tool registry aren't ported.
   (Approvals, step B; Presets, step 1)
@@ -213,9 +215,10 @@ Last updated 2026-11-29, after compaction step D1, the basic engine.
   failed syncs and closes) are kept by the `McpClients` port
   (`lines()`), and the binary prints the warnings and errors on stderr.
   An application endpoint's lines, and a registration it skipped while
-  attaching an agent, go to its plugin's `on_log`, or nowhere.
-  (Durable sessions, parts A and B; Skills, steps A and B; Presets,
-  step 2; MCP client, steps A and B; MCP application, step A)
+  attaching an agent, go to its plugin's `on_log`, or nowhere, and so do
+  compaction-basic's, which the binary prints on stderr. (Durable
+  sessions, parts A and B; Skills, steps A and B; Presets, step 2; MCP
+  client, steps A and B; MCP application, step A; Compaction, step D2)
 
 ### The agent loop
 
@@ -444,18 +447,11 @@ Last updated 2026-11-29, after compaction step D1, the basic engine.
   `fs/edit-intent` and `fs/observed` events. Until then nothing calls
   the skill provider's `observe_host_mutation`, which dsh calls on
   `fs/observed` after a model's write or edit. (Filesystem; Skills, step B)
-- **Compaction, steps D2 and E.** The token meter (step A), the
-  `karaka-compaction` seam (step B), model capacity (step C) and
-  `karaka-compaction-basic`'s engine (step D1: config, region selection,
-  the summarizer, `compact_region` and `compact_if_needed`) are in. Still
-  to come:
-  - D2, the automatic triggers: pressure on `agent/pre-step`, overflow
-    recovery on the request-error hook with its retry count reset on
-    `assistant/message` and on idle, dsh's warnings, and the binary's
-    row, mounting `CompactionHooksPlugin` and compaction-basic with a
-    `KARAKA_PLUGINS` config; then the live check;
-  - E, `compaction-tool-result-pruner`, which compaction-basic runs first
-    on pressure and on an overflow.
+- **Compaction, step E.** The token meter (step A), the seam (step B),
+  model capacity (step C), and `karaka-compaction-basic` with its
+  automatic triggers and the binary's row (steps D1 and D2) are in. Still
+  to come: E, `compaction-tool-result-pruner`, which compaction-basic runs
+  first on pressure and on an overflow.
 
   `/compact` (`command-compact`) waits on a commands layer and an agent's
   `runMaintenance`, and so does the engine's `compactNow`, which the seam
@@ -463,6 +459,12 @@ Last updated 2026-11-29, after compaction step D1, the basic engine.
   bracket of its own outside any turn, a selected-span stability check,
   and the durability flush. Image offload waits on image content, which
   Karaka's providers don't carry. (Compaction, steps A, B and D1)
+- **Compaction is mounted for the process, not per preset.** dsh's web-app
+  bundle turns the host's `compaction-basic` row off and mounts one per
+  preset (`bundle/web-app/presets/*.patch.yml`, the `compaction` group).
+  Karaka mounts one for every command, configured by the
+  `KARAKA_PLUGINS` row; a preset can't carry or configure its own yet.
+  (Compaction, step D2)
 - **Compaction prices where the agent routes, not the latest header.**
   dsh takes the compaction target, the one its policy and window are
   looked up for, from the latest `request/header`, which names the route.
@@ -470,7 +472,8 @@ Last updated 2026-11-29, after compaction step D1, the basic engine.
   (`Agent::request_target`). The two differ only when the selection
   changed since the last request. The summary call also carries none of
   dsh's `sessionId`, `toolHistory` or `purpose: compaction`, which
-  Karaka's `Request` has no field for. (Compaction, step D1)
+  Karaka's `Request` has no field for. The overflow cap is looked up for
+  the same target. (Compaction, steps D1 and D2)
 - **Model info is two numbers.** A route states a model's context window
   and default output limit. dsh's model info also names the model and
   carries its input modalities, its reasoning levels and default effort,

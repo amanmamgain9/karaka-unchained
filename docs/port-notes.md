@@ -6926,3 +6926,124 @@ steps and on a context overflow, and the binary's row.
 None for D1: nothing calls the engine on its own yet. D2's check is a
 real DeepSeek chat that crosses a deliberately low threshold, compacts,
 and still recalls an early fact through the summary.
+
+## Compaction, step D2: compacting on its own, and the binary's row
+
+D2 finishes `karaka-compaction-basic`: the automatic triggers dsh
+registers with `auto` on (`_registerAutomaticCompaction`,
+`compaction-basic/src/index.ts:148-235`), and the binary mounting it as
+dsh's base bundle does.
+
+### What was ported
+
+- **Pressure before each step** (`auto.rs`, `PressureListener`, on the
+  loop's `PreStepHooks`):
+  - unless the step is already cancelled, the engine compacts if the
+    latest request's pressure reached the threshold, then the chain goes
+    on, whatever happened;
+  - a compaction that landed is said: `compaction (step pressure):
+    shadowed N surface nodes (seqs a-b, ~T tokens)`;
+  - a failure is warned about, `step compaction failed: <why>; continuing
+    the turn`; a policy a target's window can't hold, once per target.
+- **Overflow recovery** (`OverflowHandler`, on the `RequestErrorHooks`):
+  - only for `CONTEXT_WINDOW_EXCEEDED`, with a routed request, a live
+    turn, and retries left under the target's `maxOverflowRetries`;
+  - the engine forces one reduction, and the request is retried only if
+    the surface was actually replaced; a reduction that landed before a
+    later failure still retries;
+  - otherwise the rest of the chain decides, once, with dsh's warnings:
+    `context-overflow compaction failed: <why>; preserving the original
+    request error`, or `cancellation prevents retry`.
+- **The retry count starts again** when an answer lands, from a session
+  listener on `assistant/message`, and when the agent goes idle.
+- **The plugin:** with `auto` on, `CompactionBasicPlugin` requires the
+  hook ports, registers both triggers and the listener, and sends its
+  lines to `on_log`. `with_summarizer` gives it a summarizer of one's own,
+  dsh's subclass hook.
+- **`RequestError` carries the agent**, as dsh's `agent/request-error`
+  payload does. The loop passes the step's agent; the two hand-built
+  payloads in tests got a stub. A lookup through `dyn Agents` was the
+  alternative, but `open` would make an agent where none exists, and
+  dsh's handler works on the agent it is given.
+- **The binary** mounts `CompactionHooksPlugin` and compaction-basic for
+  every command, with dsh's defaults, as `bundle/base/cordis.patch.yml:351`
+  mounts it with no config. A `compaction-basic` row in `KARAKA_PLUGINS`
+  (or `@deepseek-ai/dsh-compaction-basic`) gives its config, checked when
+  the file is read; `disabled: true` turns it off; a second row is
+  refused. Its lines, the compactions and the warnings, go to stderr as
+  `karaka: …`.
+- **One UUID helper.** The three copies (the binary's `ask` ids, the HTTP
+  transport's ids, compaction's ids) are now `karaka_session::random_uuid`
+  and `try_random_uuid`. `karaka-session` is the lowest crate all three
+  already depend on, and it is where the ids belong: dsh makes session,
+  message and compaction ids with `randomUUID`, and Karaka's session and
+  message types live there. `karaka-kernel` has no dependencies by
+  design, and `karaka-model` is kept small. `ask` still fails with
+  `couldn't generate a session id`; the transport and compaction still
+  panic on a broken random source. `ring` moved from the binary's
+  dependencies to its dev-dependencies, where the browser-auth tests sign
+  their tokens.
+
+### Where it differs from dsh
+
+- **Idle is the agent's `when_idle`.** dsh resets the count on an
+  `agent/status` event of `idle`. Karaka's agents have no status events,
+  so the first retry counted waits on `when_idle()` in a task of its own,
+  and clears the count when it resolves.
+- **The count is keyed by `Agent::instance`**, as dsh keys it by the agent
+  object, and dropped for a session on its `assistant/message`.
+- **The target is the agent's route** (step D1), for the overflow cap too.
+- **Compaction's info lines are printed.** The binary prints the MCP
+  servers' warnings only; a compaction is rare, and the line is the one
+  sign a chat gives that it happened, as dsh's logger shows `info`.
+- **Host plane, every command.** dsh's web-app bundle disables the host's
+  row and mounts compaction per preset. Karaka mounts it once for the
+  process; presets don't carry plugins of this kind yet.
+- **`call_model` renders the step's prompt itself**, once before its
+  attempts, rather than taking it from `step`: the agent made one argument
+  too many. Nothing else changed.
+
+### Tests
+
+- **Automatic triggers, 15** (`tests/auto.rs`, from "automatic listener
+  and loader composition", `:1675-2173`), through the hook ports:
+  - compacts before a step above the threshold, not below, and says so;
+    skips a cancelled step; warns and goes on after a failure; warns once
+    per target for a missing window or retention that reaches the
+    threshold; warns once for a route limit that leaves no budget;
+  - an overflow forced below the threshold and retried; the newest tool
+    pair kept; the rest of the chain deciding once when nothing can be
+    reduced or the summary fails; an unlisted routed model recovered; no
+    routed request delegated; the retry cap and other failures; the
+    model override's cap; a cancel during the compaction; overflow
+    retries 0 with pressure still on; `auto: false` registering nothing;
+  - Karaka's own: an answer, and going idle, each start the count again.
+- **The real loop, 5** (`tests/loop.rs`): pressure between a finished tool
+  step and the next; every checkpoint the loop lands balanced on both
+  sides (`compaction-loop-repro.spec.ts:232`, `:264`); an overflow compacted
+  and retried within its step; overflow and transient retries keeping
+  their own budgets with `karaka-retry` (`:374`, `:454`); and the working
+  directory shown again after compaction shadows its snapshot
+  (`runtime-context-admission.spec.ts:41`).
+- **The binary, 2:** the row configures, disables, refuses an unknown key
+  and a second row (`plugins.rs`); and a stored DeepSeek `ask` whose next
+  run compacts its history before the step, the summary call carrying the
+  early fact, the next request the checkpoint, the log the three events
+  and the replacing checkpoint, stderr the line (`tests/cli.rs`).
+- **The UUID helper, 1** (`karaka-session`).
+- The engine's tests share their fixtures through `tests/common`.
+- Not ported: a backend reporting success without a replacement (`:1960`,
+  a mock); non-`Error` failures; disposal; the `agent/request` re-route
+  (`compaction-loop-repro.spec.ts:208`); the system-prompt pressure cases
+  (`:297`), which have no compaction in them; the pruner's (step E).
+- The workspace: 1677 passed and 1 ignored.
+
+### A live check
+
+A DeepSeek conversation of `ask` runs carried on with `--session-id`
+(scriptable, where `chat` reads one line at a time): an early fact, then
+long answers until the stored log holds a `compaction/summary`, then the
+fact asked for. The stored log then shows the bracket, the summary and the
+checkpoint replacing the span with the fact in it. The script ran
+against a local stand-in for DeepSeek before hand-back; it needs only
+`DEEPSEEK_API_KEY` to run for real.

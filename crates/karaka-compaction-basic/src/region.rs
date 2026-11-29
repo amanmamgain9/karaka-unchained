@@ -27,12 +27,12 @@ use karaka_compaction::{
 };
 use karaka_session::{
     Entry, Extra, Seq, Session, SessionEvent, SurfaceIntent, SurfaceOp, UserMessage, UserRole,
+    random_uuid,
 };
 use karaka_token_meter::{TokenMeasurement, TokenSurfaceNode};
 
 use crate::engine::BasicCompactionEngine;
 use crate::summarizer::{SummarizationInput, SummaryCall, SummaryResult, frame_summary};
-use crate::uuid::random_uuid;
 
 /// The range to compact next: from the first node after a system prompt
 /// at node 0 (or node 0 when there is none), up to the recent tail of at

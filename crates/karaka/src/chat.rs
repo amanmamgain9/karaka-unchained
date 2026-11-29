@@ -20,6 +20,10 @@ use karaka_agent_presets::AgentPresets;
 use karaka_application_run_policy::RunPolicyPlugin;
 use karaka_assessment_events::AssessmentEventsPlugin;
 use karaka_browser_auth::BrowserAuthPlugin;
+use karaka_compaction::CompactionHooksPlugin;
+use karaka_compaction_basic::{
+    CompactionBasicPlugin, Level as CompactionLevel, ResolvedConfig as CompactionConfig,
+};
 use karaka_credentials::CredentialsPlugin;
 use karaka_fs_local::LocalFsPlugin;
 use karaka_identity::{
@@ -73,7 +77,7 @@ fn effort_name(effort: Effort) -> &'static str {
         Effort::Max => "max",
     }
 }
-use crate::plugins::GlobalPlugins;
+use crate::plugins::{CompactionRow, GlobalPlugins};
 use crate::questions::{Lines, TerminalAnswerer, TerminalApprover};
 
 /// The session a chat runs in, unless `KARAKA_SESSION` names another.
@@ -249,6 +253,22 @@ pub fn loop_plugins(
     plugins.push(Box::new(ToolSkillPlugin::default()));
     plugins.push(Box::new(AgentLoopPlugin::new(loop_config)));
     plugins.push(Box::new(RetryPlugin::new()));
+    // Compaction, as dsh's base bundle mounts `compaction-basic`
+    // (`bundle/base/cordis.patch.yml:351`): with dsh's defaults, or the
+    // `KARAKA_PLUGINS` row's config, and off when that row is disabled. It
+    // compacts before a step under pressure and on a context overflow, and
+    // says so on stderr, with its warnings.
+    let compaction = match std::mem::take(&mut global.compaction) {
+        CompactionRow::Default => Some(CompactionConfig::default()),
+        CompactionRow::Configured(config) => Some(config),
+        CompactionRow::Disabled => None,
+    };
+    if let Some(config) = compaction {
+        plugins.push(Box::new(CompactionHooksPlugin));
+        plugins.push(Box::new(CompactionBasicPlugin::new(config).on_log(
+            Arc::new(|_level: CompactionLevel, line: &str| eprintln!("karaka: {line}")),
+        )));
+    }
     if chat {
         plugins.push(Box::new(CurrentTimePlugin));
     }

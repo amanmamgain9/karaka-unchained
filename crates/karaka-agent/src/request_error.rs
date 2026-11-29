@@ -44,11 +44,14 @@ use std::sync::{Arc, PoisonError, RwLock};
 use karaka_model::RetryPolicy;
 use karaka_session::{Failure, Session};
 
-use crate::Cancellation;
+use crate::{Agent, Cancellation};
 
 /// One failed model request. (dsh: the `agent/request-error` payload.)
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RequestError {
+    /// The agent whose request failed, as dsh's payload carries it, for a
+    /// handler that acts for it, such as compaction's overflow recovery.
+    pub agent: Arc<dyn Agent>,
     /// The session the request was for, to read and append to. Its last
     /// event is the failed call's `assistant/attempt`.
     pub session: Session,
@@ -64,6 +67,20 @@ pub struct RequestError {
     pub retry_policy: RetryPolicy,
     /// The turn's cancel switch, for a handler that waits.
     pub cancel: Cancellation,
+}
+
+impl fmt::Debug for RequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestError")
+            .field("agent", self.agent.id())
+            .field("session", self.session.id())
+            .field("turn", &self.turn)
+            .field("step", &self.step)
+            .field("provider", &self.provider)
+            .field("failure", &self.failure)
+            .field("retry_policy", &self.retry_policy)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a handler asks for. (dsh: `RequestErrorAction`, `{ kind: 'retry' }`;
@@ -193,8 +210,34 @@ mod tests {
     };
     use crate::cancellation;
 
+    /// An agent that does nothing, for a payload's `agent`.
+    struct Idle(SessionId, crate::FrameListeners);
+
+    impl crate::Agent for Idle {
+        fn id(&self) -> &SessionId {
+            &self.0
+        }
+        fn followup(&self, _: karaka_session::UserMessage) -> Result<(), crate::InboxError> {
+            Ok(())
+        }
+        fn steer(&self, _: karaka_session::UserMessage) -> Result<(), crate::InboxError> {
+            Ok(())
+        }
+        fn inject(&self, _: karaka_session::UserMessage) -> Result<(), crate::InboxError> {
+            Ok(())
+        }
+        fn cancel(&self, _: karaka_session::CancelCause) {}
+        fn when_idle(&self) -> crate::WhenIdle<'_> {
+            Box::pin(async {})
+        }
+        fn subscribe(&self, listener: crate::FrameListener) -> crate::FrameSubscription {
+            self.1.subscribe(listener)
+        }
+    }
+
     fn error() -> RequestError {
         RequestError {
+            agent: Arc::new(Idle(SessionId::new("s"), crate::FrameListeners::new())),
             session: SessionStore::new().open_or_create(SessionId::new("s")),
             turn: 1,
             step: 1,

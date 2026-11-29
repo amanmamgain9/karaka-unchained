@@ -14,16 +14,19 @@
 //! - [`BasicCompactionEngine`]: `compact_if_needed` and `compact_region`,
 //!   the `dyn CompactionEngine` port [`CompactionBasicPlugin`] provides.
 //!
-//! The automatic triggers, between steps and on a context overflow, and the
-//! binary's row come next; `compactNow` comes with `/compact`.
+//! - [`CompactionBasicPlugin`]'s automatic triggers (`auto`): pressure
+//!   before each step, and recovery from a context overflow.
+//!
+//! `compactNow` comes with `/compact`.
 
+mod auto;
 pub mod config;
 mod engine;
 mod plugin;
 mod region;
 mod summarizer;
-mod uuid;
 
+pub use auto::{Level, Log};
 pub use config::{
     CompactSpec, ModelPolicy, ResolvedConfig, Retention, Target, TargetPolicy,
     TargetPressureConfigError, resolve_compact_spec, resolve_config, resolve_target_policy,

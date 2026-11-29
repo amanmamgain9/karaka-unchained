@@ -36,10 +36,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::controller::{Address, ApplicationChats, Follow, FollowFrame};
 use crate::error::AppError;
-use crate::ids::random_uuid;
 use crate::routes::{json_response, read_object};
 use crate::wire;
 use crate::ws::{self, Incoming, ReadError};
+use karaka_session::random_uuid;
 
 /// The application methods a browser may call. (Karaka:
 /// `APPLICATION_REMOTE_METHODS`.)

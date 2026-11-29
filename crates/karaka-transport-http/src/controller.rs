@@ -27,9 +27,9 @@ use serde_json::{Value, json};
 
 use crate::error::AppError;
 use crate::hub::{Hub, Live, Subscription};
-use crate::ids::random_uuid;
 use crate::state::application_state;
 use crate::wire::Content;
+use karaka_session::random_uuid;
 
 /// A chat and its trusted owner, and the verified browser caller when a
 /// browser asked. (Karaka: `Address`.)

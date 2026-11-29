@@ -46,7 +46,12 @@
 //! - `session-postgres` (`session-persistence-postgres`, the row's id in
 //!   Play This Life, or `@play-this-life/session-postgres`, the plugin's
 //!   package): the sessions kept in Postgres, with the plugin's config, in
-//!   place of `KARAKA_SESSIONS`.
+//!   place of `KARAKA_SESSIONS`;
+//! - `compaction-basic` (`@deepseek-ai/dsh-compaction-basic`): dsh's
+//!   compaction, with its config (`thresholdRatio`, `retainTokens` and the
+//!   rest). It is mounted without a row, with dsh's defaults, as dsh's base
+//!   bundle mounts it; a row configures it, and `disabled: true` turns it
+//!   off.
 //!
 //! Anything else, an unknown key included, fails the start with a message
 //! that says where, and so do rows that don't fit together: an endpoint
@@ -58,6 +63,7 @@ use std::sync::Arc;
 use karaka_application_run_policy::RunPolicyConfig;
 use karaka_assessment_events::AssessmentEventsConfig;
 use karaka_browser_auth::{BrowserAuthConfig, BrowserAuthentication};
+use karaka_compaction_basic::ResolvedConfig as CompactionConfig;
 use karaka_credentials::CredentialRef;
 use karaka_credentials::EnvCredentials;
 use karaka_mcp_application::{ApplicationCatalog, ApplicationConfig};
@@ -69,6 +75,18 @@ use serde_json::{Map, Value};
 use yaml_rust2::YamlLoader;
 
 use crate::presets::{boolean, json, object, string, strings};
+
+/// Compaction, as the file has it.
+#[derive(Debug, Default)]
+pub enum CompactionRow {
+    /// No row: dsh's defaults.
+    #[default]
+    Default,
+    /// A row, with its checked config.
+    Configured(CompactionConfig),
+    /// A row with `disabled: true`.
+    Disabled,
+}
 
 /// The global plugins a file asks for.
 #[derive(Debug, Default)]
@@ -93,6 +111,8 @@ pub struct GlobalPlugins {
     pub assessment_events: Option<(AssessmentEventsConfig, Option<CredentialRef>)>,
     /// The `session-postgres` row's store, and where the row is.
     pub postgres: Option<(PostgresConfig, String)>,
+    /// What the `compaction-basic` row asks for.
+    pub compaction: CompactionRow,
     /// The file, for errors that name it.
     pub at: String,
 }
@@ -129,6 +149,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
     // rows.
     let mut catalog_at: Option<String> = None;
     let mut auth_at: Option<String> = None;
+    let mut compaction_at: Option<String> = None;
     let mut endpoints_at: Vec<String> = Vec::new();
     let empty = Value::Object(Map::new());
     for (index, row) in rows.iter().enumerate() {
@@ -140,7 +161,20 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
             Some(name) => name,
             None => string(row, "id", &place)?.ok_or(format!("{place} needs a \"name\""))?,
         };
+        let compaction = matches!(
+            name.as_str(),
+            "compaction-basic" | "@deepseek-ai/dsh-compaction-basic"
+        );
+        if compaction && compaction_at.is_some() {
+            return Err(format!(
+                "{place} ({name}): only one compaction-basic row may be given"
+            ));
+        }
         if boolean(row, "disabled", &place)? == Some(true) {
+            if compaction {
+                plugins.compaction = CompactionRow::Disabled;
+                compaction_at = Some(place);
+            }
             continue;
         }
         let config = match row.get("config") {
@@ -249,6 +283,12 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 }
                 plugins.postgres = Some((PostgresConfig::from_json(config, &place)?, place));
             }
+            "compaction-basic" | "@deepseek-ai/dsh-compaction-basic" => {
+                let config = karaka_compaction_basic::resolve_config(config)
+                    .map_err(|error| format!("{place}: {error}"))?;
+                plugins.compaction = CompactionRow::Configured(config);
+                compaction_at = Some(place);
+            }
             "application-http" | "@karaka-ai/transport-http" => {
                 if transport_at.is_some() {
                     return Err(format!(
@@ -262,7 +302,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events and session-postgres"
+                     application-run-policy, assessment-events, session-postgres and compaction-basic"
                 ));
             }
         }
@@ -445,6 +485,47 @@ mod tests {
         assert_eq!(at, "plugins.yml: plugin 1 (session-persistence-postgres)");
     }
 
+    /// dsh's base bundle mounts compaction-basic with no config; a row
+    /// configures it, or turns it off.
+    #[test]
+    fn the_compaction_row_configures_or_disables_it() {
+        assert!(matches!(
+            parse("", "plugins.yml").unwrap().compaction,
+            super::CompactionRow::Default
+        ));
+        let plugins = parse(
+            "- name: compaction-basic\n  config: { thresholdRatio: 0.002, retainTokens: 400 }\n",
+            "plugins.yml",
+        )
+        .unwrap();
+        let super::CompactionRow::Configured(config) = plugins.compaction else {
+            panic!("a configured row");
+        };
+        assert_eq!(config.threshold_ratio, 0.002);
+        assert!(matches!(
+            parse("- id: compaction-basic\n  disabled: true\n", "plugins.yml")
+                .unwrap()
+                .compaction,
+            super::CompactionRow::Disabled
+        ));
+        assert_eq!(
+            parse(
+                "- name: compaction-basic\n  config: { thresholdRato: 0.5 }\n",
+                "plugins.yml"
+            )
+            .unwrap_err(),
+            "plugins.yml: plugin 1 (compaction-basic): BasicCompactionConfig: unknown key \"thresholdRato\""
+        );
+        assert_eq!(
+            parse(
+                "- name: compaction-basic\n- name: '@deepseek-ai/dsh-compaction-basic'\n",
+                "plugins.yml"
+            )
+            .unwrap_err(),
+            "plugins.yml: plugin 2 (@deepseek-ai/dsh-compaction-basic): only one compaction-basic row may be given"
+        );
+    }
+
     #[test]
     fn mistakes_are_said_with_where_they_are() {
         for (text, message) in [
@@ -452,7 +533,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events and session-postgres",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres and compaction-basic",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),

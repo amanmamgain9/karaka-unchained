@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 
 use crate::error::AppError;
 use crate::hub::Hub;
-use crate::ids::random_uuid;
+use karaka_session::random_uuid;
 
 struct Pending {
     id: String,

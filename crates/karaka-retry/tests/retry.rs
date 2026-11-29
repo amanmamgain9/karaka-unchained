@@ -672,6 +672,7 @@ async fn a_log_read_back_mid_step_keeps_counting() {
     let hooks = RequestErrorHooks::new();
     hooks.register(Arc::new(RetryHandler::new(Arc::new(|| 0.5))));
     let error = RequestError {
+        agent: Arc::new(Idle(id(), karaka_agent::FrameListeners::new())),
         session: session.clone(),
         turn: 1,
         step: 1,
@@ -703,4 +704,29 @@ async fn a_log_read_back_mid_step_keeps_counting() {
         added[1],
         json!({ "retryId": "retry-from-before", "turn": 1, "step": 1, "retry": 2 })
     );
+}
+
+/// An agent that does nothing, for a payload built by hand.
+struct Idle(karaka_session::SessionId, karaka_agent::FrameListeners);
+
+impl karaka_agent::Agent for Idle {
+    fn id(&self) -> &karaka_session::SessionId {
+        &self.0
+    }
+    fn followup(&self, _: karaka_session::UserMessage) -> Result<(), karaka_agent::InboxError> {
+        Ok(())
+    }
+    fn steer(&self, _: karaka_session::UserMessage) -> Result<(), karaka_agent::InboxError> {
+        Ok(())
+    }
+    fn inject(&self, _: karaka_session::UserMessage) -> Result<(), karaka_agent::InboxError> {
+        Ok(())
+    }
+    fn cancel(&self, _: karaka_session::CancelCause) {}
+    fn when_idle(&self) -> karaka_agent::WhenIdle<'_> {
+        Box::pin(async {})
+    }
+    fn subscribe(&self, listener: karaka_agent::FrameListener) -> karaka_agent::FrameSubscription {
+        self.1.subscribe(listener)
+    }
 }

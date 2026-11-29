@@ -20,6 +20,10 @@ serde.workspace = true
 # back the same way. dsh compares some stored values by their JSON text, such
 # as tool schemas in `request/header`, so key order can matter to it.
 serde_json = { workspace = true, features = ["preserve_order"] }
+# Random version-4 UUIDs for session, message and compaction ids
+# (`uuid.rs`), from the system's random source; the same pin the crates
+# that made their own used.
+ring = "0.17"
 
 # Only for running the async plugin test.
 [dev-dependencies]

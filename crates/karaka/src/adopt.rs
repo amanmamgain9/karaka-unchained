@@ -7,29 +7,15 @@
 use karaka_agent::Agents;
 use karaka_agent_presets::AgentPresets;
 use karaka_kernel::Runtime;
-use karaka_session::{Entry, SessionEvent, SessionHeader, SessionId};
+use karaka_session::{Entry, SessionEvent, SessionHeader, SessionId, try_random_uuid};
 use karaka_session_persistence::{DurableSessions, PersistenceError, SessionAccess};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
 
 /// A fresh identity: `session-` and a random (version 4) UUID, as dsh's
 /// `session-${randomUUID()}`.
 pub fn fresh_id() -> Result<SessionId, String> {
-    let mut bytes = [0u8; 16];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| "couldn't generate a session id".to_owned())?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(SessionId::new(format!(
-        "session-{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )))
+    let uuid = try_random_uuid().ok_or("couldn't generate a session id")?;
+    Ok(SessionId::new(format!("session-{uuid}")))
 }
 
 /// The preset a session runs under now: its header's, advanced by each

@@ -2785,6 +2785,93 @@ fn a_stored_deepseek_ask_records_the_routes_window_and_default_limit() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+// The `compaction-basic` row configures dsh's compaction, mounted for
+// every command: with a threshold the first run's history crosses, the
+// next run compacts it before its step, summarizing with the conversation's
+// model, and says so on stderr.
+#[test]
+fn a_compaction_row_compacts_a_stored_runs_history() {
+    let root = scratch("ask-compaction");
+    let work = scratch("ask-compaction-work");
+    let rows = root.join("plugins.yml");
+    std::fs::write(
+        &rows,
+        "- name: compaction-basic\n  config: { thresholdRatio: 0.001, retainTokens: 10, compactionRetries: 0 }\n",
+    )
+    .unwrap();
+    let settings = |address: SocketAddr| {
+        vec![
+            ("KARAKA_PROVIDER", "deepseek".to_owned()),
+            ("DEEPSEEK_API_KEY", "test-key".to_owned()),
+            ("DEEPSEEK_BASE_URL", format!("http://{address}/anthropic")),
+            (
+                "KARAKA_SESSIONS",
+                root.join("sessions").display().to_string(),
+            ),
+            ("KARAKA_PLUGINS", rows.display().to_string()),
+        ]
+    };
+    // The first run: nothing routed yet, so nothing to compact.
+    let (address, server) = serve(vec![streamed(DEEPSEEK_HELLO)]);
+    let question = format!(
+        "remember that my locker code is 4719. {}",
+        "Some background to keep. ".repeat(40)
+    );
+    let output = run_in(Some(&work), &["ask", &question], &settings(address), "");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    server.join().unwrap();
+    let ids = stored_ids(&root.join("sessions"));
+    assert_eq!(ids.len(), 1);
+
+    // The second: a summary call, then the step's own.
+    let (address, server) = serve(vec![streamed(DEEPSEEK_HELLO), streamed(DEEPSEEK_HELLO)]);
+    let output = run_in(
+        Some(&work),
+        &["ask", "--session-id", &ids[0], "what is my locker code?"],
+        &settings(address),
+        "",
+    );
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("karaka: compaction (step pressure): shadowed "),
+        "{stderr}"
+    );
+    let sent = server.join().unwrap();
+    assert!(
+        body(&sent[0]).contains("acting as a compaction engine"),
+        "{}",
+        body(&sent[0])
+    );
+    assert!(body(&sent[0]).contains("my locker code is 4719"));
+    assert!(
+        body(&sent[1]).contains("compacted-summary"),
+        "{}",
+        body(&sent[1])
+    );
+
+    let events = stored_events(&root.join("sessions"), &ids[0]);
+    let kinds: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event["type"].as_str())
+        .filter(|kind| kind.starts_with("compaction/"))
+        .collect();
+    assert_eq!(
+        kinds,
+        ["compaction/start", "compaction/summary", "compaction/end"]
+    );
+    let checkpoint = events
+        .iter()
+        .find(|event| {
+            event["type"] == "user/message"
+                && event["data"]["source"]["kind"] == "compact-checkpoint"
+        })
+        .expect("the checkpoint");
+    assert_eq!(checkpoint["surfaceOp"]["op"], "replace");
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
 // dsh headless's other refusals, each before the model is asked.
 #[test]
 fn a_session_id_ask_cannot_adopt_is_refused_with_dshs_words() {

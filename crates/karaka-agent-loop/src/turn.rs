@@ -293,11 +293,8 @@ impl Inner {
         cancel: &Cancel,
         caller: &Arc<dyn Agent>,
     ) -> Result<Option<TurnEndReason>, Stop> {
-        // Rendered once for the step's attempts (`agent.ts:407`).
-        let prompt =
-            render_prompt(assembly).map_err(|error| Stop::Failed(other_failure(&error)))?;
         let response = self
-            .call_model(turn, step, input, &prompt, assembly, cancel)
+            .call_model(turn, step, input, assembly, cancel, caller)
             .await?;
 
         // `karaka_model::FinishReason::Paused` says to treat a paused answer as
@@ -363,10 +360,14 @@ impl Inner {
         turn: u64,
         step: u64,
         mut input: Vec<UserMessage>,
-        prompt: &str,
         assembly: &PromptAssembly,
         cancel: &Cancel,
+        caller: &Arc<dyn Agent>,
     ) -> Result<Response, Stop> {
+        // Rendered once for the step's attempts (`agent.ts:407`).
+        let prompt =
+            render_prompt(assembly).map_err(|error| Stop::Failed(other_failure(&error)))?;
+        let prompt = prompt.as_str();
         let tools = &assembly.tools;
         loop {
             // The route's model, and what it says about the model, come
@@ -469,8 +470,15 @@ impl Inner {
                     let logged = self.session.append(attempt(turn, step, live.stream(None)));
                     live.settle(SettledAs::AssistantAttempt, logged)?;
                     drop(live);
-                    self.recover(turn, step, model.as_ref(), model_failure(&error), cancel)
-                        .await?;
+                    self.recover(
+                        turn,
+                        step,
+                        model.as_ref(),
+                        model_failure(&error),
+                        cancel,
+                        caller,
+                    )
+                    .await?;
                 }
                 // A stream that panics fails the turn under `UNKNOWN`, as one
                 // that throws does in dsh, after logging the attempt if the
@@ -518,8 +526,10 @@ impl Inner {
         model: &dyn Model,
         failure: Failure,
         cancel: &Cancel,
+        caller: &Arc<dyn Agent>,
     ) -> Result<(), Stop> {
         let error = RequestError {
+            agent: Arc::clone(caller),
             session: self.session.clone(),
             turn,
             step,
