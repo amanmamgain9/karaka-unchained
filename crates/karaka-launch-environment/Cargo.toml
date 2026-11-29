@@ -1,0 +1,10 @@
+[package]
+name = "karaka-launch-environment"
+description = "dsh's harness home and launch environment: the process environment over the project's and the home's .env files, as dsh's CLI loads them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]

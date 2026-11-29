@@ -3,10 +3,12 @@
 //! `parseSkillFile`, `readSkillText` and `findProjectRoot` in
 //! `skill-filesystem/src/index.ts`.)
 
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use karaka_fs::{AbortSignal, FileSystem, FsError, FsErrorCode, FsType};
+pub(crate) use karaka_launch_environment::{absolute, join};
+use karaka_launch_environment::{resolve_agents_home, resolve_dsh_home};
 use karaka_skill::{
     BUNDLED_SKILL_RANK, GetFuture, ListFuture, SkillCandidate, SkillDefinition,
     SkillInvocationPolicy, SkillLookupOptions, SkillProvider, SkillProviderControl,
@@ -28,8 +30,7 @@ pub const DEFAULT_WATCH_MAX_PROJECTS: usize = 128;
 
 /// The environment variables dsh reads its roots from. (dsh: `DSH_HOME`,
 /// `DSH_AGENTS_HOME` and `DSH_BUNDLED_SKILL_DIR`.)
-pub const DSH_HOME_ENV: &str = "DSH_HOME";
-pub const AGENTS_HOME_ENV: &str = "DSH_AGENTS_HOME";
+pub use karaka_launch_environment::{AGENTS_HOME_ENV, DSH_HOME_ENV};
 pub const BUNDLED_SKILL_DIR_ENV: &str = "DSH_BUNDLED_SKILL_DIR";
 
 /// The provider's settings. (dsh: `Config`, without its Chokidar tunables.)
@@ -170,15 +171,8 @@ impl FileSystemSkillProvider {
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Arc<Self>, ConfigError> {
         config.validate()?;
-        let home = env("HOME").unwrap_or_else(|| "/".into());
-        let root = |configured: Option<String>, env_name: &str, default: &str| {
-            let chosen = configured
-                .or_else(|| env(env_name).filter(|value| !value.trim().is_empty()))
-                .unwrap_or_else(|| format!("{home}/{default}"));
-            absolute(&expand_home(&chosen, &home))
-        };
-        let dsh_home = root(config.dsh_home, DSH_HOME_ENV, ".dsh");
-        let agents_home = root(config.agents_home, AGENTS_HOME_ENV, ".agents");
+        let dsh_home = resolve_dsh_home(config.dsh_home.as_deref(), &env);
+        let agents_home = resolve_agents_home(config.agents_home.as_deref(), &env);
         // The environment's bundled root is a default root: an isolated
         // provider sees only its explicit roots.
         let bundled = config.bundled_skill_dir.or_else(|| {
@@ -528,58 +522,4 @@ pub(crate) fn absent(error: &FsError) -> bool {
         error.code(),
         FsErrorCode::NotFound | FsErrorCode::NotDirectory
     )
-}
-
-/// `path` joined to `child`.
-pub(crate) fn join(path: &str, child: &str) -> String {
-    Path::new(path).join(child).to_string_lossy().into_owned()
-}
-
-/// `~`, `~/` and `~\` against `home`. (dsh: `expandHomePath`.)
-fn expand_home(path: &str, home: &str) -> String {
-    if path == "~" {
-        return home.to_owned();
-    }
-    match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
-        Some(rest) => join(home, rest),
-        None => path.to_owned(),
-    }
-}
-
-/// `path` made absolute against the process's directory, with `.` and `..`
-/// resolved by name, as Node's `path.resolve`.
-pub(crate) fn absolute(path: &str) -> String {
-    let path = Path::new(path);
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/"))
-            .join(path)
-    };
-    let mut normal = PathBuf::new();
-    for component in joined.components() {
-        match component {
-            Component::ParentDir => {
-                normal.pop();
-            }
-            Component::CurDir => {}
-            other => normal.push(other.as_os_str()),
-        }
-    }
-    normal.to_string_lossy().into_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{absolute, expand_home};
-
-    #[test]
-    fn paths_resolve_as_node_resolves_them() {
-        assert_eq!(absolute("/a/b/../c/./d"), "/a/c/d");
-        assert_eq!(absolute("/.."), "/");
-        assert_eq!(expand_home("~", "/home/u"), "/home/u");
-        assert_eq!(expand_home("~/x", "/home/u"), "/home/u/x");
-        assert_eq!(expand_home("/x/~", "/home/u"), "/x/~");
-    }
 }

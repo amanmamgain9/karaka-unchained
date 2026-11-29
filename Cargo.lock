@@ -761,6 +761,7 @@ dependencies = [
  "karaka-fs-local",
  "karaka-identity",
  "karaka-kernel",
+ "karaka-launch-environment",
  "karaka-mcp-application",
  "karaka-mcp-client",
  "karaka-model",
@@ -1038,6 +1039,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "karaka-launch-environment"
+version = "0.1.0"
+
+[[package]]
 name = "karaka-mcp-application"
 version = "0.1.0"
 dependencies = [
@@ -1258,6 +1263,7 @@ dependencies = [
  "karaka-fs",
  "karaka-fs-local",
  "karaka-kernel",
+ "karaka-launch-environment",
  "karaka-skill",
  "serde_json",
  "tokio",

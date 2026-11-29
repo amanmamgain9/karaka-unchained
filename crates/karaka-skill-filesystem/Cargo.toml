@@ -17,6 +17,8 @@ karaka-agent-presets.workspace = true
 # Roots are listed, files read and directories watched through the
 # filesystem seam, as dsh reads through `ctx.fs`.
 karaka-fs.workspace = true
+# The harness and agent homes, resolved as dsh resolves them.
+karaka-launch-environment.workspace = true
 # The frontmatter's parsed metadata.
 serde_json = { workspace = true, features = ["preserve_order"] }
 # dsh parses frontmatter with the `yaml` package, a YAML 1.2 parser; this is

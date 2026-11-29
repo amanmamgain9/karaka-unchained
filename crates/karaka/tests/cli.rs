@@ -140,8 +140,17 @@ fn run_in(cwd: Option<&Path>, args: &[&str], env: &[(&str, String)], stdin: &str
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
+    match cwd {
+        Some(cwd) => {
+            command.current_dir(cwd);
+        }
+        // The binary reads the invoking directory's `.env`, so a test run
+        // in its own directory must not find one there.
+        None => assert!(
+            !Path::new(".env").exists(),
+            "a .env in {} would be read by every test",
+            std::env::current_dir().unwrap().display()
+        ),
     }
     for name in VARIABLES {
         command.env_remove(name);
@@ -373,6 +382,68 @@ fn asks_anthropic_and_prints_the_answer() {
             .contains("\r\nanthropic-beta: thinking-binding-controls-2026-08-01\r\n"),
         "{head}"
     );
+}
+
+/// The key can come from the invoking directory's `.env` or the harness
+/// home's, below the inherited environment, as dsh's CLI layers them.
+#[test]
+fn the_env_files_supply_what_the_environment_lacks() {
+    let sent_key = |cwd: &Path, env: &[(&str, String)]| {
+        let (address, server) = serve_once(streamed(ANTHROPIC_HELLO));
+        let mut env = env.to_vec();
+        env.push(("ANTHROPIC_BASE_URL", format!("http://{address}")));
+        let output = run_in(Some(cwd), &["ask", "hi"], &env, "");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let sent = server.join().expect("the server ran");
+        let head = sent
+            .split_once("\r\n\r\n")
+            .expect("headers")
+            .0
+            .to_lowercase();
+        head.lines()
+            .find_map(|line| line.strip_prefix("x-api-key: ").map(str::to_owned))
+            .expect("a key was sent")
+    };
+    let project = scratch("dotenv-project");
+    let home = scratch("dotenv-home");
+    std::fs::write(home.join(".env"), "ANTHROPIC_API_KEY=from-home\n").unwrap();
+    let in_home = [("DSH_HOME", home.display().to_string())];
+    assert_eq!(sent_key(&project, &in_home), "from-home");
+    std::fs::write(project.join(".env"), "ANTHROPIC_API_KEY=from-project\n").unwrap();
+    assert_eq!(sent_key(&project, &in_home), "from-project");
+    let exported = [
+        in_home[0].clone(),
+        ("ANTHROPIC_API_KEY", "exported".to_owned()),
+    ];
+    assert_eq!(sent_key(&project, &exported), "exported");
+    let _ = std::fs::remove_dir_all(project);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// A `.env` that sets what only the launcher may set stops the run before
+/// anything starts.
+#[test]
+fn an_env_file_that_sets_a_bootstrap_name_refuses_the_run() {
+    let project = scratch("dotenv-refused");
+    std::fs::write(project.join(".env"), "PATH=/tmp/elsewhere\n").unwrap();
+    let output = run_in(
+        Some(&project),
+        &["ask", "hi"],
+        &[("ANTHROPIC_API_KEY", "k".into())],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let path = project.join(".env");
+    assert_eq!(
+        text(&output.stderr),
+        format!(
+            "karaka: {} sets \"PATH\", which only the launching environment may set (it decides \
+             how this process starts, where its code and instructions load from, or how it \
+             reaches the network); export PATH instead of putting it in a .env file\n",
+            path.display()
+        )
+    );
+    let _ = std::fs::remove_dir_all(project);
 }
 
 #[test]

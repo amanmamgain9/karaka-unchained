@@ -7522,3 +7522,122 @@ titles, and the batch reads the titles use.
 
 None. No command reads through these calls: Karaka's profile mounts none
 of their consumers.
+
+## Credentials, step A: the `.env` layers
+
+`credentials-local` is the last row of Karaka's TypeScript profile not
+ported (`packages/karaka/agent/cordis.patch.yml:7-8`, with no config; dsh's
+base bundle mounts it the same way, `bundle/base/cordis.patch.yml:113-126`).
+Its value comes in four layers, highest first: its own store,
+`$DSH_HOME/.credentials.yaml`; the inherited process environment; the
+invoking directory's `.env`; and the harness home's `.env`. The last
+three aren't the provider's: dsh's CLI reads them when it starts a
+profile (`loadLayeredEnv`, `boot/app-boot/src/index.ts:136-259`, called
+from `apps/cli/src/bin.ts:36`), and the provider reads them from that
+snapshot. This step ports that launcher half.
+
+### Steps
+
+- **A (this one):** the harness home and the `.env` layers, which the
+  binary reads before it starts a run.
+- **B:** the store, read with dsh's checks, and `resolve`/`describe` in
+  dsh's order with each layer's source; the model keys and server-auth's
+  references resolved through it.
+- **C, when something writes credentials:** `set`/`unset`, the records'
+  writes, the cross-process lock and atomic `0600` write, and the
+  watcher. dsh's writer is its Models page; Karaka's profile has none.
+
+### What reads credentials in what is ported
+
+- **The model keys:** `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY` and
+  `OPENAI_API_KEY`, read from the environment once at start
+  (`karaka/src/config.rs:124,173,224`). dsh's adapters resolve their
+  `apiKeyEnv` through `ctx.credentials` on each request
+  (`llm-deepseek-api-key/src/index.ts:19-34`, `llm-pi-ai/src/index.ts:190-210`).
+- **server-auth:** each application's `chatCredential` and
+  `toolCredential`, through the `Credentials` port (`EnvCredentials`, the
+  environment only), as Karaka's `server-auth` resolves them through
+  `ctx.credentials` (`packages/karaka/server-auth/src/index.ts:107,123`);
+  `mcp-application` sends the tool credential it resolves.
+- **The stand-ins** for Play This Life's service tokens
+  (`ServiceCredentials`, `usageCredential`, `serviceCredential`), also
+  through the port.
+- **Not through credentials:** browser-auth's public keys and the
+  assessment events' key are config values (Play This Life's file fills
+  them from `!!js` environment reads); Postgres reads its URL variable
+  directly (`session-postgres`'s `urlEnvironment`), as Play This Life's
+  plugin does.
+
+After this step all of these see a `.env` value, because the launcher
+copies the files' values into the process environment, as dsh's does.
+Until B, a value from a `.env` reports the source `env`, where dsh's
+provider would say `project-env` or `user-env`.
+
+### What was ported
+
+- **`karaka-launch-environment`**, a new crate with no dependencies:
+  - **The homes** (`home.rs`, dsh's `home-paths`): `resolve_dsh_home` and
+    `resolve_agents_home` (configured, else the variable unless blank,
+    else `~/.dsh` or `~/.agents`), `expand_home` and `absolute`. They
+    moved here from `karaka-skill-filesystem`, which now uses them, so
+    there is one copy.
+  - **`parse_env`** (`dotenv.rs`): Node's `util.parseEnv`, which dsh's
+    CLI uses: `\r` dropped, blank and `#` lines skipped, `export `
+    stripped, double quotes with `\n` expanded, single quotes and
+    backticks kept as written, each spanning lines; unquoted values cut
+    at `#` and trimmed; a later key replacing an earlier one in place.
+  - **The snapshot** (`layered.rs`, dsh's `createLaunchEnvironmentSnapshot`
+    and `loadLayeredEnv`): `get` and `get_from` by source (`process`,
+    `project-env`, `user-env`), each file value with its path. Both
+    files are read and checked before either is used; one that sets a
+    bootstrap-only name (dsh's 49 names and four prefixes, in any case)
+    refuses the launch in dsh's words, except a proxy in the home's own
+    file; one that can't be read is warned about (`failed to load .env:
+    …`) and skipped; an absent one is skipped quietly; a home that is
+    the invoking directory is read once, as the project's.
+- **The binary** (`main.rs`): `main` is no longer `#[tokio::main]`. It
+  parses the command line, then, for `ask`, `chat` and `serve`, loads
+  the layers and sets the files' values in the process environment where
+  it has none, while it is the process's only thread (the one `unsafe`:
+  `std::env::set_var`), and only then starts the runtime.
+  `provision-postgres` doesn't read them: dsh reads them only for a
+  profile run.
+
+### Departures, with reasons
+
+- **The parser is Node's, recalled.** It can't be diffed against Node
+  here; the open end asks for one check of its edge cases.
+- **An unreadable file's warning** carries Rust's I/O error text, not
+  Node's `String(error)`.
+- **The harness home is `DSH_HOME`, else `~/.dsh`**, as dsh resolves it;
+  Karaka's TypeScript CLI sets `DSH_HOME` to `KARAKA_HOME` or
+  `<project>/.karaka` (`packages/karaka/agent/src/bin.ts:23-28`). Kept as
+  an open end with the setting that matches it.
+- **Names are exact**, as on POSIX; dsh folds them on Windows.
+
+### Tests
+
+- **The launch environment, 12** (`karaka-launch-environment/tests/`):
+  dsh's `loadLayeredEnv` cases: user under project under inherited, and
+  what the process gains; each bootstrap case refused before anything
+  applies; the home's proxy below an exported one, and the home still
+  refusing a CA path; the project's proxy naming the home file as the way
+  out, and the plain remedy; a home that is the invoking directory; each
+  value's layer and path; an unreadable layer warned about and an absent
+  one not. The parser's plain lines, comments and `export`; quotes;
+  malformed lines and a later key. The homes' resolution, and the path
+  helpers moved from skill-filesystem.
+- **The binary, 2** (`tests/cli.rs`): a key from the home's `.env`, then
+  the project's over it, then an exported one over both, each sent to a
+  stand-in Anthropic; a `.env` that sets `PATH` stops the run with dsh's
+  message.
+- The CLI tests' harness now refuses to run when a `.env` sits in the
+  test's own directory, so no test reads a real one; every run's
+  `DSH_HOME` was already a directory that doesn't exist.
+- The workspace: 1760 passed and 1 ignored.
+
+### A live check
+
+None is needed beyond the CLI tests, which run the binary against
+stand-ins with `.env` files in temporary directories. A real run must not
+point at a real `.env` or `~/.dsh` for a check.

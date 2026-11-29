@@ -228,13 +228,17 @@ Settings come from the environment:
                       no KARAKA_EFFORT
   OPENAI_BASE_URL     needed for openai, such as https://api.openai.com/v1
   OPENAI_API_KEY      for openai (optional)
-  DSH_HOME            where ~/.dsh is: its skills are DSH_HOME/skills
+  DSH_HOME            where ~/.dsh is: its skills are DSH_HOME/skills,
+                      and ask, chat and serve read DSH_HOME/.env
                       (optional)
   DSH_AGENTS_HOME     where ~/.agents is: its skills are
                       DSH_AGENTS_HOME/skills (optional)
   DSH_BUNDLED_SKILL_DIR
                       one more directory of skills, after the others
                       (optional)
+
+ask, chat and serve read ./.env, then DSH_HOME/.env, for whatever the
+environment doesn't set; neither may set PATH, DSH_* and the like.
 ";
 
 /// What the command line asks for.
@@ -340,24 +344,13 @@ fn options(mut args: &[String]) -> Result<(Options, &[String]), String> {
     Ok((parsed, args))
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     // `args_os`, because `args` panics on an argument that isn't UTF-8.
     let args: Result<Vec<String>, OsString> = std::env::args_os()
         .skip(1)
         .map(OsString::into_string)
         .collect();
-    let result = match args.map(|args| parse_args(&args)) {
-        Ok(Command::Ask(question, options)) => ask(Some(question), options).await,
-        Ok(Command::AskFromStdin(options)) => ask(None, options).await,
-        Ok(Command::Chat(options)) => match Config::from_env(|name| std::env::var(name).ok()) {
-            Ok(config) => chat::chat(config, options).await,
-            Err(message) => Err(message),
-        },
-        Ok(Command::Serve(options)) => serve(options).await,
-        Ok(Command::ProvisionPostgres(destination)) => {
-            return provision_postgres(destination).await;
-        }
+    let command = match args.map(|args| parse_args(&args)) {
         Ok(Command::Invalid(message)) => {
             eprintln!("karaka: {message}");
             eprint!("{USAGE}");
@@ -367,6 +360,69 @@ async fn main() -> ExitCode {
             eprint!("{USAGE}");
             return ExitCode::from(2);
         }
+        Ok(command) => command,
+    };
+    // A run reads the `.env` layers first, as dsh's CLI does for a profile
+    // run (`apps/cli/src/bin.ts:36`), while this is the process's only
+    // thread.
+    if !matches!(command, Command::ProvisionPostgres(_))
+        && let Err(message) = load_launch_environment()
+    {
+        eprintln!("karaka: {message}");
+        return ExitCode::FAILURE;
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("karaka: couldn't start the async runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(run(command))
+}
+
+/// The process environment over the invoking directory's `.env` over the
+/// harness home's, with the files' values set in the process environment
+/// where it has none. (dsh: `loadLayeredEnv`.)
+fn load_launch_environment() -> Result<karaka_launch_environment::LaunchEnvironment, String> {
+    let lookup = |name: &str| std::env::var(name).ok();
+    let home = karaka_launch_environment::resolve_dsh_home(None, &lookup);
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("couldn't read the working directory: {error}"))?;
+    let inherited = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    let environment = karaka_launch_environment::load_layered(
+        &cwd.to_string_lossy(),
+        &home,
+        inherited,
+        &mut |line| eprintln!("karaka: {line}"),
+    )
+    .map_err(|error| error.to_string())?;
+    for (name, value) in environment.materialize() {
+        // SAFETY: called from `main` before the async runtime starts, while
+        // this is the process's only thread, so nothing reads the
+        // environment concurrently.
+        unsafe { std::env::set_var(name, value) };
+    }
+    Ok(environment)
+}
+
+async fn run(command: Command) -> ExitCode {
+    let result = match command {
+        Command::Ask(question, options) => ask(Some(question), options).await,
+        Command::AskFromStdin(options) => ask(None, options).await,
+        Command::Chat(options) => match Config::from_env(|name| std::env::var(name).ok()) {
+            Ok(config) => chat::chat(config, options).await,
+            Err(message) => Err(message),
+        },
+        Command::Serve(options) => serve(options).await,
+        Command::ProvisionPostgres(destination) => {
+            return provision_postgres(destination).await;
+        }
+        Command::Usage | Command::Invalid(_) => unreachable!("handled before the runtime"),
     };
 
     match result {

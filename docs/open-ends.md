@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after session query step B: traces, `readEvent`, filters and titles.
+Last updated 2026-11-29, after credentials-local step A: the `.env` layers.
 
 ## Needs you
 
@@ -48,6 +48,17 @@ Last updated 2026-11-29, after session query step B: traces, `readEvent`, filter
 
 ## Small fixes in what is built
 
+- **The `.env` parser is unchecked against Node.** `parse_env` follows
+  Node's `util.parseEnv` (`Dotenv::ParseContent`), which dsh's CLI uses,
+  as recalled from Node's source: Karaka can't run Node here. Plain
+  `KEY=value` lines, comments, `export` and quotes are tested; the edge
+  cases (which characters a trim takes, unclosed quotes, `\n` in double
+  quotes) are worth one diff against `node -e 'util.parseEnv(…)'` on
+  Node 22.19 and 24. (Credentials, step A)
+- **`tool-todo` can't be configured.** The binary mounts it with
+  `allowParallelInProgress: true`, as dsh's bundles do; Play This Life's
+  file sets `false`, which no row or variable can say yet. (Credentials,
+  step A: the gap list)
 - **Endpoints settle before presets only by plugin order.** Nothing
   requires an application endpoint, so the kernel doesn't hold the
   presets for it. They start after it only because the list puts them
@@ -565,9 +576,35 @@ Last updated 2026-11-29, after session query step B: traces, `readEvent`, filter
 
 From Play This Life's plugin list:
 
-- **Models and storage:** `credentials-local` (its store and `.env`
-  layers; the process environment is `karaka-credentials`).
-- **The rest:** `mcp-resources`, `agent-tool-presentation`.
+- **`credentials-local`, step B:** the store,
+  `$DSH_HOME/.credentials.yaml`, read with dsh's checks (version 1,
+  `refs` and `records`, owner-only mode), and resolution in dsh's order:
+  the store, then the process environment, then the project's and the
+  home's `.env`, each reporting its source. The model keys, which the
+  binary reads from the environment once at start, and server-auth's
+  references would resolve through it, as dsh's adapters resolve
+  `apiKeyEnv` per request. (Credentials, step A)
+- **`credentials-local`, step C, when something writes credentials:**
+  `set`, `unset` and the records' `modifyRecord` and `deleteRecord`,
+  which patch the YAML keeping comments, under a cross-process lock, with
+  an atomic `0600` write; and the watcher that reloads external edits.
+  dsh's writer is its Models page and settings controller, neither
+  ported. (Credentials, step A)
+- **Karaka's TypeScript CLI moves the harness home.** It runs dsh with
+  `DSH_HOME` set to `KARAKA_HOME`, else `<project>/.karaka`
+  (`packages/karaka/agent/src/bin.ts:23-28`), so its home `.env`, and
+  the store step B reads, are there. The Rust binary reads `DSH_HOME` as
+  dsh does, `~/.dsh` by default; setting `DSH_HOME=<project>/.karaka`
+  matches the TypeScript CLI. (Credentials, step A)
+- **Play This Life's variables the binary names differently, or reads
+  together.** Its file reads `KARAKA_REASONING_EFFORT`,
+  `KARAKA_MAX_OUTPUT_TOKENS` (393216 for DeepSeek, 128000 for Anthropic)
+  and the profile's `KARAKA_SYSTEM_PROMPT`; the binary reads
+  `KARAKA_EFFORT`, one `KARAKA_MAX_TOKENS` and `KARAKA_SYSTEM`. And the
+  binary takes `KARAKA_APPLICATION_ID`, `KARAKA_TENANT_ID` and
+  `KARAKA_USER_ID` as one owner, all or none (`config.rs:280-306`), so an
+  environment that sets the first two for Play This Life's rows, without
+  the third, stops the start. (Credentials, step A: the gap list)
 - **Play This Life's own global rows** that `KARAKA_PLUGINS` can't name
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,
@@ -579,6 +616,19 @@ From Play This Life's plugin list:
   and computes values with `!!js` tags.
 
 Karaka's own: `session-checkpoint-policy`, `timeout-policy`.
+
+## In dsh's bundles, not in Karaka's profile
+
+Neither Karaka's TypeScript profile nor Play This Life's
+`karaka.cordis.yml` or `agents/` mounts these, so they wait on a
+deployment that wants them:
+
+- **`session-reference`**, and Karaka's owner-aware resolver over it
+  (see "Owner-aware session references"); only dsh's web-app bundle
+  mounts it. (Session query, step B)
+- **`mcp-resources`.** (MCP client)
+- **`agent-tool-presentation`**, which the tool policy's `ptc` mode
+  needs (see "The tool policy's `ptc` mode"). (Presets, step 3)
 
 ## Decided, not to do
 
