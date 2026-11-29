@@ -1227,9 +1227,11 @@ dependencies = [
 name = "karaka-session-query"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "karaka-kernel",
  "karaka-session",
  "karaka-session-persistence",
+ "regex",
  "serde_json",
  "tokio",
 ]

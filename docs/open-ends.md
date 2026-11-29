@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after session query step A: the corpus reads and `session-query-sqlite` with search off.
+Last updated 2026-11-29, after session query step B: traces, `readEvent`, filters and titles.
 
 ## Needs you
 
@@ -343,7 +343,10 @@ Last updated 2026-11-29, after session query step A: the corpus reads and `sessi
   filters dsh's session-reference candidates and refuses a reference to
   another owner's chat (`Referenced chat is not owned by this caller`).
   It extends dsh's `session-reference` resolver, which isn't ported, so
-  it waits on that. (HTTP ingress, step 2)
+  it waits on that. Neither Karaka's TypeScript profile nor Play This
+  Life's file mounts either resolver; only dsh's web-app bundle mounts
+  `session-reference` (`bundle/web-app/cordis.patch.yml:94-95`). (HTTP
+  ingress, step 2; Session query, step B)
 - **The CLI restores a stored chat to the operator's owner.** With
   `KARAKA_SESSIONS`, a chat already stored is restored to the owner the
   three variables name, as the ingress restores one once the application
@@ -456,11 +459,14 @@ Last updated 2026-11-29, after session query step A: the corpus reads and `sessi
   `searchEvents`, their cursors and the index, wait on a deployment that
   wants content search. It would add one dependency, `rusqlite` with
   `bundled`. (Session query, step A)
-- **The session query's batch reads, cache and cancellation.**
-  `projectMany` (with `persistedReadConcurrency`), the cache of cold
+- **The session query's cache and cancellation.** The cache of cold
   preparations (`preparedSessionCacheSize`) and abort signals aren't
-  ported; reads go one at a time. The titles in step B need the batch
-  reads. (Session query, step A)
+  ported: each read reads the stored log again, and a read can't be
+  cancelled. (Session query, steps A and B)
+- **Titles are read, never written.** The session query folds
+  `session/title` events, but dsh's `session-title` service, which
+  writes them (the fallback title, providers, renames), isn't ported, so
+  only a log written by dsh has one. (Session query, step B)
 - **The tool policy's `ptc` mode.** Karaka's `tool-policy` presents
   tools natively only; its `ptc` mode waits on dsh's
   `agent-tool-presentation`. (Presets, step 3)
@@ -561,11 +567,7 @@ From Play This Life's plugin list:
 
 - **Models and storage:** `credentials-local` (its store and `.env`
   layers; the process environment is `karaka-credentials`).
-- **Session query, step B:** `traceSession`, `traceEvent`, `readEvent`,
-  the filters and the titles. (Session query, step A)
-- **The rest:** `mcp-resources`, `session-reference` (and Karaka's
-  owner-aware resolver over it),
-  `agent-tool-presentation`.
+- **The rest:** `mcp-resources`, `agent-tool-presentation`.
 - **Play This Life's own global rows** that `KARAKA_PLUGINS` can't name
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,

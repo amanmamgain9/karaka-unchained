@@ -7404,3 +7404,121 @@ as before.
   titles, from `tracing.ts`, `filters.ts` and the title fold.
 - **C, when search is wanted:** the SQLite index under `startup` and
   `first-search`, its cursors and generations, with `rusqlite` (bundled).
+
+## Session query, step B: traces, `readEvent`, filters and titles
+
+The rest of the engine's exact reads (`session-query/src/index.ts`),
+which every backend inherits: the traces, `readEvent`, the filters, the
+titles, and the batch reads the titles use.
+
+### What was ported
+
+- **One fold** (`tracing.rs`, dsh's `analyzeEventLog`): the log replayed
+  once, its records classified `current`, `shadowed` or `log-only`, and
+  each replacement's shadowed nodes, from `SessionLog::
+  surface_replacements` (step A). `list_events` and `read_surface` now use
+  it too.
+- **`trace_event`** (`traceEvent`): the target's record, the replacement
+  that took it out and the chain of replacements after it, the nodes it
+  took out itself, the events it cites, and the later events citing it.
+  A seq the log lacks is refused before the fold, in dsh's words
+  (`session "x" has no event at seq N`, `SESSION_QUERY_EVENT_NOT_FOUND`).
+- **`trace_session`** (`traceSession`): from one listing, the known
+  parents outward, the descendants as a tree with each level ordered by
+  `createdAt` then id, and either the root or the first parent the corpus
+  lacks (`Lineage::Complete`/`Partial`, dsh's `complete` flag). A loop in
+  the parent chain is refused (`session lineage contains a cycle at "x"`,
+  `SESSION_QUERY_INVALID_LINEAGE`).
+- **`read_event`** (`readEvent`): the whole event and up to `before` and
+  `after` raw events around it, clamped to the log. A window wider than
+  `readWindowMax` is refused before the read (`before must be an integer
+  between 0 and 50`, `SESSION_QUERY_INVALID_WINDOW`).
+- **The filters** (`filters.rs`, `filters.ts`): `filter_sessions` over the
+  listing (id, cwd, created-at, parent, availability) and `filter_events`
+  over the event documents (seq, time, type, surface, text). A filter list
+  is ANDed and each filter's values are ORed. Ranges are checked before
+  any read; blank text is checked after it, as dsh compiles the pattern
+  only then. The text match is dsh's `compileSessionTextFilter`: trimmed,
+  split on whitespace, each word literal, joined by runs of whitespace,
+  case-insensitive. JavaScript's `\s` set is spelled out exactly, since
+  Rust's `char::is_whitespace` differs in U+0085 and U+FEFF.
+- **The event text** (`event_text`, `extractSessionEventText`): user and
+  assistant text with tool-call blocks; a tool call's name and arguments;
+  a tool result's text and its error's name and code; `todo/write`'s
+  statuses and contents; `turn/end`'s `error` and message, `aborted`,
+  `max-tokens` or `interrupted`. Everything else has none, and events
+  without text get no document (`buildSessionEventSearchDocuments`).
+- **The titles** (`title.rs`, `foldSessionTitle`): the last
+  `session/title` event's title, message seqs and source (fallback,
+  provider with its optional model, or user), with its seq and time.
+  `read_title`, `read_title_snapshot` and `read_title_snapshots`.
+- **The batch reads** (`corpus::project_many`, `projectMany`): unique ids
+  in first-seen order; live sessions projected first; one storage
+  listing for the rest; at most `persistedReadConcurrency` stored reads
+  at once (`futures-util`'s `buffered`, which keeps the order); a session
+  attached meanwhile read live; each failure kept with its session, a
+  failed listing given to every session that needed it.
+
+### What consumes these
+
+- dsh's session-reference uses only `listSessions` and `readSurface`
+  (step A). Its candidate labels come from the title and subagent
+  projections and the projection cache (`index.ts:255-266`), not from
+  `readTitle`.
+- `traceSession` serves dsh's session-controller and session-log-export;
+  `readEvent` serves ui-deliverables; the filters and titles serve the
+  experimental session-query tool. None of these is ported or mounted by
+  Karaka's TypeScript profile, so nothing in the binary calls the new
+  reads yet.
+
+### Departures, with reasons
+
+- **The filters' shapes are types.** dsh checks at run time that values
+  are arrays of strings and that kinds and values are known
+  (`materialize…Filters`); Rust's enums make those cases unwritable, so
+  only the range and text checks remain. A JSON form would bring the
+  rest back when a consumer reads filters from a request.
+- **Ranges are `f64`**, as dsh's numbers are, so its finiteness checks
+  stay; seqs, times and `createdAt` compare exactly below 2^53.
+- **A text filter too large for the `regex` crate** is refused as
+  `session text filter is too large: …`. JavaScript's `RegExp` has no such
+  limit.
+- **A malformed `session/title` event** is refused as `stored session
+  title at seq N is malformed: …` (`SESSION_QUERY_CORRUPT_SESSION`), kept
+  with its session in a batch. dsh doesn't check the event; its copy of
+  the source throws on an unknown kind (`assertNever`).
+- **`todo/write`** stays a passthrough event in Karaka, and its text is
+  read from the raw data the same way.
+- **An ignorable unknown event's `sourceEventSeqs`** counts only if it is
+  a list of seqs; dsh's `includes` would see whatever was there.
+- **Children sort by id bytes** where dsh uses `localeCompare`, as in the
+  listing.
+- **No cancellation** and **no cache of cold preparations**, as in step
+  A.
+
+### Tests
+
+- **Traces, 5** (`tests/traces.rs`): an event's replacement chain,
+  citations and derived events, and a missing seq; a session's ancestors
+  and its descendants ordered by creation, live and stored; a partial
+  lineage, a loop, and a missing target; a window clamped to the log, and
+  a missing seq; a window wider than the config refused before the read.
+- **Filters, 5** (`tests/filters.rs`): session filters ANDed and ORed
+  over live and stored sessions; bad ranges refused before a failing
+  listing is reached; text matched literally, ignoring case and spacing,
+  with surface, type and seq filters, and blank text refused only after
+  the session is found; any run of whitespace alike; the event text dsh
+  extracts.
+- **Titles, 4** (`tests/titles.rs`): the last title wins, with its source,
+  seq and time; a malformed source refused and a rename read; a batch in
+  first-seen order with duplicates dropped, a missing and a broken
+  session kept apart, one listing and one read per stored session; a
+  failed listing failing only the stored sessions.
+- The shared storage fake moved to `tests/common/mod.rs`, which now
+  counts listings and opens.
+- The workspace: 1747 passed and 1 ignored.
+
+### A live check
+
+None. No command reads through these calls: Karaka's profile mounts none
+of their consumers.

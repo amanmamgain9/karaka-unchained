@@ -12,8 +12,12 @@ karaka-session.workspace = true
 karaka-session-persistence.workspace = true
 # The plugin that puts it in a runtime.
 karaka-kernel.workspace = true
-# The row's config.
+# The row's config, and the stored titles and plugin events it reads.
 serde_json.workspace = true
+# The text filter, a literal case-insensitive match as dsh's `RegExp`.
+regex.workspace = true
+# Bounded concurrent stored reads, for the titles' batch.
+futures-util = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

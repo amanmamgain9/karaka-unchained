@@ -7,23 +7,37 @@
 //!
 //! - `observeSession` with `projectionMode: 'none'` (`observation.ts`);
 //! - the live-preferred corpus (`corpus.ts`): `listSessions`,
-//!   `readSession`, `readSurface` and `listEvents`;
+//!   `readSession`, `readSurface` and `listEvents`, and the batch reads
+//!   (`projectMany`) the titles use;
+//! - the traces and `readEvent` (`tracing.ts`, `index.ts`);
+//! - the filters (`filters.ts`) over sessions and over events' text
+//!   (`documents.ts`, `extraction.ts`);
+//! - the titles, folded from `session/title` events (`readTitle`,
+//!   `readTitleSnapshot`, `readTitleSnapshots`; dsh's `foldSessionTitle`);
 //! - `session-query-sqlite`'s config as dsh's base bundle and Karaka's
 //!   TypeScript profile mount it, `openAt: never`, under which search is
 //!   refused (`assert_search_enabled`) and SQLite is never opened.
 //!
-//! Still to port: traces, `readEvent`, filters and titles; and full-text
-//! search, its cursors, and the SQLite index it needs.
+//! Still to port: full-text search, its cursors and the SQLite index it
+//! needs; cancellation; and the cache of cold preparations.
 
 mod config;
 mod corpus;
+mod filters;
+mod title;
+mod tracing;
 
 pub use config::{
     DEFAULT_LIMIT, MAX_LIMIT, OpenAt, PERSISTED_READ_CONCURRENCY, PREPARED_SESSION_CACHE_SIZE,
     READ_WINDOW_MAX, SNIPPET_CHARS, SessionQueryConfig, resolve_config,
 };
+pub use filters::{Availability, EventFilter, Range, SessionFilter, compile_text_filter};
+pub use title::{SessionTitleModel, SessionTitleSnapshot, SessionTitleSource, fold_title};
+pub use tracing::{
+    Lineage, SessionEventDocument, SessionEventTrace, SessionLineageNode, SessionLineageTrace,
+    event_text,
+};
 
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -106,6 +120,40 @@ pub struct SessionEventRecord {
     pub event_type: String,
     pub time: Time,
     pub surface: EventSurface,
+}
+
+/// A session's title, with the header read beside it. (dsh:
+/// `SessionTitleObservation`.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionTitleObservation {
+    pub session: SessionHeader,
+    /// `None` when the log has no title.
+    pub title: Option<SessionTitleSnapshot>,
+}
+
+/// Which event to read, and how many raw events around it. (dsh:
+/// `SessionEventReadRequest`.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEventReadRequest {
+    pub session_id: SessionId,
+    pub seq: Seq,
+    /// Events before the target; none when `None`.
+    pub before: Option<u64>,
+    /// Events after it; none when `None`.
+    pub after: Option<u64>,
+}
+
+/// One whole event and the raw events around it. (dsh:
+/// `SessionEventWindow`.)
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionEventWindow {
+    pub session: SessionHeader,
+    pub inherited_event_count: u64,
+    pub target: Entry,
+    /// From `start_seq` through `end_seq`, the target among them.
+    pub events: Vec<Entry>,
+    pub start_seq: Seq,
+    pub end_seq: Seq,
 }
 
 /// Why a session can't be read. (dsh: `SessionQueryError`.)
@@ -201,7 +249,7 @@ impl SessionQuery {
         id: &SessionId,
     ) -> Result<SessionSurfaceSnapshot, SessionQueryError> {
         let loaded = self.load(id).await?;
-        let log = fold(&loaded.events)?;
+        let log = tracing::analyze(id, &loaded.events)?.log;
         let captured_through_seq = loaded.events.last().map(|entry| entry.seq);
         let events = log
             .surface_nodes()
@@ -233,35 +281,187 @@ impl SessionQuery {
         id: &SessionId,
     ) -> Result<Vec<SessionEventRecord>, SessionQueryError> {
         let loaded = self.load(id).await?;
-        let log = fold(&loaded.events)?;
-        let current: HashSet<Seq> = log.surface_nodes().iter().copied().collect();
-        let replaced_by: HashMap<Seq, Seq> = log
-            .surface_replacements()
-            .iter()
-            .flat_map(|replacement| {
-                replacement
-                    .shadowed
-                    .iter()
-                    .map(move |shadowed| (*shadowed, replacement.seq))
+        Ok(tracing::analyze(id, &loaded.events)?.records)
+    }
+
+    /// The sessions every filter accepts, newest first. (dsh:
+    /// `filterSessions`.)
+    ///
+    /// # Errors
+    ///
+    /// A `CreatedAt` range dsh refuses, before anything is read, in its
+    /// words (`session created-at filter from must be finite`,
+    /// `SESSION_QUERY_INVALID_FILTER`); and those of
+    /// [`list_sessions`](Self::list_sessions).
+    pub async fn filter_sessions(
+        &self,
+        filters: &[SessionFilter],
+    ) -> Result<Vec<SessionRecord>, SessionQueryError> {
+        filters::check_session_filters(filters)?;
+        Ok(filters::filter_sessions(
+            self.list_sessions().await?,
+            filters,
+        ))
+    }
+
+    /// One session's events that have text, with it, that every filter
+    /// accepts, in seq order. (dsh: `filterEvents`.)
+    ///
+    /// # Errors
+    ///
+    /// A `Seq` or `Time` range dsh refuses, before anything is read; those
+    /// of [`list_events`](Self::list_events); and, after the read, text
+    /// with nothing but whitespace (`session text filter must contain
+    /// non-whitespace text`, `SESSION_QUERY_INVALID_FILTER`).
+    pub async fn filter_events(
+        &self,
+        id: &SessionId,
+        filters: &[EventFilter],
+    ) -> Result<Vec<SessionEventDocument>, SessionQueryError> {
+        filters::check_event_filters(filters)?;
+        let loaded = self.load(id).await?;
+        filters::filter_events(tracing::documents(id, &loaded.events)?, filters)
+    }
+
+    /// The latest title of one session, or `None` without one. (dsh:
+    /// `readTitle`.)
+    ///
+    /// # Errors
+    ///
+    /// Those of [`read_title_snapshot`](Self::read_title_snapshot).
+    pub async fn read_title(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<SessionTitleSnapshot>, SessionQueryError> {
+        Ok(self.read_title_snapshot(id).await?.title)
+    }
+
+    /// The latest title of one session, with the header read beside it.
+    /// (dsh: `readTitleSnapshot`.)
+    ///
+    /// # Errors
+    ///
+    /// Those of the session's read (see [`list_events`](Self::list_events)),
+    /// and a malformed `session/title` event (see [`fold_title`]).
+    pub async fn read_title_snapshot(
+        &self,
+        id: &SessionId,
+    ) -> Result<SessionTitleObservation, SessionQueryError> {
+        let mut results = self.read_title_snapshots(std::slice::from_ref(id)).await;
+        results.remove(0).1
+    }
+
+    /// The titles of several sessions from one storage listing, one result
+    /// per unique id in first-seen order; a failure stays with its session.
+    /// At most `persistedReadConcurrency` stored logs are read at once.
+    /// (dsh: `readTitleSnapshots`.)
+    pub async fn read_title_snapshots(
+        &self,
+        ids: &[SessionId],
+    ) -> Vec<(
+        SessionId,
+        Result<SessionTitleObservation, SessionQueryError>,
+    )> {
+        let concurrency =
+            usize::try_from(self.config.persisted_read_concurrency).unwrap_or(usize::MAX);
+        corpus::project_many(
+            &self.store,
+            self.persistence.as_deref(),
+            ids,
+            concurrency,
+            |source| {
+                Ok(SessionTitleObservation {
+                    session: source.header.clone(),
+                    title: fold_title(&source.events)?,
+                })
+            },
+        )
+        .await
+    }
+
+    /// A session's known ancestors and descendants, from one listing. (dsh:
+    /// `traceSession`.)
+    ///
+    /// # Errors
+    ///
+    /// Those of [`list_sessions`](Self::list_sessions); a target the
+    /// corpus doesn't have (`session "x" not found`); and a parent chain
+    /// that loops (`session lineage contains a cycle at "x"`,
+    /// `SESSION_QUERY_INVALID_LINEAGE`).
+    pub async fn trace_session(
+        &self,
+        id: &SessionId,
+    ) -> Result<SessionLineageTrace, SessionQueryError> {
+        tracing::trace_session(&self.list_sessions().await?, id)
+    }
+
+    /// One event's replacements and the events it cites or that cite it.
+    /// (dsh: `traceEvent`.)
+    ///
+    /// # Errors
+    ///
+    /// Those of [`list_events`](Self::list_events), and a seq the log
+    /// doesn't have (`session "x" has no event at seq N`,
+    /// `SESSION_QUERY_EVENT_NOT_FOUND`).
+    pub async fn trace_event(
+        &self,
+        id: &SessionId,
+        seq: Seq,
+    ) -> Result<SessionEventTrace, SessionQueryError> {
+        let loaded = self.load(id).await?;
+        tracing::trace_event(id, loaded.header, &loaded.events, seq)
+    }
+
+    /// One whole event and up to `before` and `after` raw events around it.
+    /// (dsh: `readEvent`.)
+    ///
+    /// # Errors
+    ///
+    /// A window wider than `readWindowMax`, before anything is read
+    /// (`before must be an integer between 0 and 50`,
+    /// `SESSION_QUERY_INVALID_WINDOW`); those of the session's read (see
+    /// [`list_events`](Self::list_events)); and a seq the log doesn't have.
+    pub async fn read_event(
+        &self,
+        request: &SessionEventReadRequest,
+    ) -> Result<SessionEventWindow, SessionQueryError> {
+        let before = self.read_window("before", request.before)?;
+        let after = self.read_window("after", request.after)?;
+        let id = &request.session_id;
+        let seq = request.seq;
+        let loaded = self.load(id).await?;
+        let index = usize::try_from(seq.0)
+            .ok()
+            .filter(|index| {
+                loaded
+                    .events
+                    .get(*index)
+                    .is_some_and(|entry| entry.seq == seq)
             })
-            .collect();
-        Ok(log
-            .events()
-            .iter()
-            .map(|entry| SessionEventRecord {
-                session_id: id.clone(),
-                seq: entry.seq,
-                event_type: entry.event.event_type().to_owned(),
-                time: entry.time,
-                surface: if current.contains(&entry.seq) {
-                    EventSurface::Current
-                } else if replaced_by.contains_key(&entry.seq) {
-                    EventSurface::Shadowed
-                } else {
-                    EventSurface::LogOnly
-                },
-            })
-            .collect())
+            .ok_or_else(|| tracing::no_event(id, seq))?;
+        let start = index.saturating_sub(before);
+        let end = index.saturating_add(after).min(loaded.events.len() - 1);
+        Ok(SessionEventWindow {
+            session: loaded.header,
+            inherited_event_count: loaded.inherited_event_count,
+            target: loaded.events[index].clone(),
+            start_seq: loaded.events[start].seq,
+            end_seq: loaded.events[end].seq,
+            events: loaded.events[start..=end].to_vec(),
+        })
+    }
+
+    /// dsh's `_readWindow`.
+    fn read_window(&self, name: &str, value: Option<u64>) -> Result<usize, SessionQueryError> {
+        let max = self.config.read_window_max;
+        match value {
+            None => Ok(0),
+            Some(value) if value <= max => Ok(usize::try_from(value).unwrap_or(usize::MAX)),
+            Some(_) => Err(SessionQueryError {
+                message: format!("{name} must be an integer between 0 and {max}"),
+                code: "SESSION_QUERY_INVALID_WINDOW",
+            }),
+        }
     }
 
     /// Full-text search's first check. Under `openAt: never`, the only
@@ -341,14 +541,6 @@ impl SessionQuery {
             live: false,
         })
     }
-}
-
-/// The surface of `events`. (dsh: `analyzeEventLog`'s `foldSurface`.)
-fn fold(events: &[Entry]) -> Result<SessionLog, SessionQueryError> {
-    SessionLog::restore(events.iter().cloned()).map_err(|error| SessionQueryError {
-        message: format!("invalid session surface: {error}"),
-        code: "SESSION_QUERY_INVALID_SURFACE",
-    })
 }
 
 impl fmt::Debug for SessionQuery {

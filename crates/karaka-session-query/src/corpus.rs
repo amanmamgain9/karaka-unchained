@@ -3,7 +3,9 @@
 //! `session-query/src/corpus.ts`, with `readColdSessionLog` from
 //! `cold-read.ts` and `assertSessionHeadersCompatible` from `sources.ts`.)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+use futures_util::stream::{self, StreamExt};
 
 use karaka_session::{
     Entry, Session, SessionHeader, SessionId, SessionStore, interrupted_turn_closers,
@@ -93,7 +95,117 @@ pub(crate) async fn load(
     else {
         return Err(not_found(id));
     };
-    let loaded = read_cold(persistence, id)
+    let loaded = inspect_persisted(persistence, id).await?;
+    // Attached meanwhile: the live store is the fresher source.
+    if let Some(session) = store.get(id) {
+        return Ok(snapshot_live(&session));
+    }
+    check_compatible(&loaded.header, &listed.header)?;
+    Ok(loaded)
+}
+
+/// One result per unique id, in first-seen order: each session's log,
+/// borrowed by `project` only for its call, from one storage listing, with
+/// at most `concurrency` stored reads at once. A failure stays with its
+/// session. (dsh: `SessionCorpus.projectMany`.)
+pub(crate) async fn project_many<T>(
+    store: &SessionStore,
+    persistence: Option<&dyn SessionPersistence>,
+    ids: &[SessionId],
+    concurrency: usize,
+    project: impl Fn(&LogicalSession) -> Result<T, SessionQueryError>,
+) -> Vec<(SessionId, Result<T, SessionQueryError>)> {
+    let mut unique: Vec<&SessionId> = Vec::new();
+    for id in ids {
+        if !unique.contains(&id) {
+            unique.push(id);
+        }
+    }
+    let mut results: HashMap<&SessionId, Result<T, SessionQueryError>> = HashMap::new();
+    let mut unresolved: Vec<&SessionId> = Vec::new();
+    for id in &unique {
+        match store.get(id) {
+            Some(session) => {
+                results.insert(id, project(&snapshot_live(&session)));
+            }
+            None => unresolved.push(id),
+        }
+    }
+    if !unresolved.is_empty() {
+        match persistence {
+            None => {
+                for id in unresolved {
+                    results.insert(id, Err(not_found(id)));
+                }
+            }
+            Some(persistence) => match list_persisted(persistence).await {
+                Err(error) => {
+                    for id in unresolved {
+                        results.insert(id, Err(error.clone()));
+                    }
+                }
+                Ok(listed) => {
+                    let listed: HashMap<SessionId, SessionHeader> = listed
+                        .into_iter()
+                        .map(|snapshot| (snapshot.header.id.clone(), snapshot.header))
+                        .collect();
+                    let project = &project;
+                    let listed = &listed;
+                    let resolved: Vec<_> = stream::iter(unresolved.iter().copied())
+                        .map(|id| async move {
+                            let result =
+                                resolve_persisted(store, persistence, listed.get(id), id, project)
+                                    .await;
+                            (id, result)
+                        })
+                        .buffered(concurrency.max(1))
+                        .collect()
+                        .await;
+                    results.extend(resolved);
+                }
+            },
+        }
+    }
+    unique
+        .into_iter()
+        .map(|id| {
+            let result = results.remove(id).unwrap_or_else(|| Err(not_found(id)));
+            (id.clone(), result)
+        })
+        .collect()
+}
+
+/// One session [`project_many`] didn't find live: stored, if the listing
+/// has it, unless it was attached meanwhile. (dsh: `resolvePersisted`.)
+async fn resolve_persisted<T>(
+    store: &SessionStore,
+    persistence: &dyn SessionPersistence,
+    listed: Option<&SessionHeader>,
+    id: &SessionId,
+    project: &impl Fn(&LogicalSession) -> Result<T, SessionQueryError>,
+) -> Result<T, SessionQueryError> {
+    let Some(listed) = listed else {
+        // Attached since the store was asked.
+        return match store.get(id) {
+            Some(session) => project(&snapshot_live(&session)),
+            None => Err(not_found(id)),
+        };
+    };
+    let loaded = inspect_persisted(persistence, id).await?;
+    if let Some(session) = store.get(id) {
+        return project(&snapshot_live(&session));
+    }
+    check_compatible(&loaded.header, listed)?;
+    project(&loaded)
+}
+
+/// A stored log, read cold, with storage's failures in dsh's words. (dsh:
+/// `inspectPersisted`.)
+async fn inspect_persisted(
+    persistence: &dyn SessionPersistence,
+    id: &SessionId,
+) -> Result<LogicalSession, SessionQueryError> {
+    read_cold(persistence, id)
         .await
         .map_err(|error| match error {
             PersistenceError::Corruption(_) => SessionQueryError {
@@ -104,13 +216,7 @@ pub(crate) async fn load(
                 message: format!("failed to read stored session \"{id}\": {error}"),
                 code: "SESSION_QUERY_PERSISTENCE_FAILED",
             },
-        })?;
-    // Attached meanwhile: the live store is the fresher source.
-    if let Some(session) = store.get(id) {
-        return Ok(snapshot_live(&session));
-    }
-    check_compatible(&loaded.header, &listed.header)?;
-    Ok(loaded)
+        })
 }
 
 /// `session "x" not found`. (dsh: `notFound`.)
