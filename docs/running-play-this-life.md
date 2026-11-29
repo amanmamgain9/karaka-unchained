@@ -91,10 +91,11 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   binary's default is the process's directory.
 - [ ] **`approval`**: mounted by default, policy from `--approval-policy`.
   Missing: scoping it to main-agent's preset.
-- [ ] **`llm-anthropic`** (`dsh-llm-pi-ai`: `apiKeyEnv`, `reasoning`, a
-  `models` entry with `contextWindow: 1000000`): `KARAKA_PROVIDER=anthropic`
-  and `ANTHROPIC_API_KEY`, the window from the catalog. Missing:
-  `apiKeyEnv`, `models`, a second max-tokens default.
+- [x] **`llm-anthropic`** (`dsh-llm-pi-ai`: `apiKeyEnv`, `reasoning`, a
+  `models` entry with `contextWindow: 1000000` and `maxTokens`): the row
+  as written, registering `anthropic` beside `deepseek-official` (step 2
+  of model providers). Its `reasoning` and `maxTokens` are `!!js`, so
+  they need literals.
 - [ ] **`delegated-access`** (`./plugins/delegated-access/index.mjs`):
   **not ported.** Per-call tool credentials from the app's admission
   grant; the `/v1/delegated-access`, `/karaka/browser/applicationCreate`

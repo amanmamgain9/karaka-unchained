@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after model providers step 1: the `llm-deepseek` row.
+Last updated 2026-11-29, after model providers step 2: the `llm-pi-ai` row.
 
 ## Needs you
 
@@ -596,12 +596,20 @@ From Play This Life's plugin list:
   and the profile's `KARAKA_SYSTEM_PROMPT`; the binary reads
   `KARAKA_EFFORT`, one `KARAKA_MAX_TOKENS` and `KARAKA_SYSTEM`.
   (Credentials, step A: the gap list)
-- **Model providers, steps 2 and 3.** The `llm-deepseek` row is built
-  (step 1). Still to come: the `llm-pi-ai` row, whose `providers` become
-  Anthropic or OpenAI-compatible routes beside it (step 2), and the
-  `agent-default-model` row, which picks the default route; until it,
-  the first row's route is the default, with `KARAKA_MODEL` or the
-  route's own model (step 3). (Model providers, step 1)
+- **Model providers, step 3.** The `llm-deepseek` and `llm-pi-ai` rows
+  are built (steps 1 and 2). Still to come: the `agent-default-model`
+  row, which picks the default route; until it, the first row's first
+  route is the default, with `KARAKA_MODEL` or the route's own model.
+  (Model providers, steps 1 and 2)
+- **pi-ai routes Karaka can't serve.** pi-ai's `openai-responses` and its
+  other APIs (Bedrock, Vertex, Azure, the Codex and Copilot
+  subscriptions) have no Karaka adapter, so a profile using one is
+  refused; so are `compat`, `modelOverrides`, `headers`,
+  `thinkingBudgets`, the transport and image limits and `retryPolicy`,
+  and the `off` and `minimal` reasoning levels, until a deployment needs
+  them. Karaka knows pi-ai's catalog API and endpoint only for
+  `anthropic`, `deepseek` and `openai`; any other route names its `api`
+  and `baseURL`. (Model providers, step 2)
 - **The DeepSeek row's retry policy.** dsh's `retryPolicy` is camelCase
   (`maxRetries`); Karaka's `RetryPolicyConfig` reads snake_case, so the
   row refuses `retryPolicy` for now, with the image and file limits its

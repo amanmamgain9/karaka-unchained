@@ -10,6 +10,16 @@
 //!   (`id`, `contextWindow`, `maxTokens`). (dsh:
 //!   `llm/llm-deepseek-api-key/src/config.ts`, `llm/llm-deepseek/src/config.ts:91-110`.)
 //!
+//! - `llm-pi-ai` (`@deepseek-ai/dsh-llm-pi-ai`): one route per entry of
+//!   `providers`, keyed by route, served by Karaka's Anthropic adapter for
+//!   pi-ai's `anthropic-messages` and its OpenAI-compatible one for
+//!   `openai-completions`. Each takes `apiKeyEnv`, `api` (else pi-ai's
+//!   catalog's, for `anthropic` and `deepseek`), `baseURL` (else the
+//!   catalog's), `models` (`id`, `contextWindow`, `maxTokens`),
+//!   `defaultContextWindow`, `defaultMaxTokens` (Anthropic), `reasoning`,
+//!   `cacheRetention` (Anthropic) and `displayName`, which nothing shows.
+//!   (dsh: `llm/llm-pi-ai/src/config.ts:323-345`, `catalog.ts:857-986`.)
+//!
 //! A key dsh's row takes that Karaka's adapter can't honour, such as the
 //! image and file limits, is refused rather than ignored. A route's key is
 //! its `apiKeyEnv` resolved through the credentials, once, at start; a
@@ -17,8 +27,9 @@
 //! call in dsh's words, as dsh's adapter fails the request that finds no
 //! key.
 
-use karaka_anthropic::{AnthropicConfig, CacheMode, DeepSeekThinking, Profile};
+use karaka_anthropic::{AnthropicConfig, CacheMode, DeepSeekThinking, Profile, ThinkingDisplay};
 use karaka_model::{Effort, ModelEntry};
+use karaka_openai::OpenAiConfig;
 use serde_json::{Map, Value};
 
 use crate::config::Provider;
@@ -68,6 +79,9 @@ pub struct RouteRow {
     pub route: String,
     /// The credential reference its key resolves from.
     pub api_key_env: String,
+    /// Whether the row named it. An unnamed one is pi-ai's own environment
+    /// discovery: the process environment, not the credentials.
+    pub named: bool,
     pub adapter: Adapter,
     pub base_url: Option<String>,
     pub effort: Option<Effort>,
@@ -82,6 +96,11 @@ pub struct RouteRow {
 pub enum Adapter {
     /// The Anthropic crate's DeepSeek profile.
     DeepSeek { thinking: Option<DeepSeekThinking> },
+    /// The Anthropic crate's Anthropic profile, for pi-ai's
+    /// `anthropic-messages`.
+    Anthropic { cache: CacheMode },
+    /// The OpenAI-compatible crate, for pi-ai's `openai-completions`.
+    OpenAi,
 }
 
 impl RouteRow {
@@ -93,6 +112,15 @@ impl RouteRow {
         }
         match self.adapter {
             Adapter::DeepSeek { .. } => crate::config::DEFAULT_DEEPSEEK_MODEL.to_owned(),
+            Adapter::Anthropic { .. } if self.route == "anthropic" => {
+                crate::config::DEFAULT_ANTHROPIC_MODEL.to_owned()
+            }
+            Adapter::Anthropic { .. } | Adapter::OpenAi => {
+                karaka_model::installed_catalog(&self.route)
+                    .and_then(|models| models.first())
+                    .map(|(id, _)| (*id).to_owned())
+                    .unwrap_or_default()
+            }
         }
     }
 
@@ -104,8 +132,32 @@ impl RouteRow {
         credential: &dyn Fn(&str) -> Option<String>,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> (Provider, Option<String>) {
-        let key = credential(&self.api_key_env).filter(|key| !key.trim().is_empty());
-        let missing = key.is_none().then(|| self.missing_key());
+        let lookup = if self.named { credential } else { env };
+        let key = Some(self.api_key_env.as_str())
+            .filter(|name| !name.is_empty())
+            .and_then(lookup)
+            .filter(|key| !key.trim().is_empty());
+        // An OpenAI-compatible route that names no key needs none, as a
+        // local server doesn't.
+        let needs_key = self.named || !matches!(self.adapter, Adapter::OpenAi);
+        let missing = (key.is_none() && needs_key).then(|| self.missing_key());
+        if let Adapter::OpenAi = self.adapter {
+            return (
+                Provider::OpenAi(OpenAiConfig {
+                    route: self.route.clone(),
+                    base_url: self.base_url.clone().unwrap_or_default(),
+                    api_key: key.or_else(|| missing.is_some().then(|| "unset".into())),
+                    default_effort: self.effort,
+                    thinking: None,
+                    max_tokens_field: Default::default(),
+                    system_messages_in_history: false,
+                    retry_policy: None,
+                    models: self.models.clone().unwrap_or_default(),
+                    default_context_window: self.context_window,
+                }),
+                missing,
+            );
+        }
         // Never sent: the route refuses each call first.
         let api_key = key.unwrap_or_else(|| "unset".into());
         match &self.adapter {
@@ -128,6 +180,26 @@ impl RouteRow {
                 }),
                 missing,
             ),
+            Adapter::Anthropic { cache } => (
+                Provider::Anthropic(AnthropicConfig {
+                    route: self.route.clone(),
+                    api_key,
+                    base_url: self.base_url.clone(),
+                    default_max_tokens: self.max_tokens,
+                    default_effort: self.effort,
+                    // The answer printer shows reasoning, as for
+                    // `KARAKA_PROVIDER=anthropic`.
+                    thinking_display: Some(ThinkingDisplay::Summarized),
+                    cache: *cache,
+                    profile: Profile::Anthropic,
+                    thinking: None,
+                    retry_policy: None,
+                    models: self.models.clone(),
+                    default_context_window: self.context_window,
+                }),
+                missing,
+            ),
+            Adapter::OpenAi => unreachable!("built above"),
         }
     }
 
@@ -140,6 +212,20 @@ impl RouteRow {
                 "llm-deepseek: no API key for provider route \"{}\"; store {reference} through \
                  the credentials service (the store $DSH_HOME/.credentials.yaml), or export \
                  {reference} in the launching environment",
+                self.route
+            ),
+            // dsh: `llm-pi-ai/src/index.ts:205-209`.
+            _ if self.named => format!(
+                "llm-pi-ai: no credential for provider route \"{}\"; its profile resolves \
+                 {reference}, which is not set — store {reference} through the credentials \
+                 service (the store $DSH_HOME/.credentials.yaml) or export it, and remove \
+                 apiKeyEnv only if this provider should authenticate from pi-ai's own \
+                 environment discovery",
+                self.route
+            ),
+            _ => format!(
+                "llm-pi-ai: no credential for provider route \"{}\"; pi-ai's environment \
+                 discovery found no {reference}",
                 self.route
             ),
         }
@@ -209,6 +295,7 @@ pub fn deepseek(config: &Value, at: &str) -> Result<ProviderRow, String> {
         routes: vec![RouteRow {
             route: DEEPSEEK_ROUTE.into(),
             api_key_env: api_key_env(map, at, "DEEPSEEK_API_KEY")?,
+            named: true,
             adapter: Adapter::DeepSeek { thinking },
             base_url,
             effort,
@@ -217,6 +304,197 @@ pub fn deepseek(config: &Value, at: &str) -> Result<ProviderRow, String> {
             context_window: positive(map, "defaultContextWindow", at, "llm-deepseek")?,
             models: models(map, at, "llm-deepseek")?,
         }],
+    })
+}
+
+/// The keys of a pi-ai provider profile Karaka's adapters can't honour.
+/// (dsh: `profile`, `llm-pi-ai/src/config.ts:323-345`.) `compat` waits
+/// until a deployment needs it.
+const PI_AI_UNHONOURED: [&str; 13] = [
+    "modelOverrides",
+    "compat",
+    "defaultInput",
+    "headers",
+    "thinkingBudgets",
+    "transport",
+    "timeoutMs",
+    "websocketConnectTimeoutMs",
+    "streamIdleTimeoutMs",
+    "maxRequestImageBytes",
+    "requestImagePixelBudget",
+    "requestImageMaxBytes",
+    "retryPolicy",
+];
+
+const PI_AI_KEYS: [&str; 9] = [
+    "apiKeyEnv",
+    "displayName",
+    "api",
+    "baseURL",
+    "models",
+    "defaultContextWindow",
+    "defaultMaxTokens",
+    "reasoning",
+    "cacheRetention",
+];
+
+/// An `llm-pi-ai` row: a route per `providers` entry. (dsh: `Config`,
+/// `resolveProfiles` and `resolveRouteModels`.)
+///
+/// # Errors
+///
+/// A key the route's adapter can't honour, an API Karaka doesn't speak, a
+/// route the catalog doesn't describe without its `api` or `baseURL`, or a
+/// value dsh refuses, said with where the row is.
+pub fn pi_ai(config: &Value, at: &str) -> Result<ProviderRow, String> {
+    let map = object(config, at, &["providers"])?;
+    let providers = match map.get("providers") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(providers)) => providers.clone(),
+        Some(Value::Array(_)) => {
+            return Err(format!(
+                "{at}: llm-pi-ai: providers is now a dict keyed by provider route, not an array \
+                 of profiles"
+            ));
+        }
+        Some(_) => return Err(format!("{at}: \"providers\" must be a mapping")),
+    };
+    let mut routes = Vec::new();
+    for (route, profile) in &providers {
+        routes.push(pi_ai_route(route, profile, at)?);
+    }
+    Ok(ProviderRow {
+        at: at.to_owned(),
+        routes,
+    })
+}
+
+fn pi_ai_route(route: &str, profile: &Value, at: &str) -> Result<RouteRow, String> {
+    let invalid = |detail: &str| format!("{at}: llm-pi-ai: provider \"{route}\" {detail}");
+    let Value::Object(map) = profile else {
+        return Err(format!("{at}: provider \"{route}\" must be a mapping"));
+    };
+    // dsh's `rejectRemovedFields`.
+    if map.contains_key("provider") {
+        return Err(invalid(
+            "sets \"provider\", which moved to the providers dict key",
+        ));
+    }
+    if map.contains_key("maxRetries") || map.contains_key("maxRetryDelayMs") {
+        return Err(invalid(
+            "sets maxRetries or maxRetryDelayMs, which were removed; compose agent recovery \
+             with dsh-llm-retry",
+        ));
+    }
+    let place = format!("{at}: provider \"{route}\"");
+    refuse_unhonoured(map, &place, &PI_AI_UNHONOURED, "pi-ai")?;
+    let map = object(profile, &place, &PI_AI_KEYS)?;
+    // pi-ai's catalog for the routes Karaka copies it for: their API and
+    // endpoint (`providers/data/*.json`, pi-ai 1.1.0).
+    let catalog = match route {
+        "anthropic" => Some(("anthropic-messages", None)),
+        "deepseek" => Some(("openai-completions", Some("https://api.deepseek.com"))),
+        "openai" => Some(("openai-responses", Some("https://api.openai.com/v1"))),
+        _ => None,
+    };
+    let api = match string(map, "api", &place)? {
+        Some(api) => api,
+        None => match catalog {
+            Some((api, _)) => api.to_owned(),
+            None => {
+                return Err(invalid(
+                    "needs an api; the installed catalog does not describe it, so set the \
+                     route's api to the wire protocol its endpoint speaks",
+                ));
+            }
+        },
+    };
+    let base_url = string(map, "baseURL", &place)?
+        .or_else(|| catalog.and_then(|(_, url)| url).map(str::to_owned));
+    let cache = match string(map, "cacheRetention", &place)?.as_deref() {
+        None => None,
+        Some("none") => Some(CacheMode::Off),
+        Some("short") => Some(CacheMode::Short),
+        Some("long") => Some(CacheMode::Long),
+        Some(_) => {
+            return Err(format!(
+                "{place}: \"cacheRetention\" must be none, short or long"
+            ));
+        }
+    };
+    let max_tokens = positive(map, "defaultMaxTokens", &place, "llm-pi-ai")?
+        .map(|tokens| u32::try_from(tokens).unwrap_or(u32::MAX));
+    let adapter = match api.as_str() {
+        "anthropic-messages" => Adapter::Anthropic {
+            cache: cache.unwrap_or_default(),
+        },
+        "openai-completions" => {
+            for key in ["cacheRetention", "defaultMaxTokens"] {
+                if map.contains_key(key) {
+                    return Err(format!(
+                        "{place}: \"{key}\" is dsh's, but Karaka's OpenAI-compatible adapter \
+                         can't honour it; remove it"
+                    ));
+                }
+            }
+            if base_url.is_none() {
+                return Err(invalid(
+                    "needs a baseURL; the installed catalog does not describe this route",
+                ));
+            }
+            Adapter::OpenAi
+        }
+        other => {
+            return Err(invalid(&format!(
+                "uses api \"{other}\", which Karaka's adapters don't speak; they speak \
+                 anthropic-messages and openai-completions"
+            )));
+        }
+    };
+    let effort = match string(map, "reasoning", &place)?.as_deref() {
+        None => None,
+        Some("low") => Some(Effort::Low),
+        Some("medium") => Some(Effort::Medium),
+        Some("high") => Some(Effort::High),
+        Some("xhigh") => Some(Effort::XHigh),
+        Some("max") => Some(Effort::Max),
+        Some(level @ ("off" | "minimal")) => {
+            return Err(format!(
+                "{place}: reasoning \"{level}\" has no counterpart in Karaka's adapters, \
+                 whose efforts are low, medium, high, xhigh and max"
+            ));
+        }
+        Some(_) => {
+            return Err(format!(
+                "{place}: \"reasoning\" must be off, minimal, low, medium, high, xhigh or max"
+            ));
+        }
+    };
+    // pi-ai's environment discovery, when the profile names no credential
+    // (`llm-pi-ai/src/index.ts:193-198`): the provider's own variable.
+    let (api_key_env, named) = match string(map, "apiKeyEnv", &place)? {
+        Some(_) => (api_key_env(map, &place, "")?, true),
+        None => (
+            match route {
+                "anthropic" => "ANTHROPIC_API_KEY",
+                "deepseek" => "DEEPSEEK_API_KEY",
+                "openai" => "OPENAI_API_KEY",
+                _ => "",
+            }
+            .to_owned(),
+            false,
+        ),
+    };
+    Ok(RouteRow {
+        route: route.to_owned(),
+        api_key_env,
+        named,
+        adapter,
+        base_url,
+        effort,
+        max_tokens,
+        context_window: positive(map, "defaultContextWindow", &place, "llm-pi-ai")?,
+        models: models(map, &place, "llm-pi-ai")?,
     })
 }
 
@@ -307,7 +585,7 @@ fn models(
 mod tests {
     use serde_json::json;
 
-    use super::{Adapter, DEEPSEEK_ROUTE, deepseek};
+    use super::{Adapter, DEEPSEEK_ROUTE, deepseek, pi_ai};
     use crate::config::Provider;
     use karaka_anthropic::DeepSeekThinking;
     use karaka_model::Effort;
@@ -375,6 +653,102 @@ mod tests {
         assert_eq!(
             config.base_url.as_deref(),
             Some("http://127.0.0.1:1/anthropic")
+        );
+    }
+
+    #[test]
+    fn a_pi_ai_row_registers_a_route_per_provider_entry() {
+        let row = pi_ai(
+            &json!({ "providers": {
+                "anthropic": {
+                    "apiKeyEnv": "ANTHROPIC_API_KEY",
+                    "reasoning": "medium",
+                    "models": [{ "id": "claude-haiku-5-5", "contextWindow": 1000000, "maxTokens": 128000 }],
+                },
+                "local": { "api": "openai-completions", "baseURL": "http://127.0.0.1:11434/v1",
+                           "models": [{ "id": "qwen" }] },
+            } }),
+            "at",
+        )
+        .unwrap();
+        let [anthropic, local] = &row.routes[..] else {
+            panic!("two routes");
+        };
+        assert_eq!(anthropic.route, "anthropic");
+        assert_eq!(anthropic.effort, Some(Effort::Medium));
+        assert_eq!(anthropic.default_model(), "claude-haiku-5-5");
+        let (Provider::Anthropic(config), missing) =
+            anthropic.provider(&|_| Some("sk-a".into()), &|_| None)
+        else {
+            panic!("an Anthropic provider");
+        };
+        assert_eq!((config.api_key.as_str(), missing), ("sk-a", None));
+        assert_eq!(config.models.as_ref().unwrap()[0].max_tokens, Some(128000));
+        // An OpenAI-compatible route that names no key needs none.
+        let (Provider::OpenAi(config), missing) = local.provider(&|_| None, &|_| None) else {
+            panic!("an OpenAI-compatible provider");
+        };
+        assert_eq!(missing, None);
+        assert_eq!(config.api_key, None);
+        assert_eq!(config.base_url, "http://127.0.0.1:11434/v1");
+        // A named key nothing supplies: registered, refused per call.
+        let (_, missing) = anthropic.provider(&|_| None, &|_| None);
+        assert!(
+            missing
+                .unwrap()
+                .starts_with("llm-pi-ai: no credential for provider route \"anthropic\"; its profile resolves ANTHROPIC_API_KEY, which is not set")
+        );
+        // pi-ai's catalog gives `deepseek` its API and endpoint.
+        let row = pi_ai(&json!({ "providers": { "deepseek": {} } }), "at").unwrap();
+        assert_eq!(row.routes[0].adapter, Adapter::OpenAi);
+        assert_eq!(
+            row.routes[0].base_url.as_deref(),
+            Some("https://api.deepseek.com")
+        );
+        assert_eq!(row.routes[0].default_model(), "deepseek-flash");
+    }
+
+    #[test]
+    fn a_pi_ai_row_refuses_what_karaka_cant_honour_or_dsh_refuses() {
+        for (providers, message) in [
+            (
+                json!({ "openai": {} }),
+                "at: llm-pi-ai: provider \"openai\" uses api \"openai-responses\", which Karaka's adapters don't speak; they speak anthropic-messages and openai-completions",
+            ),
+            (
+                json!({ "team": { "baseURL": "https://x" } }),
+                "at: llm-pi-ai: provider \"team\" needs an api; the installed catalog does not describe it, so set the route's api to the wire protocol its endpoint speaks",
+            ),
+            (
+                json!({ "team": { "api": "openai-completions" } }),
+                "at: llm-pi-ai: provider \"team\" needs a baseURL; the installed catalog does not describe this route",
+            ),
+            (
+                json!({ "anthropic": { "compat": {} } }),
+                "at: provider \"anthropic\": \"compat\" is dsh's, but Karaka's pi-ai adapter can't honour it; remove it",
+            ),
+            (
+                json!({ "anthropic": { "maxRetries": 3 } }),
+                "at: llm-pi-ai: provider \"anthropic\" sets maxRetries or maxRetryDelayMs, which were removed; compose agent recovery with dsh-llm-retry",
+            ),
+            (
+                json!({ "anthropic": { "reasoning": "off" } }),
+                "at: provider \"anthropic\": reasoning \"off\" has no counterpart in Karaka's adapters, whose efforts are low, medium, high, xhigh and max",
+            ),
+            (
+                json!({ "deepseek": { "cacheRetention": "long" } }),
+                "at: provider \"deepseek\": \"cacheRetention\" is dsh's, but Karaka's OpenAI-compatible adapter can't honour it; remove it",
+            ),
+        ] {
+            assert_eq!(
+                pi_ai(&json!({ "providers": providers }), "at").unwrap_err(),
+                message,
+                "{providers}"
+            );
+        }
+        assert_eq!(
+            pi_ai(&json!({ "providers": [] }), "at").unwrap_err(),
+            "at: llm-pi-ai: providers is now a dict keyed by provider route, not an array of profiles"
         );
     }
 

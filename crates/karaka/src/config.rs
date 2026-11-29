@@ -19,7 +19,7 @@ use crate::plugins::GlobalPlugins;
 use crate::providers::ProviderRow;
 
 /// Used when `KARAKA_MODEL` isn't set and the provider is Anthropic.
-const DEFAULT_ANTHROPIC_MODEL: &str = "claude-opus-5-5";
+pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-opus-5-5";
 
 /// Used when `KARAKA_MODEL` isn't set and the provider is DeepSeek. dsh's
 /// default (`bundle/base/cordis.patch.yml:94`), the first model in

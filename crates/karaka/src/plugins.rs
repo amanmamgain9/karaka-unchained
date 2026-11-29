@@ -75,6 +75,8 @@
 //!   official DeepSeek route, with its config (`providers.rs`). With a
 //!   provider row, the rows say where requests go, and `KARAKA_PROVIDER`
 //!   and the binary's other routing variables are refused (`config.rs`);
+//! - `llm-pi-ai` (`@deepseek-ai/dsh-llm-pi-ai`): a route per `providers`
+//!   entry, beside the DeepSeek row's (`providers.rs`);
 //! - `tool-todo` (`@deepseek-ai/dsh-tool-todo`): the model's task list,
 //!   with dsh's one key, `allowParallelInProgress`, which its config
 //!   requires. It is mounted without a row as dsh's base bundle mounts it,
@@ -431,19 +433,12 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 session_query_at = Some(place);
             }
             "llm-deepseek" | "@deepseek-ai/dsh-llm-deepseek-api-key" => {
-                if let Some(earlier) = plugins.providers.iter().find(|row| {
-                    row.routes
-                        .iter()
-                        .any(|route| route.route == crate::providers::DEEPSEEK_ROUTE)
-                }) {
-                    return Err(format!(
-                        "{place}: only one llm-deepseek row may be given; {} is one",
-                        earlier.at
-                    ));
-                }
-                plugins
-                    .providers
-                    .push(crate::providers::deepseek(config, &place)?);
+                let row = crate::providers::deepseek(config, &place)?;
+                add_provider(&mut plugins.providers, row)?;
+            }
+            "llm-pi-ai" | "@deepseek-ai/dsh-llm-pi-ai" => {
+                let row = crate::providers::pi_ai(config, &place)?;
+                add_provider(&mut plugins.providers, row)?;
             }
             "tool-todo" | "@deepseek-ai/dsh-tool-todo" => {
                 // dsh: `allowParallelInProgress: z.boolean().required()`
@@ -476,7 +471,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo and llm-deepseek"
+                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek and llm-pi-ai"
                 ));
             }
         }
@@ -505,6 +500,26 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
         ));
     }
     Ok(plugins)
+}
+
+/// Adds a provider row, refusing a route an earlier row registers: dsh's
+/// registry refuses a second adapter on one route.
+fn add_provider(rows: &mut Vec<ProviderRow>, row: ProviderRow) -> Result<(), String> {
+    for route in &row.routes {
+        if let Some(earlier) = rows.iter().find(|earlier| {
+            earlier
+                .routes
+                .iter()
+                .any(|known| known.route == route.route)
+        }) {
+            return Err(format!(
+                "{}: the route \"{}\" is registered by {} already",
+                row.at, route.route, earlier.at
+            ));
+        }
+    }
+    rows.push(row);
+    Ok(())
 }
 
 /// Reads an `application-http` row: Karaka's `handleQuestions`, `path`,
@@ -821,7 +836,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo and llm-deepseek",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek and llm-pi-ai",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),

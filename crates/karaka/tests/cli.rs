@@ -662,6 +662,67 @@ fn a_deepseek_row_is_the_provider() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An `llm-pi-ai` row, as Play This Life writes its `anthropic` route,
+/// registers beside the DeepSeek row; the first row's route answers until
+/// `agent-default-model` picks one.
+#[test]
+fn a_pi_ai_row_registers_its_routes_beside_the_deepseek_row() {
+    let dir = scratch("pi-ai-row");
+    let plugins = dir.join("plugins.yml");
+    let (address, server) = serve_once(streamed(ANTHROPIC_HELLO));
+    std::fs::write(
+        &plugins,
+        format!(
+            "- id: llm-anthropic\n  name: '@deepseek-ai/dsh-llm-pi-ai'\n  config:\n    providers:\n      anthropic:\n        apiKeyEnv: TEAM_ANTHROPIC_KEY\n        baseURL: http://{address}\n        reasoning: medium\n        models:\n          - id: claude-haiku-5-5\n            contextWindow: 1000000\n            maxTokens: 2048\n\
+             - id: llm-deepseek\n"
+        ),
+    )
+    .unwrap();
+    let output = run(
+        &["ask", "hi"],
+        &[
+            ("KARAKA_PLUGINS", plugins.display().to_string()),
+            ("TEAM_ANTHROPIC_KEY", "pi-ai-key".into()),
+        ],
+        "",
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "Hello, world\n");
+    let sent = server.join().expect("the server ran");
+    let (head, body) = sent.split_once("\r\n\r\n").expect("headers, then a body");
+    assert!(
+        head.to_lowercase().contains("\r\nx-api-key: pi-ai-key\r\n"),
+        "{head}"
+    );
+    assert!(body.contains(r#""model":"claude-haiku-5-5""#), "{body}");
+    assert!(body.contains(r#""max_tokens":2048"#), "{body}");
+    assert!(
+        body.contains(r#""output_config":{"effort":"medium"}"#),
+        "{body}"
+    );
+
+    // A second row on the same route is refused.
+    std::fs::write(
+        &plugins,
+        "- name: '@deepseek-ai/dsh-llm-pi-ai'\n  config: { providers: { deepseek-official: { api: openai-completions, baseURL: 'http://127.0.0.1:1' } } }\n- id: llm-deepseek\n",
+    )
+    .unwrap();
+    let output = run(
+        &["ask", "hi"],
+        &[("KARAKA_PLUGINS", plugins.display().to_string())],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let at = format!("KARAKA_PLUGINS ({})", plugins.display());
+    assert_eq!(
+        text(&output.stderr),
+        format!(
+            "karaka: {at}: plugin 2 (llm-deepseek): the route \"deepseek-official\" is registered by {at}: plugin 1 (@deepseek-ai/dsh-llm-pi-ai) already\n"
+        )
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A vendor's variable that dsh's rows don't read, such as an ambient
 /// `ANTHROPIC_BASE_URL`, is ignored with a DeepSeek row: neither read nor
 /// refused.

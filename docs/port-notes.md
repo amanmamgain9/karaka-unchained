@@ -7931,3 +7931,76 @@ endpoint is `baseURL`, else `DEEPSEEK_BASE_URL`, else DeepSeek's
 ### A live check
 
 The step 3 live check covers it: a real DeepSeek ask through the row.
+
+## Model providers, step 2: the `llm-pi-ai` row
+
+### What dsh does
+
+`llm-pi-ai`'s config is `providers`, a dict keyed by route
+(`llm-pi-ai/src/config.ts:347-350`); each profile names an `apiKeyEnv`,
+an `api` and a `baseURL` (else pi-ai's catalog's for the route's
+models), `models`, defaults, `reasoning`, `cacheRetention` and many
+compat and transport settings (`config.ts:323-345`). A profile that
+names a key resolves it through the credentials per request and fails
+loud without it; one that names none defers to pi-ai's own environment
+discovery (`index.ts:190-210`). pi-ai 1.1.0's catalog gives `anthropic`
+`anthropic-messages` at `https://api.anthropic.com`, `deepseek`
+`openai-completions` at `https://api.deepseek.com`, and `openai`
+`openai-responses` (`providers/data/*.json`).
+
+### What was ported
+
+- **`pi_ai`** (`providers.rs`): a route per `providers` entry.
+  - `anthropic-messages` is served by the Anthropic crate's Anthropic
+    profile, `openai-completions` by the OpenAI-compatible crate. Another
+    API is refused (`… uses api "x", which Karaka's adapters don't speak`).
+  - Without `api` or `baseURL`, the catalog's, for the three routes above;
+    else dsh's messages (`… needs an api; the installed catalog does not
+    describe it …`, `… needs a baseURL; …`).
+  - Honoured: `apiKeyEnv`, `displayName` (nothing shows it), `models`
+    (`id`, `contextWindow`, `maxTokens`), `defaultContextWindow`,
+    `reasoning` (`low` to `max`), and, for Anthropic routes,
+    `defaultMaxTokens` and `cacheRetention`.
+  - Refused as unhonoured: `compat`, `modelOverrides`, `defaultInput`,
+    `headers`, `thinkingBudgets`, the transport and timeout settings, the
+    image limits and `retryPolicy`; `reasoning` `off` and `minimal`; and
+    `cacheRetention` and `defaultMaxTokens` on an OpenAI-compatible
+    route. dsh's removed fields (`provider`, `maxRetries`,
+    `maxRetryDelayMs`) and an array of profiles get dsh's messages.
+  - A named key nothing supplies: the route registers and refuses each
+    call with dsh's message (`llm-pi-ai: no credential for provider route
+    "x"; its profile resolves X, which is not set — …`). An unnamed one is
+    read from the process environment, the provider's own variable
+    (`ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`), as pi-ai's
+    discovery would; an OpenAI-compatible route with neither needs no
+    key, as a local server doesn't.
+- **The rows together** (`plugins.rs`): `llm-pi-ai` or
+  `@deepseek-ai/dsh-llm-pi-ai` (Play This Life's id is `llm-anthropic`,
+  its name the package). A route a second row registers is refused,
+  naming both rows, as dsh's registry refuses a second adapter on one
+  route.
+
+### Departures, with reasons
+
+- **pi-ai's environment discovery** is the provider's one API-key
+  variable; pi-ai's also tries OAuth and workspace tokens
+  (`provider-data.generated.ts:12`), which Karaka's adapters don't send.
+- **The message for an unnamed key nothing supplies** is Karaka's
+  (`llm-pi-ai: no credential for provider route "x"; pi-ai's environment
+  discovery found no X`): pi-ai would fail inside its SDK.
+- **An Anthropic route shows reasoning summaries**, as
+  `KARAKA_PROVIDER=anthropic` does, for the answer printer.
+
+### Tests
+
+- **The row, 2** (`providers.rs`): two routes, Anthropic and a local
+  OpenAI-compatible one, with their keys, models, efforts and endpoints,
+  a named key missing, and `deepseek` from the catalog; each refusal.
+- **The binary, 1** (`tests/cli.rs`): Play This Life's `anthropic` route
+  beside an `llm-deepseek` row, answering with the row's key, model,
+  output limit and effort; a second row on `deepseek-official` refused.
+- The workspace: 1783 passed and 1 ignored.
+
+### A live check
+
+Step 3's.
