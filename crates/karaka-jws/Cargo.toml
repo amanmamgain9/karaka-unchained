@@ -1,0 +1,12 @@
+[package]
+name = "karaka-jws"
+description = "The JWS pieces Karaka's token checks share: base64, SPKI public keys and PKCS #8 ES256 signing keys, over ring"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Signatures: ES256, RS256 and Ed25519. Already in the tree through rustls.
+ring = "0.17"

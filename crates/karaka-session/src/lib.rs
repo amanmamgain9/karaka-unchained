@@ -57,7 +57,6 @@ mod request;
 mod store;
 mod stream;
 mod surface;
-mod uuid;
 mod verify;
 
 pub use data::{
@@ -70,6 +69,8 @@ pub use event::{Entry, Passthrough, Seq, SessionEvent, SurfaceIntent, SurfaceOp,
 pub use header::{
     KNOWN_EVENT_TYPES, Origin, SESSION_FORMAT_VERSION, SessionHeader, is_known_event_type,
 };
+/// Random v4 ids, kept in `karaka-jws` so the service tokens share them.
+pub use karaka_jws::{random_uuid, try_random_uuid};
 pub use log::{LogError, SessionLog};
 pub use message::{
     AssistantMessage, AssistantRole, ContentBlock, ContextSection, DeveloperMessage, DeveloperRole,
@@ -96,5 +97,4 @@ pub use stream::{
     failure_json, finish_json,
 };
 pub use surface::SurfaceReplacement;
-pub use uuid::{random_uuid, try_random_uuid};
 pub use verify::check_assistant_streams;

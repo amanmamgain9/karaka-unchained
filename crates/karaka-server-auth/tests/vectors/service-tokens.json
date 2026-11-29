@@ -1,0 +1,292 @@
+{
+  "note": "TEST-ONLY KEYS, generated for these vectors and used nowhere else. They are not secrets. The contract is docs/service-tokens.md.",
+  "karakaId": "test",
+  "applicationId": "test-app",
+  "keys": {
+    "karaka": {
+      "kid": "karaka-test-1",
+      "privateKey": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgQ8i/nqldpQYOC1sR\nSaZishjGhTTxknz0b9ZYKIHRJK6hRANCAARUCwyALIfyRYxFtdvRakl5Sah3lPG4\noPZw/ExYKnwCanvoQnb14CHm3a0FCCdE4COMC0K7jzic3Il3KzEFE0xs\n-----END PRIVATE KEY-----\n",
+      "publicKey": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVAsMgCyH8kWMRbXb0WpJeUmod5Tx\nuKD2cPxMWCp8Amp76EJ29eAh5t2tBQgnROAjjAtCu484nNyJdysxBRNMbA==\n-----END PUBLIC KEY-----\n"
+    },
+    "app": {
+      "kid": "app-test-1",
+      "privateKey": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgS68xuDrO24/cqfRx\nfp96WuStC4/qL5qRdAXIb3KYdx2hRANCAASqkZ10N8/2cMsygG6J8yERCT6uUiII\nYRjf12x8s4sqs0DDFTB3QzG2eHGZZ/qZW0q+TwixbucpgYk/mynp5MO/\n-----END PRIVATE KEY-----\n",
+      "publicKey": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqpGddDfP9nDLMoBuifMhEQk+rlIi\nCGEY39dsfLOLKrNAwxUwd0MxtnhxmWf6mVtKvk8IsW7nKYGJP5sp6eTDvw==\n-----END PUBLIC KEY-----\n"
+    },
+    "other": {
+      "kid": "other-test-1",
+      "privateKey": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgXnMy2RCNJ6fo2bhV\ncX6iBlp1WyhTl+a1ZSXpng1InOGhRANCAARpY+SS/Ly6FBBF5mdR9RAKyhLwoXd9\nwgnpdKjbnQbKDYJOG7mzVAKXmblWcd2LTQDqATATbDR8WzNOB5KYiUqK\n-----END PRIVATE KEY-----\n",
+      "publicKey": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaWPkkvy8uhQQReZnUfUQCsoS8KF3\nfcIJ6XSo250Gyg2CThu5s1QCl5m5VnHdi00A6gEwE2w0fFszTgeSmIlKig==\n-----END PUBLIC KEY-----\n"
+    }
+  },
+  "tokens": [
+    {
+      "name": "valid tools",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnRvb2xzIiwicHVycG9zZSI6InRvb2xzIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjE5ZTMxOWJmLTNmZmUtNGYyZC05Y2FiLTM0YWI2YTIwOGRiOCJ9.Id4pmi_LAFP91XEYhSpODilh-ogkEjoZVAYl9DyHfqBi9YlJr3l-yHqmTi0vx-uTsgTtYMdBDXgacE5Q2Tb44Q",
+      "signer": "karaka",
+      "purpose": "tools",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "valid approvals",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOmFwcHJvdmFscyIsInB1cnBvc2UiOiJhcHByb3ZhbHMiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MCwianRpIjoiYjZmNWJjYmYtNWEyOC00ZGFjLWE0Y2YtMTFkM2E1MTM1ZDJkIn0.mGo3r7uZU0pjWbK3Vf-dS-zqLwauSiiCThtlN0wfjqsG5UQQslwhkiCI_fPyjTUVTv3oRWsuW8qHCdgnv6Jomg",
+      "signer": "karaka",
+      "purpose": "approvals",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "valid admission",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOmFkbWlzc2lvbiIsInB1cnBvc2UiOiJhZG1pc3Npb24iLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MCwianRpIjoiZmY5ZWQ3NWYtNDQ3ZS00NjI5LTk2NzktMWVkYzU3M2UxMGQ4In0.-4ODl8-6APZ6mdbDgE-qexJnz4U-PSiP6HtY6OKC_6bep5PQwQbBnZb-VKwEUgR0UrLuqAFqltytNZI_JNNxow",
+      "signer": "karaka",
+      "purpose": "admission",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "valid usage",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjAzOWM1MTUxLTNkY2MtNGE5MS04MzdjLTNmZmI4ZGZiODdlMyJ9.7OY1DJPCegfwT-zDSRKI9kFQDnBSe85Viv-D491EAJVK4N0KBkNbR7IFplrAYHJAXTr-TdjZG_mxNSEGQjCo8A",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "valid assessment-work",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJzdWIiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJrYXJha2E6dGVzdDphc3Nlc3NtZW50LXdvcmsiLCJwdXJwb3NlIjoiYXNzZXNzbWVudC13b3JrIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6ImU3ZDVhYjliLTczNzUtNDU1ZC05YTFlLTc0NDZiOTQ3Mjg1YyJ9.vnYZQZ7FDqPSBIH5dobaCB5wqUhZmV0znLiqSLrQCzGozmbcYBI4JlGG-xwRHyjJj4ypZBy8IOhFSsEPsMIVQw",
+      "signer": "app",
+      "purpose": "assessment-work",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "valid delegated-access",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJzdWIiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJrYXJha2E6dGVzdDpkZWxlZ2F0ZWQtYWNjZXNzIiwicHVycG9zZSI6ImRlbGVnYXRlZC1hY2Nlc3MiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MCwianRpIjoiOWY0ZmUyMTAtMTU5YS00NWFmLTg0NTgtZTM2YzA2NTBmNzE2In0.vpI6JbYZRmybw2wLw0c0zgtBHGRNbIPA6axeEPvnOgvg4O0YSymAU-wbkTyeb_nwpeI35Zo7zhmgOcKv3mArXQ",
+      "signer": "app",
+      "purpose": "delegated-access",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "valid tools with a grant",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnRvb2xzIiwicHVycG9zZSI6InRvb2xzIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCIsImdyYW50IjoiZXlKaGJHY2lPaUpGVXpJMU5pSXNJbXRwWkNJNkltRndjQzEwWlhOMExURWlMQ0owZVhBaU9pSnJZWEpoYTJFdFozSmhiblFyYW5kMEluMC5leUpwYzNNaU9pSmhjSEE2ZEdWemRDMWhjSEFpTENKaGRXUWlPaUpoY0hBNmRHVnpkQzFoY0hBaUxDSndkWEp3YjNObElqb2laM0poYm5RaUxDSnBZWFFpT2pFNE1EQXdNREF3TURBc0ltVjRjQ0k2TVRnd01EQXdNRGt3TUN3aWFuUnBJam9pTXpkaVpURmlZMlF0T1RJNFlpMDBabUppTFRrMVl6RXROekZsTm1VMU5EWXlZakJtSWl3aVpHVnNaV2RoZEdsdmJpSTZleUowWlc1aGJuUkpaQ0k2SW5SbGJtRnVkQ0lzSW5WelpYSkpaQ0k2SW5WelpYSWlMQ0pqYUdGMFNXUWlPaUpqYUdGMElpd2ljbVZ4ZFdWemRFbGtJam9pY21WeGRXVnpkQzB4SW4xOS5FcHcyUy15cDZWZl9CR1dtdi14QTlGNzVBczVtbXVUbmI1UTRWWnZIU2dLUXVXa0wtTGYwRzBBX05oNDUzNUZWNGhtZVoxaTZJaVQzWW1HZG5CWXktUSJ9.sjW-SsBIB6rZ7GVol7VQw3SDm9WT3OBcWFgI0ldUE88pjy_RhZTskzvXwV95LPyVsDJw1h2Braep1jaR4cLSHA",
+      "signer": "karaka",
+      "purpose": "tools",
+      "now": 1800000000,
+      "expect": "ok",
+      "grant": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2EtZ3JhbnQrand0In0.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJhcHA6dGVzdC1hcHAiLCJwdXJwb3NlIjoiZ3JhbnQiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDkwMCwianRpIjoiMzdiZTFiY2QtOTI4Yi00ZmJiLTk1YzEtNzFlNmU1NDYyYjBmIiwiZGVsZWdhdGlvbiI6eyJ0ZW5hbnRJZCI6InRlbmFudCIsInVzZXJJZCI6InVzZXIiLCJjaGF0SWQiOiJjaGF0IiwicmVxdWVzdElkIjoicmVxdWVzdC0xIn19.Epw2S-yp6Vf_BGWmv-xA9F75As5mmuTnb5Q4VZvHSgKQuWkL-Lf0G0A_Nh4535FV4hmeZ1i6IiT3YmGdnBYy-Q",
+      "repeat": true
+    },
+    {
+      "name": "alg HS256",
+      "token": "eyJhbGciOiJIUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.0tqdC_k3fDhGDM2T_dbedE9lpuSuG1tJxRGoxT6mirwZc4W9I02DOJP1rY7p0xrBm-V3NkBnkCol54f-Vk8t1Q",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_HEADER"
+    },
+    {
+      "name": "typ JWT",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.MwbnE-CdbPI-3vWkpssdxdzr9BCIzorGwHF2dU1JgYhuGL2zkUmJSXALkcVZP1hAOMuURUFOMSRL1NYlv5ZWlg",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_HEADER"
+    },
+    {
+      "name": "a jku header",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QiLCJqa3UiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9rZXlzIn0.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.4Aw4daPz4KKZ9XQABmote9mqIeQZHtZH6LdnFN9kdifYOtV1oDH2kdWiImgYN55okkBKHKv3tNi0fup38n27ew",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_HEADER"
+    },
+    {
+      "name": "no kid",
+      "token": "eyJhbGciOiJFUzI1NiIsInR5cCI6ImthcmFrYS1zZXJ2aWNlK2p3dCJ9.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.j8QTnuzZAiO5bL2Jb6cr8CnNKlZgGnRvdbSu9IhMHmGq8qDaY6DHOqg4rII_Kytbee3JOdqdVlsmZMp1e-w_3g",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_HEADER"
+    },
+    {
+      "name": "an unknown kid",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6Im90aGVyLXRlc3QtMSIsInR5cCI6ImthcmFrYS1zZXJ2aWNlK2p3dCJ9.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.rBd_WhGPCYVjYtXeW-tTN8CmkRWVoNwdeNVUW8Ycz5SCn2FswYtgnzW065PEdwv6OBW-3Y73cEMBLPnyY3cuiw",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_KEY"
+    },
+    {
+      "name": "another key's signature",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.BiJqwko_AHhrbKtzk6o_Wm2huMRkuuWPhj0dsldHeXCaVqWd15FqGVFi8eXQKbLc06gxiqYqtEJL9mXnRJYjEA",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_SIGNATURE"
+    },
+    {
+      "name": "another issuer",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6ZWxzZXdoZXJlIiwic3ViIjoia2FyYWthOnRlc3QiLCJhdWQiOiJhcHA6dGVzdC1hcHA6dXNhZ2UiLCJwdXJwb3NlIjoidXNhZ2UiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MCwianRpIjoiNmQxYTdiNmUtMGMzZS00YThmLTlhNTUtM2YxZjJjMGQ5YjEwIn0.QqSxAF1XwsU-eh8JX7uGp55zjN2hAnK4QcshD8B3JIejgdzx4pToxqI3NC5lZa2ZN_asM4BaDby0t7Lktu0yOw",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_ISSUER"
+    },
+    {
+      "name": "another purpose's audience",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.kf2Tsc-EljVtLcXXW3-usF27mqd1c0n5hfLjyNg3yIFf1YgeXC35lHelgZnqJmz-N4xjSkrefoibapgzUVKPjQ",
+      "signer": "karaka",
+      "purpose": "tools",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_AUDIENCE"
+    },
+    {
+      "name": "a purpose that disagrees with aud",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InRvb2xzIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.QParhUc1WjPe8Ax0UudJfv-xZwXTzBycA1A9uSY2pX_VVXHPS3b1fH1qOH3IQuMSjLwxSJZ9gWjcM0tzGeTM2Q",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_AUDIENCE"
+    },
+    {
+      "name": "expired past the skew",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.s3JWMGf6NqfzFOltikn-3ksZYKpDplLtKSTw6uFQvB8SO05ULPeSIgsV4KgNFEafe3wuXGufOJNgQsqwn5FSMw",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000071,
+      "expect": "SERVICE_TOKEN_TIME"
+    },
+    {
+      "name": "expired 10 s ago, inside the skew",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.g_sedlQJ4gr8fjSeov89I1yFVk6zP1Q4sKWGiGJxd_ogN-D4Pw38ohyMUpRrdg4N0SDNgtQuLsxssXuyj2t9mA",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000070,
+      "expect": "ok"
+    },
+    {
+      "name": "issued past the skew",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.un1ki494wWMdgfVsWQg_J1lvBnU5cmmNrLySmAhITJbV1r0ree3PdmAW_1Pu9vwrpgkUdnLzJ1vFbMNGiV5oyA",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1799999989,
+      "expect": "SERVICE_TOKEN_TIME"
+    },
+    {
+      "name": "issued 10 s ahead, inside the skew",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.un1ki494wWMdgfVsWQg_J1lvBnU5cmmNrLySmAhITJbV1r0ree3PdmAW_1Pu9vwrpgkUdnLzJ1vFbMNGiV5oyA",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1799999990,
+      "expect": "ok"
+    },
+    {
+      "name": "living over 60 s",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjEsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCJ9.bVp61xAUKZesBFj8BHg0_j8z1MeXSm84VeBvkgYXwrYGtc2hUd6Br2ot7LThfL4yaZjZ82BBN4mL3-0yU1z-cg",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_TIME"
+    },
+    {
+      "name": "no jti",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjB9.BpCirgpMlC5eF45itS8Wx-U862IwBBaSMU_rEvtMf42UyZQ6VHhi7tqGQzHgebPOYDusYhMB3GCYLpG9oah8rg",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_TIME"
+    },
+    {
+      "name": "a grant on usage",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCIsImdyYW50IjoiZXlKaGJHY2lPaUpGVXpJMU5pSXNJbXRwWkNJNkltRndjQzEwWlhOMExURWlMQ0owZVhBaU9pSnJZWEpoYTJFdFozSmhiblFyYW5kMEluMC5leUpwYzNNaU9pSmhjSEE2ZEdWemRDMWhjSEFpTENKaGRXUWlPaUpoY0hBNmRHVnpkQzFoY0hBaUxDSndkWEp3YjNObElqb2laM0poYm5RaUxDSnBZWFFpT2pFNE1EQXdNREF3TURBc0ltVjRjQ0k2TVRnd01EQXdNRGt3TUN3aWFuUnBJam9pTXpkaVpURmlZMlF0T1RJNFlpMDBabUppTFRrMVl6RXROekZsTm1VMU5EWXlZakJtSWl3aVpHVnNaV2RoZEdsdmJpSTZleUowWlc1aGJuUkpaQ0k2SW5SbGJtRnVkQ0lzSW5WelpYSkpaQ0k2SW5WelpYSWlMQ0pqYUdGMFNXUWlPaUpqYUdGMElpd2ljbVZ4ZFdWemRFbGtJam9pY21WeGRXVnpkQzB4SW4xOS5FcHcyUy15cDZWZl9CR1dtdi14QTlGNzVBczVtbXVUbmI1UTRWWnZIU2dLUXVXa0wtTGYwRzBBX05oNDUzNUZWNGhtZVoxaTZJaVQzWW1HZG5CWXktUSJ9.CAs78yzn5x23DsgZ-6dmnL85Zilu0YIYlq2oHqkHxdZJqN4jY2uZs3F0BqreTiGbeGRJW1uxLGs8RwbNtxJgRw",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_GRANT"
+    },
+    {
+      "name": "a grant that isn't a string",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnRvb2xzIiwicHVycG9zZSI6InRvb2xzIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCIsImdyYW50Ijo3fQ.WGzZXYspsAcL-lLQJP-JcOCJeyLTKLELyZjCptzZSDEvElQWYsKAcrAAEtWt7IvdQIkRDLBuaQrAIKBym3GQ3Q",
+      "signer": "karaka",
+      "purpose": "tools",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_GRANT"
+    },
+    {
+      "name": "no token",
+      "token": "",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_MISSING"
+    },
+    {
+      "name": "two parts",
+      "token": "e30.e30",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_MALFORMED"
+    },
+    {
+      "name": "over 12,000 bytes",
+      "token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_TOO_LARGE"
+    }
+  ],
+  "grants": [
+    {
+      "name": "valid grant",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2EtZ3JhbnQrand0In0.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJhcHA6dGVzdC1hcHAiLCJwdXJwb3NlIjoiZ3JhbnQiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDkwMCwianRpIjoiMzdiZTFiY2QtOTI4Yi00ZmJiLTk1YzEtNzFlNmU1NDYyYjBmIiwiZGVsZWdhdGlvbiI6eyJ0ZW5hbnRJZCI6InRlbmFudCIsInVzZXJJZCI6InVzZXIiLCJjaGF0SWQiOiJjaGF0IiwicmVxdWVzdElkIjoicmVxdWVzdC0xIn19.Epw2S-yp6Vf_BGWmv-xA9F75As5mmuTnb5Q4VZvHSgKQuWkL-Lf0G0A_Nh4535FV4hmeZ1i6IiT3YmGdnBYy-Q",
+      "now": 1800000600,
+      "expect": "ok",
+      "delegation": {
+        "tenantId": "tenant",
+        "userId": "user",
+        "chatId": "chat",
+        "requestId": "request-1"
+      }
+    },
+    {
+      "name": "a grant 10 s past 900 s, inside the skew",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2EtZ3JhbnQrand0In0.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJhcHA6dGVzdC1hcHAiLCJwdXJwb3NlIjoiZ3JhbnQiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDkwMCwianRpIjoiMzdiZTFiY2QtOTI4Yi00ZmJiLTk1YzEtNzFlNmU1NDYyYjBmIiwiZGVsZWdhdGlvbiI6eyJ0ZW5hbnRJZCI6InRlbmFudCIsInVzZXJJZCI6InVzZXIiLCJjaGF0SWQiOiJjaGF0IiwicmVxdWVzdElkIjoicmVxdWVzdC0xIn19.Epw2S-yp6Vf_BGWmv-xA9F75As5mmuTnb5Q4VZvHSgKQuWkL-Lf0G0A_Nh4535FV4hmeZ1i6IiT3YmGdnBYy-Q",
+      "now": 1800000910,
+      "expect": "ok",
+      "delegation": {
+        "tenantId": "tenant",
+        "userId": "user",
+        "chatId": "chat",
+        "requestId": "request-1"
+      }
+    },
+    {
+      "name": "a grant past 900 s",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2EtZ3JhbnQrand0In0.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJhcHA6dGVzdC1hcHAiLCJwdXJwb3NlIjoiZ3JhbnQiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDkwMCwianRpIjoiMzdiZTFiY2QtOTI4Yi00ZmJiLTk1YzEtNzFlNmU1NDYyYjBmIiwiZGVsZWdhdGlvbiI6eyJ0ZW5hbnRJZCI6InRlbmFudCIsInVzZXJJZCI6InVzZXIiLCJjaGF0SWQiOiJjaGF0IiwicmVxdWVzdElkIjoicmVxdWVzdC0xIn19.Epw2S-yp6Vf_BGWmv-xA9F75As5mmuTnb5Q4VZvHSgKQuWkL-Lf0G0A_Nh4535FV4hmeZ1i6IiT3YmGdnBYy-Q",
+      "now": 1800000911,
+      "expect": "SERVICE_TOKEN_GRANT"
+    },
+    {
+      "name": "a grant living over 900 s",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2EtZ3JhbnQrand0In0.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJhcHA6dGVzdC1hcHAiLCJwdXJwb3NlIjoiZ3JhbnQiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDkwMSwianRpIjoiMWI0ZTI4YmEtMmZhMS00MWQyLTg4M2YtMDAxNmQzY2NhNDI3IiwiZGVsZWdhdGlvbiI6eyJ0ZW5hbnRJZCI6InRlbmFudCIsInVzZXJJZCI6InVzZXIiLCJjaGF0SWQiOiJjaGF0IiwicmVxdWVzdElkIjoicmVxdWVzdC0xIn19.JOPfSDatjjeIB1f_reYolvbWd3vP6HtV5nXY_LtEA4sGfKtvi1rMOBSrv-PlqQtwKL6FQM0jtMOP3pfuicxmeA",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_GRANT"
+    },
+    {
+      "name": "a grant with a service typ",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJhcHA6dGVzdC1hcHAiLCJwdXJwb3NlIjoiZ3JhbnQiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDkwMCwianRpIjoiMWI0ZTI4YmEtMmZhMS00MWQyLTg4M2YtMDAxNmQzY2NhNDI3IiwiZGVsZWdhdGlvbiI6eyJ0ZW5hbnRJZCI6InRlbmFudCIsInVzZXJJZCI6InVzZXIiLCJjaGF0SWQiOiJjaGF0IiwicmVxdWVzdElkIjoicmVxdWVzdC0xIn19.S9tHPwNfl9HOpG3-qC32H3wrswkBheuY0p4vbju-yIyRqJ5RqT2vkhoNC8HFDKqEG_JYRlwt7Z_3HbG7JtE96g",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_GRANT"
+    },
+    {
+      "name": "a grant another key signed",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2EtZ3JhbnQrand0In0.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJhcHA6dGVzdC1hcHAiLCJwdXJwb3NlIjoiZ3JhbnQiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDkwMCwianRpIjoiMWI0ZTI4YmEtMmZhMS00MWQyLTg4M2YtMDAxNmQzY2NhNDI3IiwiZGVsZWdhdGlvbiI6eyJ0ZW5hbnRJZCI6InRlbmFudCIsInVzZXJJZCI6InVzZXIiLCJjaGF0SWQiOiJjaGF0IiwicmVxdWVzdElkIjoicmVxdWVzdC0xIn19.aWD9gm3QF4vuC7NW-G8KQbOlUpQP0aPd_lMY056W49OGyIPB3QIHfk4FamyScgYrbs75Rxxmg9Ru4iGFegpJ1w",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_GRANT"
+    }
+  ]
+}

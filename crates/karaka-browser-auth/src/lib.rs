@@ -18,9 +18,9 @@
 //! Any of jose's failures is no caller; jose's JOSE errors are the only
 //! ones verification makes, so `authenticate` has no error of its own.
 
-mod base64;
 mod jwt;
-mod spki;
+
+use karaka_jws as spki;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -32,9 +32,9 @@ use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
 use karaka_session::SessionId;
 use serde_json::Value;
 
-pub use base64::{encode_standard, encode_url};
 pub use jwt::{JoseError, Object, Verified};
-pub use spki::Algorithm;
+pub use karaka_jws::Algorithm;
+pub use karaka_jws::{encode_standard, encode_url};
 
 /// The largest `maxTokenAgeSeconds`. (Karaka: its schema's `max`.)
 pub const MAX_TOKEN_AGE_SECONDS: u64 = 2_147_483;

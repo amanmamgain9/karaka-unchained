@@ -14,8 +14,11 @@ karaka-identity.workspace = true
 karaka-credentials.workspace = true
 # The plugin that puts the provider in a runtime.
 karaka-kernel.workspace = true
-# Its row config is read from JSON.
+# Its row config is read from JSON, and so are service tokens.
 serde_json.workspace = true
+# The ES256 keys, base64 and SPKI of service tokens, shared with the
+# browser credentials.
+karaka-jws.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

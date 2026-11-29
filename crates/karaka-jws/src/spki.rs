@@ -35,7 +35,7 @@ impl Algorithm {
 }
 
 /// An imported key: what to verify with.
-pub(crate) struct PublicKey {
+pub struct PublicKey {
     pub algorithm: Algorithm,
     key: UnparsedPublicKey<Vec<u8>>,
 }
@@ -90,7 +90,7 @@ fn pem_body(pem: &str) -> Option<Vec<u8>> {
 ///
 /// It isn't an SPKI PEM, or not one of `algorithm`'s key type, or an RSA
 /// key shorter than 2048 bits, in jose's words.
-pub(crate) fn import(pem: &str, algorithm: Algorithm) -> Result<PublicKey, String> {
+pub fn import(pem: &str, algorithm: Algorithm) -> Result<PublicKey, String> {
     let der = pem_body(pem).ok_or(SPKI_INVALID)?;
     let (tag, spki, rest) = element(&der).ok_or(SPKI_INVALID)?;
     if tag != 0x30 || !rest.is_empty() {

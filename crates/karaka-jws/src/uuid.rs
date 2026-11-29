@@ -1,7 +1,9 @@
 //! Random ids, as JavaScript's `crypto.randomUUID()` makes them: version
 //! 4, lowercase. dsh names sessions `session-${randomUUID()}` and gives
 //! messages, compactions and requests `randomUUID()` ids; every Karaka
-//! crate that does the same gets them here.
+//! crate that does the same gets them here, `karaka-session` by
+//! re-export. Service tokens' `jti`s are the same ids. It lives in this
+//! crate, the lowest both use, beside the other random source.
 
 use ring::rand::{SecureRandom, SystemRandom};
 

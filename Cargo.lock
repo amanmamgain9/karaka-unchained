@@ -928,6 +928,7 @@ name = "karaka-browser-auth"
 version = "0.1.0"
 dependencies = [
  "karaka-identity",
+ "karaka-jws",
  "karaka-kernel",
  "karaka-session",
  "ring",
@@ -1032,6 +1033,13 @@ dependencies = [
  "karaka-session",
  "karaka-session-persistence",
  "tokio",
+]
+
+[[package]]
+name = "karaka-jws"
+version = "0.1.0"
+dependencies = [
+ "ring",
 ]
 
 [[package]]
@@ -1151,6 +1159,7 @@ version = "0.1.0"
 dependencies = [
  "karaka-credentials",
  "karaka-identity",
+ "karaka-jws",
  "karaka-kernel",
  "serde_json",
  "tokio",
@@ -1160,9 +1169,9 @@ dependencies = [
 name = "karaka-session"
 version = "0.1.0"
 dependencies = [
+ "karaka-jws",
  "karaka-kernel",
  "karaka-model",
- "ring",
  "serde",
  "serde_json",
  "tokio",

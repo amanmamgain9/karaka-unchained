@@ -76,6 +76,7 @@ karaka-mcp-client = { path = "crates/karaka-mcp-client" }
 karaka-identity = { path = "crates/karaka-identity" }
 karaka-credentials = { path = "crates/karaka-credentials" }
 karaka-launch-environment = { path = "crates/karaka-launch-environment" }
+karaka-jws = { path = "crates/karaka-jws" }
 karaka-server-auth = { path = "crates/karaka-server-auth" }
 karaka-mcp-application = { path = "crates/karaka-mcp-application" }
 karaka-webserver = { path = "crates/karaka-webserver" }

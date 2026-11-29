@@ -8260,3 +8260,95 @@ which `!!js` and path-named rows still block.
 
 The CLI test is the check. A real run of Play This Life's own files still
 needs its `!!js` values and path-named rows decided.
+
+## Service tokens, step A: the tokens and the shared vectors
+
+The contract is `service-tokens.md`; there is no dsh code for it. Play
+This Life's `service-auth.ts` and `tokens.ts` were the starting point,
+and the spec says where Karaka's contract differs from them.
+
+### Steps
+
+- **A** (this step): the tokens, signing and verifying, the replay
+  cache, grants, and the shared vector file.
+- **B**: wire them into the `ServiceCredentials` seam and the
+  `server-auth` rows, replacing `FixedServiceCredential` for the run
+  policy's usage signer and the assessment worker's verifier.
+- **C**: delegated access, with the admission grant and the tools calls
+  carrying it.
+
+### How the JWS code is shared
+
+- **`karaka-jws`**, a new crate. `base64.rs` and `spki.rs` moved there
+  from `karaka-browser-auth` with `git mv`, unchanged except that they
+  are now public. `uuid.rs` moved there from `karaka-session`
+  (`random_uuid`, `try_random_uuid`), which re-exports it, so its callers
+  are unchanged and the tokens' `jti`s use the same single copy; a
+  session dependency in server-auth would have been the wrong edge.
+  `signing.rs` is new: a PKCS #8 P-256 signing key
+  (`SigningKey`, from PEM or DER, its SPKI PEM, a fresh test key), and
+  `random_bytes` and `pem`. Its only dependency is `ring`.
+- **`karaka-browser-auth`** now depends on `karaka-jws` instead of
+  `ring`. Its `jwt.rs` imports the same items it used before, and its
+  public `Algorithm`, `encode_standard` and `encode_url` re-export them,
+  so its callers don't change.
+- **`karaka-server-auth`** depends on `karaka-jws` for the token module.
+  The JWS checks themselves aren't shared: the browser's are jose's,
+  for RS256 or ES256 tokens, while the service tokens' are the contract's
+  (ES256 only, one `typ`, no key-location headers, a fixed set of
+  refusal codes).
+
+### What was built
+
+- **`karaka-server-auth::token`**: `Party` (`karaka:<id>`, `app:<id>`);
+  `Purpose`, the six purposes, which side signs each, and which take a
+  grant; `Refusal`, the eleven codes and the one 401 body.
+- **`Signer`**: `sign` makes a fresh token on every call (new `jti`,
+  `iat`, `exp = iat + 60`), refusing a purpose its side doesn't sign or a
+  grant where none goes. `issue_grant` makes an application's grant,
+  living 1 to 900 s.
+- **`Keys`**: `kid` to ES256 SPKI public key. An empty or repeated `kid`
+  is refused.
+- **`Verifier`**: one per signer and recipient pair. `verify` runs the
+  checks in the spec's table order and remembers each `jti` it accepts
+  until `exp` plus the skew, then prunes it. `verify_grant` is the
+  application's check of a grant it issued; Karaka only carries grants.
+- The skew's bounds are inclusive: `iat` 10 s ahead and `exp` 10 s past
+  are accepted. The spec now says so.
+
+### Departures, with reasons
+
+- **A direction mismatch is refused as `SERVICE_TOKEN_AUDIENCE`.** This
+  is a verifier asked for a purpose the other side doesn't sign. It is a
+  configuration mistake, and the table has no closer code.
+- **Nothing uses the tokens yet.** That is step B.
+
+### Tests
+
+- **`tests/service_tokens.rs`**:
+  - The vector file verifies as it says. Each valid token for its
+    purpose; the token with a grant, and its repeat refused as replayed.
+    One case per refusal code, with a check that every code has one. The
+    skew's edges on both sides. Grants: valid, at 910 s, past it, living
+    over 900 s, the wrong `typ`, another key.
+  - Each side signs each of its purposes twice. Both tokens verify, so a
+    retry gets a fresh token. A token opens no other purpose. Neither
+    side signs the other's purposes, nor a grant on `usage`.
+  - A grant rides a tools call unopened and verifies at the app. A
+    901 s grant can't be issued, and one past 910 s is refused.
+  - A verifier without keys refuses with `SERVICE_TOKEN_KEY`.
+- **The vectors** (`tests/vectors/service-tokens.json`) were generated
+  once by the ignored `generate_the_vectors` test: three fresh test-only
+  P-256 keys, each marked as such in the file. ES256 signatures are
+  randomized, so the vectors are verified, never re-signed. The skew-edge
+  and missing-token cases were added by editing their `now` and `expect`
+  fields; the signed tokens are unchanged.
+- `karaka-browser-auth`'s tests pass unchanged after the move. They
+  sign with `ring` directly (RSA and Ed25519 too), so `ring` stays there
+  as a dev-dependency.
+- The workspace: 1797 passed and 2 ignored (the generator is the new
+  one).
+
+### A live check
+
+None: nothing sends or receives these tokens until step B.

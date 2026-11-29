@@ -6,8 +6,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
-use crate::base64::decode_url;
-use crate::spki::{Algorithm, PublicKey};
+use karaka_jws::{Algorithm, PublicKey, decode_url};
 
 /// A JSON object: a protected header, or claims.
 pub type Object = Map<String, Value>;

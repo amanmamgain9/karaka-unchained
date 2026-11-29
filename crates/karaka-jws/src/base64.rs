@@ -26,7 +26,7 @@ fn decode_with(text: &str, alphabet: &[u8; 64]) -> Option<Vec<u8>> {
 }
 
 /// Unpadded base64url, as a JWS segment is written.
-pub(crate) fn decode_url(text: &str) -> Option<Vec<u8>> {
+pub fn decode_url(text: &str) -> Option<Vec<u8>> {
     if text.contains('=') {
         return None;
     }
@@ -34,7 +34,7 @@ pub(crate) fn decode_url(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Standard base64, whitespace ignored, as PEM bodies are written.
-pub(crate) fn decode_standard(text: &str) -> Option<Vec<u8>> {
+pub fn decode_standard(text: &str) -> Option<Vec<u8>> {
     let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     decode_with(&compact, STANDARD)
 }

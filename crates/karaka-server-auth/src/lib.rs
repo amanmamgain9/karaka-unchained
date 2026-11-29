@@ -16,6 +16,7 @@
 //! cancels it, so `server authentication cancelled` has nowhere to appear.
 
 mod service;
+pub mod token;
 
 pub use service::{FixedServiceCredential, ServiceCredentials, ServiceCredentialsPlugin};
 
