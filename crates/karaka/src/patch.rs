@@ -321,7 +321,7 @@ pub const BUILTIN: &str = "__karakaBuiltin";
 /// The rows the binary mounts whatever the file says, and which a patch
 /// may name, but not configure or turn off: Karaka's own parts of dsh's
 /// engine. (dsh: the profile's rows with no config of Karaka's.)
-const INTRINSIC: [&str; 17] = [
+const INTRINSIC: [&str; 16] = [
     "@karaka-ai/transport-http/startup",
     "@deepseek-ai/cordis-plugin-timer",
     "@deepseek-ai/dsh-credentials-local",
@@ -337,7 +337,6 @@ const INTRINSIC: [&str; 17] = [
     "@deepseek-ai/dsh-fs-local",
     "@deepseek-ai/dsh-skill",
     "@deepseek-ai/dsh-tool-skill",
-    "@deepseek-ai/dsh-user-approval",
     "@deepseek-ai/dsh-user-questions",
 ];
 
@@ -652,6 +651,34 @@ mod tests {
                 assert!(!error.contains("unknown plugin"), "{name}: {error}");
             }
         }
+    }
+
+    // Play This Life inserts dsh's approval row with no config; a patch
+    // may set its policy, as dsh's base bundle does, but not turn it off.
+    #[test]
+    fn the_approval_row_takes_dshs_policy() {
+        let policy = |row: serde_json::Value| {
+            compose(&[row], "f.yml", "/h").map(|composition| {
+                composition
+                    .global
+                    .approval
+                    .map(|(_, config)| config.policy.as_str())
+            })
+        };
+        assert_eq!(
+            policy(json!({ "id": "approval", "name": "@deepseek-ai/dsh-user-approval" })),
+            Ok(Some("ask"))
+        );
+        assert_eq!(
+            policy(
+                json!({ "id": "approval", "name": "@deepseek-ai/dsh-user-approval", "config": { "policy": "never" } })
+            ),
+            Ok(Some("never"))
+        );
+        assert_eq!(
+            policy(json!({ "id": "approval", "name": "@deepseek-ai/dsh-user-approval", "disabled": true })),
+            Err("f.yml: row \"approval\" (@deepseek-ai/dsh-user-approval): is part of Karaka's engine, which can't run without it".into())
+        );
     }
 
     #[test]

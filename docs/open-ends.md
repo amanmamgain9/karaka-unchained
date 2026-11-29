@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after service tokens, step C4.
+Last updated 2026-11-29, after the approval row.
 
 ## Needs you
 
@@ -54,12 +54,16 @@ Last updated 2026-11-29, after service tokens, step C4.
     worker; the expired-grant message otherwise). An application with
     keys has no `toolCredential` (decided: the C1b per-route rule, on the
     tool endpoint). Left:
-    - **No approval source under `serve`.** The browser chat holds
-      approvals for the browser (C4), but nothing in the binary asks for
-      one under `serve`: `--ask-before` is refused there, and no row
-      asks. Play This Life's app tools don't ask either. Allowing
-      `serve --ask-before`, or a row that asks, would exercise it end
-      to end; the hold itself is tested in `karaka-delegated-access`.
+    - **No approval source under `serve`, as in dsh's ported parts.**
+      dsh's approval row only sets the policy (`ask` or `never`); a
+      call asks when a `tools/pre-execute` listener answers `ask`, or a
+      sandbox escalates. In dsh those are the sandbox's escalation
+      (`sandbox/sandbox/src/escalation.ts`, for bash, pwsh and fs
+      tools), and the experimental `hooks-claude-code`, `hooks-codex`
+      and `auto-review`. None is ported, and Play This Life mounts none.
+      So the browser chat's approval hold (C4) is tested in
+      `karaka-delegated-access`, but no live call reaches it. Choose:
+      port one of those sources, or keep approvals untested live.
     - **Steering checks the log's open turn only.** Play This Life also
       requires the agent's status to be `running`; Karaka's agents
       don't report one. A turn left open in the log by a crash would be

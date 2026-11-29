@@ -8872,3 +8872,60 @@ streams slowly so the cancel lands mid-turn.
 - the cancel ended turn 2 `aborted` by the `user`, and both streams
   ended;
 - `cancel` on the idle chat ended `idle`.
+
+## The approval row
+
+### What dsh does
+
+- **`@deepseek-ai/dsh-user-approval`'s config** is `policy: 'ask' |
+  'never'`, default `ask` (`interaction/user-approval/src/index.ts:
+  151-153`).
+  - **dsh's base bundle** writes the row as `id: approval`, its policy
+    `never` when `DSH_PERMISSION_MODE` is `danger-full-access`, else
+    `ask` (`bundle/base/cordis.patch.yml:259-262`).
+  - **Karaka's TypeScript profile** adds nothing.
+  - **Play This Life** inserts `id: approval`, `name:
+    '@deepseek-ai/dsh-user-approval'`, with no config.
+- **There is no approval flag in dsh**: the row is the one place the
+  policy is set, and `permission-presets` switches it per session.
+- **What makes a call ask** is separate from the row: a
+  `tools/pre-execute` listener answering `ask`, or the sandbox's
+  escalation. The row's policy then decides whether the answerers are
+  asked (`ask`) or the call is rejected (`never`).
+
+### What was ported
+
+- **The row** in `KARAKA_PLUGINS` (`approval`, `user-approval` or
+  `@deepseek-ai/dsh-user-approval`) and in `--patch`, where it is no
+  longer intrinsic, for every command:
+  - `policy` is `ask` or `never`, with dsh's message for any other
+    value;
+  - an unknown key, a second row, or `disabled: true` is refused. Every
+    agent's approvals, and the answerers browsers use, go through the
+    service.
+- **`--approval-policy`** stands in for the row, as before, and is
+  refused when a row is present: `<row>: sets the approval policy, so
+  --approval-policy can't; drop one`. This follows the rule the provider
+  rows set, that a row and the binary's own setting don't both decide.
+- **`--ask-before`** stays for `ask` and `chat`. It is a source of asks,
+  not a policy, so it combines with the row: its tools ask, and the
+  row's policy decides how they are answered.
+- **Not ported: an approval source under `serve`** (open-ends). dsh's
+  are the sandbox's escalation and experimental hooks, and Play This
+  Life mounts none.
+
+### Tests
+
+- `plugins.rs`: the row's policy (`ask` by default, `never`), its four
+  refusals.
+- `patch.rs`: Play This Life's row with no config, one with `policy:
+  never`, and one disabled, refused.
+- `tests/cli.rs`:
+  - `ask --ask-before working_directory` with a `policy: never` row
+    rejects without asking;
+  - `--approval-policy` beside the row is refused, naming the row.
+- The workspace: 1820 passed and 2 ignored.
+
+### A live check
+
+Not possible without an approval source under `serve` (open-ends).

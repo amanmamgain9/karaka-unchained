@@ -120,6 +120,7 @@ use karaka_session_log_deepseek::SessionLogConfig;
 use karaka_session_postgres::PostgresConfig;
 use karaka_session_query::SessionQueryConfig;
 use karaka_tool_todo::TodoConfig;
+use karaka_user_approval::{ApprovalConfig, ApprovalPolicy};
 
 use crate::providers::ProviderRow;
 use karaka_transport_http::{BrowserConfig, TransportConfig, normalize_base};
@@ -197,6 +198,8 @@ pub struct GlobalPlugins {
     pub assessment_events: Option<AssessmentEventsConfig>,
     /// The `delegated-access` row's config.
     pub delegated_access: Option<DelegatedAccessConfig>,
+    /// The approval row's config, and where the row is.
+    pub approval: Option<(String, ApprovalConfig)>,
     /// The `session-postgres` row's store, and where the row is.
     pub postgres: Option<(PostgresConfig, String)>,
     /// What the `compaction-basic` row asks for.
@@ -322,6 +325,15 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
             "session-query-sqlite" | "@deepseek-ai/dsh-session-query-sqlite"
         );
         let todo = matches!(name.as_str(), "tool-todo" | "@deepseek-ai/dsh-tool-todo");
+        let approval = matches!(
+            name.as_str(),
+            "approval" | "user-approval" | "@deepseek-ai/dsh-user-approval"
+        );
+        if approval && plugins.approval.is_some() {
+            return Err(format!(
+                "{place} ({name}): only one approval row may be given"
+            ));
+        }
         for (this, at, row) in [
             (extensions, &extensions_at, "deepseek-llm-api-extensions"),
             (session_log, &session_log_at, "session-log-deepseek"),
@@ -333,6 +345,13 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
             }
         }
         if boolean(row, "disabled", &place)? == Some(true) {
+            if approval {
+                // Every agent's tool calls, questions' answerers and
+                // browsers reach approvals through it.
+                return Err(format!(
+                    "{place} ({name}): is part of Karaka's engine, which can't run without it"
+                ));
+            }
             if compaction {
                 plugins.compaction = Row::Disabled;
                 compaction_at = Some(place);
@@ -511,6 +530,18 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                 let row = crate::providers::pi_ai(config, &place)?;
                 add_provider(&mut plugins.providers, row)?;
             }
+            "approval" | "user-approval" | "@deepseek-ai/dsh-user-approval" => {
+                // dsh: `policy: z.union(['ask', 'never']).default('ask')`
+                // (`interaction/user-approval/src/index.ts:151-153`).
+                let map = object(config, &place, &["policy"])?;
+                let policy = match string(map, "policy", &place)? {
+                    Some(text) => text
+                        .parse::<ApprovalPolicy>()
+                        .map_err(|error| format!("{place}: {error}"))?,
+                    None => ApprovalPolicy::Ask,
+                };
+                plugins.approval = Some((place, ApprovalConfig { policy }));
+            }
             "tool-todo" | "@deepseek-ai/dsh-tool-todo" => {
                 // dsh: `allowParallelInProgress: z.boolean().required()`
                 // (`todo/tool-todo/src/index.ts:41-43`).
@@ -542,7 +573,7 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events, delegated-access, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model"
+                     application-run-policy, assessment-events, delegated-access, approval, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model"
                 ));
             }
         }
@@ -770,6 +801,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_approval_row_sets_the_policy_as_dshs_does() {
+        let row = |text: &str| {
+            parse(text, "plugins.yml")
+                .unwrap()
+                .approval
+                .map(|(_, config)| config.policy)
+        };
+        assert_eq!(row(""), None);
+        assert_eq!(
+            row("- id: approval\n  name: '@deepseek-ai/dsh-user-approval'\n"),
+            Some(karaka_user_approval::ApprovalPolicy::Ask)
+        );
+        assert_eq!(
+            row("- name: user-approval\n  config: { policy: never }\n"),
+            Some(karaka_user_approval::ApprovalPolicy::Never)
+        );
+    }
+
     const AUTH: &str = "- name: server-auth\n  config:\n    applications: [{ id: app, chatCredential: APP_CHAT, toolCredential: APP_TOOLS }]\n";
     const CATALOG: &str = "- id: application-catalog\n  config: { servers: [app] }\n";
     const ENDPOINT: &str = "- id: app-tools\n  name: '@karaka-ai/mcp-application'\n  config: { applicationId: app, serverName: app, url: 'http://127.0.0.1:1/mcp', allow: [mcp__app__read] }\n";
@@ -978,7 +1028,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, delegated-access, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, delegated-access, approval, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),
@@ -1095,6 +1145,22 @@ mod tests {
             (
                 "- name: server-auth\n  config: { karakaId: local, signingKeyId: k, signingKeyCredential: K, applications: [] }\n- id: browser-auth\n  config: { applicationId: app, issuer: i, audience: a, maxTokenAgeSeconds: 60, keys: [{ id: k, algorithm: ES256, publicKey: \"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqpGddDfP9nDLMoBuifMhEQk+rlIi\\nCGEY39dsfLOLKrNAwxUwd0MxtnhxmWf6mVtKvk8IsW7nKYGJP5sp6eTDvw==\\n-----END PUBLIC KEY-----\\n\" }] }\n- name: application-http\n  config: { path: /v1 }\n- id: delegated-access\n  config: { applicationId: app, admissionUrl: 'http://127.0.0.1:3002/api/agent/admission', origins: ['https://app.example'] }\n- id: delegated-access\n  config: { applicationId: app, admissionUrl: 'http://127.0.0.1:3002/api/agent/admission', origins: ['https://app.example'] }\n".to_owned(),
                 "plugins.yml: plugin 5 (delegated-access): only one delegated-access row may be given",
+            ),
+            (
+                "- id: approval\n  name: '@deepseek-ai/dsh-user-approval'\n  config: { policy: sometimes }\n".to_owned(),
+                "plugins.yml: plugin 1 (@deepseek-ai/dsh-user-approval): approval policy must be one of \"ask\" or \"never\"",
+            ),
+            (
+                "- id: approval\n  disabled: true\n".to_owned(),
+                "plugins.yml: plugin 1 (approval): is part of Karaka's engine, which can't run without it",
+            ),
+            (
+                "- id: approval\n- name: user-approval\n".to_owned(),
+                "plugins.yml: plugin 2 (user-approval): only one approval row may be given",
+            ),
+            (
+                "- id: approval\n  config: { policy: never, rules: [] }\n".to_owned(),
+                "plugins.yml: plugin 1 (approval): unknown key \"rules\"; it may have policy",
             ),
             (
                 "- id: delegated-access\n  config: { applicationId: app, admissionUrl: 'http://app.example/a', origins: ['https://app.example'] }\n".to_owned(),

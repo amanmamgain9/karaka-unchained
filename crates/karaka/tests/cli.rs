@@ -2701,6 +2701,55 @@ fn the_never_policy_rejects_without_asking() {
     );
 }
 
+// dsh's approval row sets the policy, as `--approval-policy` does without
+// one; `--ask-before` still asks before its tools. Both at once are
+// refused.
+#[test]
+fn the_approval_row_sets_the_policy() {
+    let dir = scratch("approval-row");
+    let plugins = dir.join("plugins.yml");
+    std::fs::write(
+        &plugins,
+        "- id: approval\n  name: '@deepseek-ai/dsh-user-approval'\n  config: { policy: never }\n",
+    )
+    .unwrap();
+    let (address, server) = serve(vec![
+        streamed(&anthropic_reads_the_directory()),
+        streamed(&anthropic_text("I couldn't look.")),
+    ]);
+    let env = [
+        ("ANTHROPIC_API_KEY", "test-key".to_owned()),
+        ("ANTHROPIC_BASE_URL", format!("http://{address}")),
+        ("KARAKA_PLUGINS", plugins.display().to_string()),
+    ];
+    let output = karaka(
+        &["ask", "--ask-before", "working_directory", "where am I?"],
+        &env,
+        "y\n",
+    );
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("Allow tool"), "{stderr}");
+    let sent = server.join().expect("the server ran");
+    assert_eq!(
+        tool_result_text(&sent[1]),
+        (
+            true,
+            "Error: the user rejected tool \"working_directory\"".to_owned()
+        )
+    );
+    let output = karaka(&["ask", "--approval-policy", "ask", "hi"], &env, "");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stderr),
+        format!(
+            "karaka: KARAKA_PLUGINS ({}): plugin 1 (@deepseek-ai/dsh-user-approval): sets the approval policy, so --approval-policy can't; drop one\n",
+            plugins.display()
+        )
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // In chat, the line after an approval prompt answers it; the next one is
 // the next message.
 #[test]

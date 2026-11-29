@@ -97,8 +97,11 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   mounted by default.
 - [x] **`working-directory`** (`defaultDirectory: process.cwd()`): the
   binary's default is the process's directory.
-- [ ] **`approval`**: mounted by default, policy from `--approval-policy`.
-  Missing: scoping it to main-agent's preset.
+- [ ] **`approval`**: mounted by default; the row, as PTL writes it (no
+  config) or with dsh's `policy: ask | never`, is read in
+  `KARAKA_PLUGINS` and `--patch` for every command. With the row,
+  `--approval-policy` is refused. Missing: scoping it to main-agent's
+  preset.
 - [x] **`llm-anthropic`** (`dsh-llm-pi-ai`: `apiKeyEnv`, `reasoning`, a
   `models` entry with `contextWindow: 1000000` and `maxTokens`): the row
   as written, registering `anthropic` beside `deepseek-official` (step 2

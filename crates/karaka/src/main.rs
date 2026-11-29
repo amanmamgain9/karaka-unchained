@@ -374,7 +374,7 @@ fn options(mut args: &[String]) -> Result<(Options, &[String]), String> {
             "--session-id" => parsed.session_id = Some(value),
             "--patch" => parsed.patch = Some(std::path::PathBuf::from(value)),
             _ => {
-                parsed.approvals.policy = value.parse().map_err(|error| format!("{error}"))?;
+                parsed.approvals.policy = Some(value.parse().map_err(|error| format!("{error}"))?);
             }
         }
         args = rest;
@@ -787,7 +787,7 @@ mod tests {
     fn approval_options_come_before_the_question() {
         let approvals = Options {
             approvals: Approvals {
-                policy: ApprovalPolicy::Never,
+                policy: Some(ApprovalPolicy::Never),
                 ask_before: vec!["working_directory".into(), "todo_write".into()],
             },
             preset: None,
@@ -870,7 +870,7 @@ mod tests {
             parse(&["serve", "--approval-policy", "never"]),
             Command::Serve(Options {
                 approvals: Approvals {
-                    policy: ApprovalPolicy::Never,
+                    policy: Some(ApprovalPolicy::Never),
                     ask_before: Vec::new(),
                 },
                 preset: None,

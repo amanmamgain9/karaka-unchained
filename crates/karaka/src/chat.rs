@@ -296,10 +296,19 @@ pub fn loop_plugins(
     // The service questions go through, for every agent.
     plugins.push(Box::new(UserQuestionsPlugin));
     // Approvals, which a tool call may need before it runs, under the
-    // policy `--approval-policy` chose.
-    plugins.push(Box::new(ApprovalPlugin::new(ApprovalConfig {
-        policy: approvals.policy,
-    })));
+    // policy dsh's approval row sets (`bundle/base/cordis.patch.yml`'s
+    // `approval` row), or `--approval-policy`, which stands in for it: one
+    // of the two, never both.
+    let policy = match (&global.approval, approvals.policy) {
+        (Some((_, row)), None) => row.policy,
+        (None, policy) => policy.unwrap_or_default(),
+        (Some((at, _)), Some(_)) => {
+            return Err(format!(
+                "{at}: sets the approval policy, so --approval-policy can't; drop one"
+            ));
+        }
+    };
+    plugins.push(Box::new(ApprovalPlugin::new(ApprovalConfig { policy })));
     // The question tool. dsh's base bundle and Karaka's profile mount it
     // nowhere; dsh's web-app presets carry it, with no config, as a row of
     // each preset (`bundle/web-app/presets/standard.patch.yml:110-111`).
@@ -642,8 +651,9 @@ pub async fn admit(
 /// What the command line says about approvals.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Approvals {
-    /// `--approval-policy`: `ask` by default.
-    pub policy: ApprovalPolicy,
+    /// `--approval-policy`, when given; else the approval row's policy,
+    /// else `ask`.
+    pub policy: Option<ApprovalPolicy>,
     /// `--ask-before`: the tools that need the user's approval each time.
     pub ask_before: Vec<String>,
 }
