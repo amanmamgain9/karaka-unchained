@@ -6,9 +6,9 @@
 //!
 //! On the contract (`docs/service-tokens.md`, "Play This Life's flows"):
 //! the `admission` service token in `Authorization`, the browser's own
-//! credential moved to `X-Karaka-User-Credential`. The answer is Play This
-//! Life's: `{ owner }`, and for a prompt also `toolCredential`, the grant,
-//! with `expiresAt`.
+//! credential moved to `X-Karaka-User-Credential`. The answer is
+//! `{ owner }`, and for a prompt also `grant` with `expiresAt`
+//! (milliseconds): Play This Life's answer, its `toolCredential` renamed.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

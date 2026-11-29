@@ -8565,3 +8565,61 @@ with `FAKE_MODEL=1`:
   `AUDIENCE` and `MISSING` logged for an `assessment-work` token and for
   none;
 - the stand-in app verified all three `admission` tokens.
+
+## Service tokens, step C1b: `health`, `chats`, and the answer's `grant`
+
+These are your decisions on C1's flags, written into the spec's purpose
+and flows tables and its Decided section (5 and 6).
+
+### What was ported
+
+- **Two purposes** (`token::Purpose`): `health` and `chats`, both app →
+  Karaka, neither taking a grant.
+- **`/v1/health`** (`karaka-delegated-access`), as Play This Life serves
+  it:
+  - `GET` only, else 405;
+  - a `health` token from the row's application, else the one 401 body,
+    with the code logged as `Health check's service token refused: …`;
+  - `{"ready":true}` when session storage answers a `stat` of
+    `karaka-health-check`, else 503 `{"ready":false}`;
+  - `no-store` throughout.
+- **The chat API** (`BearerServerAuth`):
+  - An application with `publicKeys` has no `chatCredential`. Having
+    both is refused at start; having neither refuses the missing
+    `chatCredential`.
+  - When the bearer's `iss` names such an application, that
+    application's verifier checks it as `chats`. The `iss` is read
+    unverified, only to pick the verifier (`token::unverified_application`).
+    A refusal is logged as `Chat API's service token refused: …`, and
+    the request is refused.
+  - Applications without keys keep the fixed-secret comparison,
+    unchanged.
+  - `ServerAuthPlugin::bearer_and_tokens` requires `ServiceCredentials`.
+    The binary mounts it whenever an application has keys.
+- **The admission answer's grant** is read from `grant`, Play This
+  Life's `toolCredential` renamed. `owner` and `expiresAt` stay.
+
+### Departures, with reasons
+
+- **Karaka's schema requires `chatCredential`.** Here it is optional for
+  an application with keys, by your decision.
+- **A token naming no keyed application falls through to the
+  fixed-secret comparison.** It matches no secret and is refused, but
+  nothing is logged.
+
+### Tests
+
+- **Vectors**: a valid `health` and `chats` vector were appended, signed
+  by Python's `cryptography` with the file's test app key, a second,
+  independent signer (`scratchpad/add_vectors.py`). No earlier vector was
+  re-signed. The vector test now also checks that every purpose has a
+  valid vector.
+- **server-auth**: the row's both-or-neither refusals. A keyed
+  application is authenticated by its `chats` token, once (then
+  `REPLAYED`), and not by a `health` token (`AUDIENCE`); both codes are
+  logged. A keyless application beside it keeps its secret.
+- **The binary**: the delegated-access CLI test now checks `/v1/health`
+  (200 `{"ready":true}` with `no-store` for a `health` token, 401 with
+  `AUDIENCE` logged for another purpose) and `/v1/agents` (200 with a
+  `chats` token, 401 with the old fixed secret). The assessment and
+  delegated CLI fixtures dropped `chatCredential`.

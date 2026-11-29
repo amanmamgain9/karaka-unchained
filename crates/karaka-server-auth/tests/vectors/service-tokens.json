@@ -69,6 +69,22 @@
       "expect": "ok"
     },
     {
+      "name": "valid health",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJzdWIiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJrYXJha2E6dGVzdDpoZWFsdGgiLCJwdXJwb3NlIjoiaGVhbHRoIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjUzNTVhMThkLTU5MjctNDdlOS04NjIzLWI4NzVmNTNhZWI1MiJ9.sbz0ASXiJNy1WuvrP-rpkXHuzzS9DiNB9ytYK1oYnyO3wBXzayz8gDNjNOvazJBxTADvbMjExhaEeUhKeHvwtQ",
+      "signer": "app",
+      "purpose": "health",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "valid chats",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJzdWIiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJrYXJha2E6dGVzdDpjaGF0cyIsInB1cnBvc2UiOiJjaGF0cyIsImlhdCI6MTgwMDAwMDAwMCwiZXhwIjoxODAwMDAwMDYwLCJqdGkiOiIzODIxMDcxYS00MmYxLTQ5NDktOTgzZC04MTE0MmI2MzA0NDQifQ.6PmV7nTIpz920yI_U1NatjvSm08P_nk9CX3X4ru8yll8lX-8NBtYj1VdfVCrtHj9rwuHLwBjRBy9YYwurUrRDg",
+      "signer": "app",
+      "purpose": "chats",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
       "name": "valid tools with a grant",
       "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnRvb2xzIiwicHVycG9zZSI6InRvb2xzIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjZkMWE3YjZlLTBjM2UtNGE4Zi05YTU1LTNmMWYyYzBkOWIxMCIsImdyYW50IjoiZXlKaGJHY2lPaUpGVXpJMU5pSXNJbXRwWkNJNkltRndjQzEwWlhOMExURWlMQ0owZVhBaU9pSnJZWEpoYTJFdFozSmhiblFyYW5kMEluMC5leUpwYzNNaU9pSmhjSEE2ZEdWemRDMWhjSEFpTENKaGRXUWlPaUpoY0hBNmRHVnpkQzFoY0hBaUxDSndkWEp3YjNObElqb2laM0poYm5RaUxDSnBZWFFpT2pFNE1EQXdNREF3TURBc0ltVjRjQ0k2TVRnd01EQXdNRGt3TUN3aWFuUnBJam9pTXpkaVpURmlZMlF0T1RJNFlpMDBabUppTFRrMVl6RXROekZsTm1VMU5EWXlZakJtSWl3aVpHVnNaV2RoZEdsdmJpSTZleUowWlc1aGJuUkpaQ0k2SW5SbGJtRnVkQ0lzSW5WelpYSkpaQ0k2SW5WelpYSWlMQ0pqYUdGMFNXUWlPaUpqYUdGMElpd2ljbVZ4ZFdWemRFbGtJam9pY21WeGRXVnpkQzB4SW4xOS5FcHcyUy15cDZWZl9CR1dtdi14QTlGNzVBczVtbXVUbmI1UTRWWnZIU2dLUXVXa0wtTGYwRzBBX05oNDUzNUZWNGhtZVoxaTZJaVQzWW1HZG5CWXktUSJ9.sjW-SsBIB6rZ7GVol7VQw3SDm9WT3OBcWFgI0ldUE88pjy_RhZTskzvXwV95LPyVsDJw1h2Braep1jaR4cLSHA",
       "signer": "karaka",

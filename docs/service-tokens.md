@@ -43,6 +43,8 @@ them would let a typo create one nobody checks.*
 | `usage` | Karaka → app | the app's usage endpoint | no |
 | `assessment-work` | app → Karaka | Karaka's assessment work stream (`/v1/assessment-work`) | no |
 | `delegated-access` | app → Karaka | Karaka's delegated-access routes (`/v1/delegated-access`) | no |
+| `health` | app → Karaka | Karaka's storage health check (`/v1/health`) | no |
+| `chats` | app → Karaka | Karaka's chat API (application-http's `/v1` routes) | no |
 
 ## The token
 
@@ -172,10 +174,12 @@ A verifier that isn't configured (no keys) refuses every token with
 | --- | --- |
 | Karaka → app tool endpoint: `karaka`/`tools` token, `delegation` = tool grant (`delegated-access`'s `authorizeCallback`, the app's `tool-access.ts`) | `tools`, `grant` = the admission's grant; workers' calls without one. |
 | Karaka → app approvals: `approvals` with a delegation | `approvals`, `grant` as above. (No approvals route in the app's current tree; only older copies.) |
-| Karaka → app admission: `admission` token in `X-Karaka-Service-Authorization`, the user's browser credential in `Authorization` (`app/api/agent/admission/route.ts`) | `admission` token in `Authorization`; the browser credential moves to `X-Karaka-User-Credential`, as `Bearer <credential>`. The body stays `{ method, body }`; the answer stays Play This Life's: `{ owner }`, and for `applicationPrompt` also `toolCredential` (the grant) and `expiresAt` (milliseconds), which Karaka keeps to expire the grant without opening it. *Why: every service call has its token in the same place.* |
+| Karaka → app admission: `admission` token in `X-Karaka-Service-Authorization`, the user's browser credential in `Authorization` (`app/api/agent/admission/route.ts`) | `admission` token in `Authorization`; the browser credential moves to `X-Karaka-User-Credential`, as `Bearer <credential>`. The body stays `{ method, body }`; the answer stays Play This Life's: `{ owner }`, and for `applicationPrompt` also `grant` (Play This Life's `toolCredential`, renamed) and `expiresAt` (milliseconds), which Karaka keeps to expire the grant without opening it. *Why: every service call has its token in the same place.* |
 | Karaka → app usage: `usage` token (`usage-outbox.mjs`, `app/api/agent/usage/route.ts`) | `usage`, unchanged in shape. |
 | App → Karaka: `app`/`service-api` token for `/v1/assessment-work` (`assessment-events`, the app's assessment worker) | `assessment-work`. |
 | App → Karaka: `app`/`service-api` token for `/v1/delegated-access` (`delegated-access`) | `delegated-access`. |
+| App → Karaka: `app`/`service-api` token for `/v1/health` (`delegated-access`, the app's `checkKarakaStorage`) | `health`. |
+| App → Karaka: `app`/`service-api` token for the chat API under `/v1` (`DelegatedServerAuth.authenticate`, used by application-http) | `chats`, for an application with public keys. An application without keys keeps server-auth's fixed `chatCredential` (Karaka's generic mode); one application can't have both. |
 | Browser credentials and the events credential (`tokens.ts`, `karaka-browser-auth`) | Not service tokens; unchanged here. |
 
 ## Implementation and tests
@@ -197,7 +201,6 @@ A verifier that isn't configured (no keys) refuses every token with
       signingKeyCredential: KARAKA_SIGNING_KEY   # PKCS #8 PEM, by reference only
       applications:
         - id: play-this-life
-          chatCredential: PTL_CHAT
           toolCredential: PTL_TOOLS
           publicKeys:
             - { kid: app-1, publicKeyCredential: PTL_SERVICE_PUBLIC_KEY }
@@ -239,3 +242,14 @@ A verifier that isn't configured (no keys) refuses every token with
    `service-api`. A leaked token then opens only its own route.
 4. **The grant's lifetime cap is 900 s**, long enough for a human
    approval inside one request, as Play This Life has it.
+5. **`health` and `chats` are purposes too**, by decision 3's rule:
+   `/v1/health` takes `health`, application-http's `/v1` chat API takes
+   `chats`. server-auth's `chatCredential` stays only for applications
+   without public keys, Karaka's generic fixed-secret mode, and an
+   application with keys may not have one (refused at start). *Why: one
+   way in per application, and a leaked token opens one route.*
+6. **The admission answer's grant is `grant`**, the spec's term, not
+   Play This Life's `toolCredential`, which collided with server-auth's
+   `toolCredential`; `owner` and `expiresAt` (milliseconds) stay. The
+   user credential travels as `X-Karaka-User-Credential: Bearer
+   <credential>`.

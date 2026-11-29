@@ -34,7 +34,8 @@
 //!   `signingKeyId` and `signingKeyCredential` (Karaka's PKCS #8 key, only
 //!   ever by reference), and each application's `publicKeys`, a list of
 //!   `{ kid, publicKey }` (SPKI PEM) or `{ kid, publicKeyCredential }`,
-//!   read when the runtime starts;
+//!   read when the runtime starts. An application with `publicKeys` calls
+//!   the chat API with `chats` tokens, so it has no `chatCredential`;
 //! - `mcp-application` (`@karaka-ai/mcp-application`): one application's
 //!   endpoint, with Karaka's config;
 //! - `application-run-policy` (`@play-this-life/application-run-policy`):
@@ -48,8 +49,8 @@
 //!   application's `publicKeys` in server-auth;
 //! - `delegated-access` (`@play-this-life/delegated-access`): under
 //!   `serve`, the browser's create and prompt admitted by the application
-//!   first (`applicationId`, `admissionUrl`, `origins`), and the
-//!   application's probe; it needs browser-auth, application-http and
+//!   first (`applicationId`, `admissionUrl`, `origins`), the
+//!   application's probe and `/v1/health`; it needs browser-auth, application-http and
 //!   server-auth's signing key;
 //! - `session-postgres` (`session-persistence-postgres`, the row's id in
 //!   Play This Life, or `@play-this-life/session-postgres`, the plugin's
@@ -1063,15 +1064,15 @@ mod tests {
                 "plugins.yml: plugin 1 (server-auth): \"signingKeyId\" and \"signingKeyCredential\" go together",
             ),
             (
-                "- name: server-auth\n  config: { karakaId: local, applications: [{ id: app, chatCredential: C, toolCredential: T, publicKeys: [{ kid: k, publicKey: nope }] }] }\n".to_owned(),
+                "- name: server-auth\n  config: { karakaId: local, applications: [{ id: app, toolCredential: T, publicKeys: [{ kid: k, publicKey: nope }] }] }\n".to_owned(),
                 "plugins.yml: plugin 1 (server-auth): application 1: public key 1: key \"k\": \"spki\" must be SPKI formatted string",
             ),
             (
-                "- name: server-auth\n  config: { karakaId: local, applications: [{ id: app, chatCredential: C, toolCredential: T, publicKeys: [{ kid: k, publicKey: a, publicKeyCredential: B }] }] }\n".to_owned(),
+                "- name: server-auth\n  config: { karakaId: local, applications: [{ id: app, toolCredential: T, publicKeys: [{ kid: k, publicKey: a, publicKeyCredential: B }] }] }\n".to_owned(),
                 "plugins.yml: plugin 1 (server-auth): application 1: public key 1 needs one of \"publicKey\" and \"publicKeyCredential\"",
             ),
             (
-                "- name: server-auth\n  config: { karakaId: local, applications: [{ id: app, chatCredential: C, toolCredential: T, publicKeys: [{ kid: k, publicKeyCredential: B }, { kid: k, publicKeyCredential: D }] }] }\n".to_owned(),
+                "- name: server-auth\n  config: { karakaId: local, applications: [{ id: app, toolCredential: T, publicKeys: [{ kid: k, publicKeyCredential: B }, { kid: k, publicKeyCredential: D }] }] }\n".to_owned(),
                 "plugins.yml: plugin 1 (server-auth): application 1: public key 2: key \"k\" is listed twice",
             ),
             (

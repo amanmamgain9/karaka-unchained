@@ -19,6 +19,8 @@ bytes.workspace = true
 karaka-browser-auth.workspace = true
 karaka-identity.workspace = true
 karaka-session.workspace = true
+# The storage the health check asks.
+karaka-session-persistence.workspace = true
 # The admission token and the probe's token (`docs/service-tokens.md`).
 karaka-server-auth.workspace = true
 # The chats an admitted request creates and prompts.

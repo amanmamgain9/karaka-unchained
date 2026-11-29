@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after service tokens, step C1.
+Last updated 2026-11-29, after service tokens, step C1b.
 
 ## Needs you
 
@@ -57,15 +57,6 @@ Last updated 2026-11-29, after service tokens, step C1.
       NDJSON stream with `attach` and `prompt` (steering a running turn,
       creating the chat on its first prompt), then `answer` and
       `cancel` with approvals and questions paused for the browser.
-    - **`/v1/health`, and application-http's `/v1` routes: no purpose.**
-      Play This Life verifies its `app`/`service-api` token on both
-      (`DelegatedServerAuth.authenticate`), and the app's
-      `checkKarakaStorage` calls `/v1/health`. The spec's app→Karaka
-      purposes are only `assessment-work` and `delegated-access`. Add
-      purposes (`health`, and one for the chat API), verify them as
-      `delegated-access`, or keep the chat API on server-auth's
-      `chatCredential`. Needs your decision; until then `/v1/health`
-      isn't served and `/v1` keeps the bearer.
     - **The probe's and admission's application is a row key.** Play
       This Life reads `KARAKA_APPLICATION_ID`, else `play-this-life`; the
       binary already uses that variable for the one session `ask` opens,

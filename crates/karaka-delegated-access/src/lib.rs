@@ -13,15 +13,16 @@
 //! - **the grants** (`grants.rs`), kept per owner, chat and request until
 //!   they expire, provided as [`Grants`] for the tool calls;
 //! - **the routes** (`routes.rs`): `GET /v1/delegated-access`, the
-//!   application's probe behind its `delegated-access` token, and
+//!   application's probe behind its `delegated-access` token; `GET
+//!   /v1/health`, behind its `health` token, whether session storage
+//!   answers; and
 //!   `POST /karaka/browser/applicationCreate` and
 //!   `…/applicationPrompt`, admitted, then run through application-http's
 //!   [`ApplicationChats`]. Their exact paths take precedence over
 //!   application-http's browser prefix.
 //!
-//! Not yet: the grant on tool calls, the browser chat stream
-//! (`/karaka/browser/chat`), and `/v1/health` (open-ends, "Service
-//! tokens").
+//! Not yet: the grant on tool calls, and the browser chat stream
+//! (`/karaka/browser/chat`) (open-ends, "Service tokens").
 
 mod admission;
 mod config;
@@ -33,13 +34,16 @@ pub use admission::{Admission, USER_CREDENTIAL_HEADER};
 pub use config::{DelegatedAccessConfig, KEYS};
 pub use failure::Failure;
 pub use grants::{Grant, Grants};
-pub use routes::{ADMITTED_METHODS, BODY_LIMIT, PROBE_PATH, PROTOCOL, Routes};
+pub use routes::{
+    ADMITTED_METHODS, BODY_LIMIT, HEALTH_PATH, HEALTH_SESSION, PROBE_PATH, PROTOCOL, Routes,
+};
 
 use std::sync::Arc;
 
 use karaka_browser_auth::BrowserAuthentication;
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
 use karaka_server_auth::ServiceCredentials;
+use karaka_session_persistence::SessionPersistence;
 use karaka_transport_http::ApplicationChats;
 use karaka_webserver::{RouteKind, WebRoute, WebServer};
 
@@ -90,6 +94,7 @@ impl Plugin for DelegatedAccessPlugin {
             PortId::of::<ApplicationChats>(),
             PortId::of::<BrowserAuthentication>(),
             PortId::of::<dyn ServiceCredentials>(),
+            PortId::of::<dyn SessionPersistence>(),
         ]
     }
 
@@ -107,6 +112,7 @@ impl Plugin for DelegatedAccessPlugin {
             chats: ctx.get::<ApplicationChats>(),
             browser: ctx.get::<BrowserAuthentication>(),
             services,
+            persistence: ctx.get::<dyn SessionPersistence>(),
             log: Arc::clone(&self.log),
         });
         let server = ctx.get::<WebServer>();
@@ -117,6 +123,15 @@ impl Plugin for DelegatedAccessPlugin {
             move |request| {
                 let routes = Arc::clone(&probe);
                 async move { Ok(routes.probe(request.method(), request.headers())) }
+            },
+        ))?;
+        let health = Arc::clone(&routes);
+        let _ = server.register(WebRoute::new(
+            RouteKind::Exact,
+            HEALTH_PATH,
+            move |request| {
+                let routes = Arc::clone(&health);
+                async move { Ok(routes.health(request.method(), request.headers()).await) }
             },
         ))?;
         for method in ADMITTED_METHODS {

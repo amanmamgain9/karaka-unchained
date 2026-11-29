@@ -382,7 +382,7 @@ async fn a_preset_allows_its_application_tools_to_the_sessions_its_application_o
             Box::new(ServerAuthPlugin::bearer(BearerConfig {
                 applications: vec![ApplicationCredentialConfig {
                     id: "app".into(),
-                    chat_credential: "APP_CHAT".into(),
+                    chat_credential: Some("APP_CHAT".into()),
                     tool_credential: "APP_TOOLS".into(),
                 }],
             })),

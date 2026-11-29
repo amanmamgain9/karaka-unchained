@@ -15,6 +15,7 @@ use karaka_browser_auth::{BrowserAuthentication, BrowserCaller};
 use karaka_server_auth::ServiceCredentials;
 use karaka_server_auth::token::{Purpose, Refusal};
 use karaka_session::SessionId;
+use karaka_session_persistence::SessionPersistence;
 use karaka_transport_http::{Address, ApplicationChats, Prompt};
 use karaka_webserver::{Response, body};
 use serde_json::{Value, json};
@@ -26,6 +27,10 @@ use crate::{DelegatedAccessConfig, Log};
 
 /// The probe's path.
 pub const PROBE_PATH: &str = "/v1/delegated-access";
+/// The health check's path.
+pub const HEALTH_PATH: &str = "/v1/health";
+/// The id the health check looks up. (`"karaka-health-check"`.)
+pub const HEALTH_SESSION: &str = "karaka-health-check";
 /// The browser methods admission gates, each at `/karaka/browser/<method>`.
 pub const ADMITTED_METHODS: [&str; 2] = ["applicationCreate", "applicationPrompt"];
 /// The largest browser body: the app's admission limit, since a chat's
@@ -50,6 +55,8 @@ pub struct Routes {
     pub chats: Arc<ApplicationChats>,
     pub browser: Arc<BrowserAuthentication>,
     pub services: Arc<dyn ServiceCredentials>,
+    /// The session storage the health check asks.
+    pub persistence: Arc<dyn SessionPersistence>,
     pub log: Log,
 }
 
@@ -70,35 +77,80 @@ fn json_response(value: &Value, headers: HeaderMap) -> Response {
 }
 
 impl Routes {
+    /// `None` when the application's service token for `purpose` is
+    /// good; else the contract's one 401 response, its code logged as
+    /// `what`'s.
+    fn refused(
+        &self,
+        request: &HeaderMap,
+        purpose: Purpose,
+        what: &str,
+        headers: &HeaderMap,
+    ) -> Option<Response> {
+        let token = request
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(karaka_server_auth::bearer_token)
+            .unwrap_or_default();
+        let refusal = self
+            .services
+            .verify(token, &self.config.application_id, purpose)
+            .err()?;
+        (self.log)(&format!(
+            "{what}'s service token refused: {}",
+            refusal.code()
+        ));
+        let mut response = Response::new(body::full(Refusal::BODY));
+        *response.status_mut() = StatusCode::UNAUTHORIZED;
+        *response.headers_mut() = headers.clone();
+        response
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        Some(response)
+    }
+
     /// `GET /v1/delegated-access`: whether the application's
-    /// `delegated-access` token opens it. Every refusal is the contract's
-    /// one 401 body, its code logged.
+    /// `delegated-access` token opens it.
     pub fn probe(&self, method: &Method, request: &HeaderMap) -> Response {
         let mut headers = HeaderMap::new();
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         if method != Method::GET {
             return empty(StatusCode::METHOD_NOT_ALLOWED, headers);
         }
-        let token = request
-            .get(AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(karaka_server_auth::bearer_token)
-            .unwrap_or_default();
-        if let Err(refusal) =
-            self.services
-                .verify(token, &self.config.application_id, Purpose::DelegatedAccess)
-        {
-            (self.log)(&format!(
-                "Delegated access probe's service token refused: {}",
-                refusal.code()
-            ));
-            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            let mut response = Response::new(body::full(Refusal::BODY));
-            *response.status_mut() = StatusCode::UNAUTHORIZED;
-            *response.headers_mut() = headers;
-            return response;
+        if let Some(refused) = self.refused(
+            request,
+            Purpose::DelegatedAccess,
+            "Delegated access probe",
+            &headers,
+        ) {
+            return refused;
         }
         json_response(&json!({ "protocol": PROTOCOL }), headers)
+    }
+
+    /// `GET /v1/health`, behind the application's `health` token: whether
+    /// session storage answers, `{"ready":true}`, else 503
+    /// `{"ready":false}`. (Play This Life: the `/v1/health` route, its
+    /// `sessionPersistence.stat("karaka-health-check")`.)
+    pub async fn health(&self, method: &Method, request: &HeaderMap) -> Response {
+        let mut headers = HeaderMap::new();
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if method != Method::GET {
+            return empty(StatusCode::METHOD_NOT_ALLOWED, headers);
+        }
+        if let Some(refused) = self.refused(request, Purpose::Health, "Health check", &headers) {
+            return refused;
+        }
+        let ready = self
+            .persistence
+            .stat(&SessionId::new(HEALTH_SESSION))
+            .await
+            .is_ok();
+        let mut response = json_response(&json!({ "ready": ready }), headers);
+        if !ready {
+            *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+        }
+        response
     }
 
     /// The origin, CORS, method, JSON body and browser credential; `None`

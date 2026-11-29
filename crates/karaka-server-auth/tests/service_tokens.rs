@@ -72,6 +72,16 @@ fn the_shared_vectors_verify_as_they_say() {
         );
     }
     assert!(tokens.iter().any(|case| case["repeat"] == true));
+    // And a valid one per purpose.
+    for purpose in Purpose::ALL {
+        assert!(
+            tokens
+                .iter()
+                .any(|case| case["expect"] == "ok" && case["purpose"] == purpose.name()),
+            "no valid vector for {}",
+            purpose.name()
+        );
+    }
     for case in vectors["tokens"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let signer = case["signer"].as_str().unwrap();

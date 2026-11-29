@@ -1021,6 +1021,7 @@ dependencies = [
  "karaka-kernel",
  "karaka-server-auth",
  "karaka-session",
+ "karaka-session-persistence",
  "karaka-transport-http",
  "karaka-webserver",
  "reqwest",

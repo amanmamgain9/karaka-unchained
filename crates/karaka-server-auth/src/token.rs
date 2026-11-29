@@ -62,16 +62,22 @@ pub enum Purpose {
     AssessmentWork,
     /// The application calls Karaka's delegated-access routes.
     DelegatedAccess,
+    /// The application checks Karaka's session storage (`/v1/health`).
+    Health,
+    /// The application calls Karaka's chat API (application-http's `/v1`).
+    Chats,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Tools,
         Self::Approvals,
         Self::Admission,
         Self::Usage,
         Self::AssessmentWork,
         Self::DelegatedAccess,
+        Self::Health,
+        Self::Chats,
     ];
 
     /// Its name, in `aud` and `purpose`.
@@ -83,6 +89,8 @@ impl Purpose {
             Self::Usage => "usage",
             Self::AssessmentWork => "assessment-work",
             Self::DelegatedAccess => "delegated-access",
+            Self::Health => "health",
+            Self::Chats => "chats",
         }
     }
 
@@ -93,7 +101,10 @@ impl Purpose {
 
     /// Whether Karaka signs it; else the application does.
     pub fn signed_by_karaka(self) -> bool {
-        !matches!(self, Self::AssessmentWork | Self::DelegatedAccess)
+        !matches!(
+            self,
+            Self::AssessmentWork | Self::DelegatedAccess | Self::Health | Self::Chats
+        )
     }
 }
 
@@ -423,6 +434,17 @@ pub fn verify_grant(
         chat_id: field("chatId")?,
         request_id: field("requestId")?,
     })
+}
+
+/// The application a token's `iss` names (`app:<id>`), read without
+/// any check: only to pick which application's keys verify it. Nothing
+/// else may trust it.
+pub fn unverified_application(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let claims = decode_url(payload).and_then(|bytes| object(&bytes))?;
+    text(&claims, "iss")?
+        .strip_prefix("app:")
+        .map(str::to_owned)
 }
 
 /// Karaka signs Karaka-to-app purposes, the application the others.

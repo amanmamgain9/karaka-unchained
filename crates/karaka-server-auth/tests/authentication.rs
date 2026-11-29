@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use karaka_credentials::{CredentialFuture, CredentialRef, Credentials, ResolvedCredential};
 use karaka_identity::ApplicationId;
+use karaka_server_auth::token::{Keys, Party, Purpose, Signer};
 use karaka_server_auth::{
     ApplicationCredentialConfig, AuthenticatedApplication, BearerConfig, BearerServerAuth,
-    ServerAuth, bearer_token,
+    ServerAuth, ServerAuthConfig, ServiceTokens, bearer_token,
 };
 
 /// Values the test sets, and how many resolves were made.
@@ -42,7 +43,7 @@ impl Credentials for Fixture {
 fn application(id: &str, chat: &str, tool: &str) -> ApplicationCredentialConfig {
     ApplicationCredentialConfig {
         id: id.into(),
-        chat_credential: chat.into(),
+        chat_credential: Some(chat.into()),
         tool_credential: tool.into(),
     }
 }
@@ -198,7 +199,104 @@ fn the_row_config_reads_karakas_shape() {
             json!({ "applications": [{ "id": 1, "chatCredential": "C", "toolCredential": "T" }] }),
             "row: application 1: \"id\" must be a string",
         ),
+        (
+            json!({ "applications": [{ "id": "app", "toolCredential": "T" }] }),
+            "row: application 1 needs \"chatCredential\"",
+        ),
+        (
+            json!({ "karakaId": "local", "applications": [{ "id": "app", "chatCredential": "C", "toolCredential": "T", "publicKeys": [] }] }),
+            "row: application 1: an application with \"publicKeys\" calls the chat API with `chats` service tokens, so it has no \"chatCredential\"",
+        ),
     ] {
         assert_eq!(BearerConfig::from_json(&value, "row").unwrap_err(), message);
     }
+}
+
+/// An application with keys calls the chat API with `chats` tokens; one
+/// without keeps its fixed secret, beside it.
+#[tokio::test]
+async fn an_application_with_keys_is_verified_by_its_chats_token() {
+    let row = ServerAuthConfig::from_json(
+        &serde_json::json!({ "karakaId": "local", "applications": [
+            { "id": "keyed", "toolCredential": "T", "publicKeys": [{ "kid": "k", "publicKeyCredential": "K" }] },
+            { "id": "plain", "chatCredential": "CHAT", "toolCredential": "T" },
+        ] }),
+        "row",
+    )
+    .unwrap();
+    assert_eq!(row.bearer.applications[0].chat_credential, None);
+    let key =
+        karaka_jws::SigningKey::from_pkcs8_der(&karaka_jws::SigningKey::generate_pkcs8().unwrap())
+            .unwrap();
+    let keys = Keys::new([("k", key.public_key_pem().as_str())]).unwrap();
+    let tokens =
+        Arc::new(ServiceTokens::new(Some("local"), None, vec![("keyed".into(), keys)]).unwrap());
+    let credentials = Arc::new(Fixture::default());
+    credentials
+        .values
+        .lock()
+        .unwrap()
+        .insert("CHAT".into(), "plain-secret".into());
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let heard = Arc::clone(&lines);
+    let auth = BearerServerAuth::new(&row.bearer, credentials)
+        .unwrap()
+        .verifying_chats(
+            tokens,
+            Arc::new(move |line: &str| heard.lock().unwrap().push(line.into())),
+        );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let app = Signer::new("k", key);
+    let sign = |purpose| {
+        app.sign(
+            &Party::App("keyed".into()),
+            &Party::Karaka("local".into()),
+            purpose,
+            None,
+            now,
+        )
+        .unwrap()
+    };
+    let chats = sign(Purpose::Chats);
+    let bearer = |token: &str| format!("Bearer {token}");
+    assert_eq!(
+        auth.authenticate(Some(&bearer(&chats))).await.unwrap(),
+        Some(AuthenticatedApplication {
+            application_id: ApplicationId::new("keyed")
+        })
+    );
+    // Once only; another purpose's token isn't one.
+    assert_eq!(
+        auth.authenticate(Some(&bearer(&chats))).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        auth.authenticate(Some(&bearer(&sign(Purpose::Health))))
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        *lines.lock().unwrap(),
+        [
+            "Chat API's service token refused: SERVICE_TOKEN_REPLAYED",
+            "Chat API's service token refused: SERVICE_TOKEN_AUDIENCE"
+        ]
+    );
+    // The application without keys keeps its secret.
+    assert_eq!(
+        auth.authenticate(Some("Bearer plain-secret"))
+            .await
+            .unwrap(),
+        Some(AuthenticatedApplication {
+            application_id: ApplicationId::new("plain")
+        })
+    );
+    assert_eq!(
+        auth.authenticate(Some("Bearer nothing")).await.unwrap(),
+        None
+    );
 }

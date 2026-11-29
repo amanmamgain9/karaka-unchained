@@ -72,7 +72,9 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   computed `disabled`.
 - [ ] **`server-auth`** (`disabled: true`; `delegated-access` supplies
   auth): the binary then refuses `mcp-application` and `application-http`
-  without a server-auth row. Missing: delegated auth.
+  without a server-auth row. PTL's file keeps the row, with its
+  application's `publicKeys`, so the chat API takes `chats` tokens (C1b).
+  Missing: the tool grant (C2).
 - [x] **`agent-preset-registry`** (`default: main-agent`): `KARAKA_PRESET`.
 - [x] **`preset-application`** (`disabled: true`): the binary has no
   built-in application preset.
@@ -102,12 +104,13 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   of model providers). Its `reasoning` and `maxTokens` are `!!js`, so
   they need literals.
 - [ ] **`delegated-access`** (`./plugins/delegated-access/index.mjs`):
-  partly ported as `karaka-delegated-access` (service tokens, step C1):
-  admission on the contract, the grants, `/v1/delegated-access`, and
+  partly ported as `karaka-delegated-access` (service tokens, steps C1
+  and C1b): admission on the contract, the grants, `/v1/delegated-access`,
+  `/v1/health`, and
   `/karaka/browser/applicationCreate` and `applicationPrompt`. Missing:
-  the grant on tool calls (C2), the browser chat `/karaka/browser/chat`
-  (C3, C4), `/v1/health` (open-ends), and literal values plus
-  `applicationId` in the row.
+  the grant on tool calls (C2) and the browser chat
+  `/karaka/browser/chat` (C3, C4), and literal values plus
+  `applicationId` in the row. `/v1/health` is served (C1b).
 - [x] **`tool-todo`** (`allowParallelInProgress: false`): a `tool-todo`
   row in `KARAKA_PLUGINS`, as written. Without a row the binary mounts it
   as dsh's base bundle does, `allowParallelInProgress: true`.

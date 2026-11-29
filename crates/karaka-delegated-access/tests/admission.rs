@@ -123,7 +123,7 @@ async fn admission_carries_the_admission_token_and_the_browser_credential() {
     let (url, server) = application(vec![
         (
             200,
-            json!({ "owner": owner, "toolCredential": "grant-1", "expiresAt": now_ms() + 60_000 })
+            json!({ "owner": owner, "grant": "grant-1", "expiresAt": now_ms() + 60_000 })
                 .to_string(),
         ),
         (200, json!({ "owner": owner }).to_string()),
@@ -140,7 +140,7 @@ async fn admission_carries_the_admission_token_and_the_browser_credential() {
         )
         .await
         .unwrap();
-    assert_eq!(admitted["toolCredential"], "grant-1");
+    assert_eq!(admitted["grant"], "grant-1");
     admission
         .admit(
             "browser-token",

@@ -113,7 +113,9 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        variable holding Karaka's PKCS #8 ES256 key), and
                        each application's publicKeys, a list of { kid,
                        publicKey } (SPKI PEM) or { kid,
-                       publicKeyCredential }, read at start
+                       publicKeyCredential }, read at start. An
+                       application with publicKeys calls the chat API
+                       with chats tokens and has no chatCredential
   mcp-application      an application's MCP endpoint: applicationId,
                        serverName, url, headers, toolCallTimeoutMs,
                        failOnStartupError, allow, deny, reconnect
@@ -160,8 +162,9 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        admission token signed with server-auth's key,
                        the browser credential in X-Karaka-User-Credential),
                        a prompt's grant kept for its tool calls; and GET
-                       /v1/delegated-access for applicationId's
-                       delegated-access token. It needs browser-auth and
+                       /v1/delegated-access and GET /v1/health (storage
+                       ready) for applicationId's delegated-access and
+                       health tokens. It needs browser-auth and
                        application-http rows
   session-postgres     chat's and serve's sessions in Postgres, in Play
                        This Life's tables, in place of KARAKA_SESSIONS

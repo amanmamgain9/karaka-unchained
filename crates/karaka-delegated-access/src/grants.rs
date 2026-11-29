@@ -5,7 +5,8 @@
 //! A grant is the application's `karaka-grant+jwt` (`docs/service-tokens.md`,
 //! "The user grant"), held unopened: Karaka only hands it back on the
 //! request's tool calls, and knows its expiry from the admission's
-//! `expiresAt`.
+//! `expiresAt`. Play This Life's answer named it `toolCredential`; the
+//! contract names it `grant`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -21,7 +22,8 @@ const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 /// One admitted request's grant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
-    /// The grant itself, unopened. (`toolCredential`.)
+    /// The grant itself, unopened. (`grant`; Play This Life's
+    /// `toolCredential`.)
     pub credential: String,
     /// When it expires, in milliseconds since the epoch. (`expiresAt`.)
     pub expires_at: u64,
@@ -58,7 +60,7 @@ impl Grants {
     ///
     /// # Errors
     ///
-    /// `Invalid tool grant.` (503): no `toolCredential` string, or an
+    /// `Invalid tool grant.` (503): no `grant` string, or an
     /// `expiresAt` that isn't a safe integer after `now`.
     pub fn save(
         &self,
@@ -69,7 +71,7 @@ impl Grants {
         now: u64,
     ) -> Result<(), Failure> {
         let invalid = || Failure::new("Invalid tool grant.", 503);
-        let credential = match admitted.get("toolCredential") {
+        let credential = match admitted.get("grant") {
             Some(Value::String(credential)) if !credential.is_empty() => credential.clone(),
             _ => return Err(invalid()),
         };
@@ -136,7 +138,7 @@ mod tests {
                 &user,
                 "chat",
                 "r1",
-                &admitted(json!({ "toolCredential": "g1", "expiresAt": 2000 })),
+                &admitted(json!({ "grant": "g1", "expiresAt": 2000 })),
                 1000,
             )
             .unwrap();
@@ -154,7 +156,7 @@ mod tests {
                 &user,
                 "chat",
                 "r2",
-                &admitted(json!({ "toolCredential": "g2", "expiresAt": 9000 })),
+                &admitted(json!({ "grant": "g2", "expiresAt": 9000 })),
                 3000,
             )
             .unwrap();
@@ -166,12 +168,12 @@ mod tests {
         let grants = Grants::new();
         for value in [
             json!({}),
-            json!({ "toolCredential": "", "expiresAt": 2000 }),
-            json!({ "toolCredential": 7, "expiresAt": 2000 }),
-            json!({ "toolCredential": "g", "expiresAt": 1000 }),
-            json!({ "toolCredential": "g", "expiresAt": 1500.5 }),
-            json!({ "toolCredential": "g", "expiresAt": "2000" }),
-            json!({ "toolCredential": "g", "expiresAt": 9_007_199_254_740_992_u64 }),
+            json!({ "grant": "", "expiresAt": 2000 }),
+            json!({ "grant": 7, "expiresAt": 2000 }),
+            json!({ "grant": "g", "expiresAt": 1000 }),
+            json!({ "grant": "g", "expiresAt": 1500.5 }),
+            json!({ "grant": "g", "expiresAt": "2000" }),
+            json!({ "grant": "g", "expiresAt": 9_007_199_254_740_992_u64 }),
         ] {
             assert_eq!(
                 grants.save(&owner("user"), "chat", "r", &admitted(value.clone()), 1000),

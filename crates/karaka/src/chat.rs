@@ -375,31 +375,37 @@ pub fn loop_plugins(
     } else {
         KarakaIdentityPlugin::new()
     }));
-    let credentials = global.server_auth.is_some();
-    if let Some(auth) = global.server_auth {
-        plugins.push(Box::new(CredentialsPlugin::with(
-            crate::launch::credentials(),
-        )));
-        plugins.push(Box::new(ServerAuthPlugin::bearer(auth)));
-    }
-    // Play This Life's run policy: bounds on its application's sessions,
-    // and their usage, each delivery attempt a fresh signed `usage` token.
     let serving = matches!(mode, Mode::Serve(_));
     let run_policy = global.run_policy.take();
     let assessment = global.assessment_events.take();
     let delegated = global.delegated_access.take();
+    // An application with public keys calls the chat API with `chats`
+    // tokens, so server-auth verifies them through the service tokens.
+    let keyed = !global.service_tokens.applications.is_empty();
     // Karaka's service tokens: what the run policy and admission sign, and
-    // what the assessment worker's route and the probe verify, from
-    // server-auth's keys.
-    if run_policy.is_some() || (serving && (assessment.is_some() || delegated.is_some())) {
-        if !credentials {
-            plugins.push(Box::new(CredentialsPlugin::with(
-                crate::launch::credentials(),
-            )));
-        }
+    // what the assessment worker's route, the probe, the health check and
+    // the chat API verify, from server-auth's keys.
+    let tokens =
+        keyed || run_policy.is_some() || (serving && (assessment.is_some() || delegated.is_some()));
+    if global.server_auth.is_some() || tokens {
+        plugins.push(Box::new(CredentialsPlugin::with(
+            crate::launch::credentials(),
+        )));
+    }
+    if tokens {
         plugins.push(Box::new(ServiceCredentialsPlugin::tokens(std::mem::take(
             &mut global.service_tokens,
         ))));
+    }
+    if let Some(auth) = global.server_auth {
+        plugins.push(Box::new(if keyed {
+            ServerAuthPlugin::bearer_and_tokens(
+                auth,
+                Arc::new(|line: &str| eprintln!("karaka: {line}")),
+            )
+        } else {
+            ServerAuthPlugin::bearer(auth)
+        }));
     }
     if let Some(policy) = run_policy {
         plugins.push(Box::new(

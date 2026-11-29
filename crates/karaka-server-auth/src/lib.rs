@@ -36,6 +36,8 @@ use karaka_identity::ApplicationId;
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
 use serde_json::Value;
 
+use token::Purpose;
+
 /// A verified application server. (Karaka: `AuthenticatedApplication`.)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthenticatedApplication {
@@ -75,8 +77,10 @@ pub trait ServerAuth: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationCredentialConfig {
     pub id: String,
-    /// The reference inbound chat requests must bear.
-    pub chat_credential: String,
+    /// The reference inbound chat requests must bear; `None` for an
+    /// application with public keys, whose chat requests bear `chats`
+    /// service tokens instead.
+    pub chat_credential: Option<String>,
     /// The reference sent to the application's MCP endpoint.
     pub tool_credential: String,
 }
@@ -179,15 +183,30 @@ impl ServerAuthConfig {
                 Some(_) => Err(format!("{at}: \"{key}\" must be a string")),
             };
             let id = field("id")?;
+            let keys = match row.get("publicKeys") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(keys)) => Some(keys),
+                Some(_) => return Err(format!("{at}: \"publicKeys\" must be a list")),
+            };
+            // One way in to the chat API: a fixed secret, or `chats` tokens
+            // from the application's keys, never both.
+            let chat_credential = match (row.get("chatCredential"), keys) {
+                (None | Some(Value::Null), Some(_)) => None,
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "{at}: an application with \"publicKeys\" calls the chat API with \
+                         `chats` service tokens, so it has no \"chatCredential\""
+                    ));
+                }
+                (_, None) => Some(field("chatCredential")?),
+            };
             applications.push(ApplicationCredentialConfig {
                 id: id.clone(),
-                chat_credential: field("chatCredential")?,
+                chat_credential,
                 tool_credential: field("toolCredential")?,
             });
-            let keys = match row.get("publicKeys") {
-                None | Some(Value::Null) => continue,
-                Some(Value::Array(keys)) => keys,
-                Some(_) => return Err(format!("{at}: \"publicKeys\" must be a list")),
+            let Some(keys) = keys else {
+                continue;
             };
             let mut configs = Vec::new();
             for (number, key) in keys.iter().enumerate() {
@@ -245,14 +264,19 @@ impl ServerAuthConfig {
 
 struct Application {
     id: ApplicationId,
-    chat: CredentialRef,
+    /// `None` for an application that calls with `chats` tokens.
+    chat: Option<CredentialRef>,
     tool: CredentialRef,
 }
 
-/// The shared-bearer provider. (Karaka: `BearerServerAuth`.)
+/// The shared-bearer provider. (Karaka: `BearerServerAuth`.) An
+/// application with public keys is verified by its `chats` service token
+/// instead ([`BearerServerAuth::verifying_chats`]).
 pub struct BearerServerAuth {
     applications: Vec<Application>,
     credentials: Arc<dyn Credentials>,
+    tokens: Option<Arc<dyn ServiceCredentials>>,
+    log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl BearerServerAuth {
@@ -277,7 +301,11 @@ impl BearerServerAuth {
             }
             applications.push(Application {
                 id: ApplicationId::new(&application.id),
-                chat: CredentialRef::new(&application.chat_credential)
+                chat: application
+                    .chat_credential
+                    .as_deref()
+                    .map(CredentialRef::new)
+                    .transpose()
                     .map_err(|error| error.to_string())?,
                 tool: CredentialRef::new(&application.tool_credential)
                     .map_err(|error| error.to_string())?,
@@ -286,7 +314,23 @@ impl BearerServerAuth {
         Ok(Self {
             applications,
             credentials,
+            tokens: None,
+            log: Arc::new(|_: &str| {}),
         })
+    }
+
+    /// Verifies the applications without a chat credential by their
+    /// `chats` service tokens, from `tokens`; refusals are logged to `log`.
+    pub fn verifying_chats(
+        self,
+        tokens: Arc<dyn ServiceCredentials>,
+        log: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Self {
+        Self {
+            tokens: Some(tokens),
+            log,
+            ..self
+        }
     }
 }
 
@@ -315,9 +359,35 @@ impl ServerAuth for BearerServerAuth {
             let Some(supplied) = authorization.and_then(bearer_token) else {
                 return Ok(None);
             };
+            // A token naming an application with keys is that
+            // application's to verify; nothing else is trusted from it.
+            if let Some(tokens) = &self.tokens
+                && let Some(named) = token::unverified_application(supplied)
+                && let Some(application) = self.applications.iter().find(|application| {
+                    application.chat.is_none() && application.id.as_str() == named
+                })
+            {
+                return Ok(
+                    match tokens.verify(supplied, application.id.as_str(), Purpose::Chats) {
+                        Ok(_) => Some(AuthenticatedApplication {
+                            application_id: application.id.clone(),
+                        }),
+                        Err(refusal) => {
+                            (self.log)(&format!(
+                                "Chat API's service token refused: {}",
+                                refusal.code()
+                            ));
+                            None
+                        }
+                    },
+                );
+            }
             let mut matched = None;
             for application in &self.applications {
-                let configured = self.credentials.resolve(&application.chat).await?;
+                let Some(chat) = &application.chat else {
+                    continue;
+                };
+                let configured = self.credentials.resolve(chat).await?;
                 if let Some(configured) = configured
                     && equal_secret(supplied, &configured.value)
                 {
@@ -391,14 +461,23 @@ pub struct ServerAuthPlugin {
 }
 
 enum Source {
-    Bearer(BearerConfig),
+    Bearer(BearerConfig, bool, Arc<dyn Fn(&str) + Send + Sync>),
     Given(Arc<dyn ServerAuth>),
 }
 
 impl ServerAuthPlugin {
     pub fn bearer(config: BearerConfig) -> Self {
         Self {
-            source: Source::Bearer(config),
+            source: Source::Bearer(config, false, Arc::new(|_: &str| {})),
+        }
+    }
+
+    /// The shared-bearer provider, verifying the applications without a
+    /// chat credential by their `chats` tokens, which requires
+    /// [`ServiceCredentials`]; refusals are logged to `log`.
+    pub fn bearer_and_tokens(config: BearerConfig, log: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
+        Self {
+            source: Source::Bearer(config, true, log),
         }
     }
 
@@ -420,15 +499,24 @@ impl Plugin for ServerAuthPlugin {
 
     fn requires(&self) -> Vec<PortId> {
         match self.source {
-            Source::Bearer(_) => vec![PortId::of::<dyn Credentials>()],
+            Source::Bearer(_, false, _) => vec![PortId::of::<dyn Credentials>()],
+            Source::Bearer(_, true, _) => vec![
+                PortId::of::<dyn Credentials>(),
+                PortId::of::<dyn ServiceCredentials>(),
+            ],
             Source::Given(_) => Vec::new(),
         }
     }
 
     async fn setup(&self, ctx: &mut PluginContext<'_>) -> Result<(), BoxError> {
         let auth: Arc<dyn ServerAuth> = match &self.source {
-            Source::Bearer(config) => {
-                Arc::new(BearerServerAuth::new(config, ctx.get::<dyn Credentials>())?)
+            Source::Bearer(config, tokens, log) => {
+                let auth = BearerServerAuth::new(config, ctx.get::<dyn Credentials>())?;
+                Arc::new(if *tokens {
+                    auth.verifying_chats(ctx.get::<dyn ServiceCredentials>(), Arc::clone(log))
+                } else {
+                    auth
+                })
             }
             Source::Given(auth) => Arc::clone(auth),
         };

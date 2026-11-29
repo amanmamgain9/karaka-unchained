@@ -3506,7 +3506,7 @@ fn serve_admits_browser_requests_through_the_application() {
         http_response(
             "200 OK",
             &[("content-type", "application/json")],
-            &serde_json::json!({ "owner": owner, "toolCredential": "grant-1", "expiresAt": now_ms + 600_000 }).to_string(),
+            &serde_json::json!({ "owner": owner, "grant": "grant-1", "expiresAt": now_ms + 600_000 }).to_string(),
         ),
         http_response(
             "403 Forbidden",
@@ -3517,7 +3517,7 @@ fn serve_admits_browser_requests_through_the_application() {
     std::fs::write(
         dir.join("plugins.yml"),
         format!(
-            "- name: server-auth\n  config:\n    karakaId: local\n    signingKeyId: karaka-1\n    signingKeyCredential: KARAKA_SIGNING_KEY\n    applications:\n      - id: app\n        chatCredential: APP_CHAT\n        toolCredential: APP_TOOLS\n        publicKeys:\n          - kid: app-1\n            publicKey: |\n{}\
+            "- name: server-auth\n  config:\n    karakaId: local\n    signingKeyId: karaka-1\n    signingKeyCredential: KARAKA_SIGNING_KEY\n    applications:\n      - id: app\n        toolCredential: APP_TOOLS\n        publicKeys:\n          - kid: app-1\n            publicKey: |\n{}\
              - id: browser-auth\n  config:\n    applicationId: app\n    issuer: https://app.example\n    audience: karaka\n    maxTokenAgeSeconds: 1800\n    keys:\n      - id: browser-1\n        algorithm: ES256\n        publicKey: |\n{}\
              - id: application-http\n  config:\n    path: /v1\n    handleQuestions: false\n    browserPath: /karaka/browser\n    browserAgentIds: [main]\n    browserMethods: [applicationHistory, applicationFollow, applicationCancel]\n    browserOrigins: [https://app.example]\n\
              - id: delegated-access\n  config:\n    applicationId: app\n    admissionUrl: http://{admission_address}/api/agent/admission\n    origins: [https://app.example]\n",
@@ -3657,6 +3657,37 @@ fn serve_admits_browser_requests_through_the_application() {
         (401, r#"{"error":"invalid_service_token"}"#)
     );
 
+    // The health check opens with a `health` token, and storage answers.
+    let signed = |purpose| {
+        app.sign(
+            &Party::App("app".into()),
+            &Party::Karaka("local".into()),
+            purpose,
+            None,
+            unix_now(),
+        )
+        .unwrap()
+    };
+    let get = |path: &str, token: &str| {
+        send(format!(
+            "GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        ))
+    };
+    let (status, head, body) = get("/v1/health", &signed(Purpose::Health));
+    assert_eq!((status, body.as_str()), (200, r#"{"ready":true}"#));
+    assert!(head.contains("cache-control: no-store"), "{head}");
+    let (status, _, body) = get("/v1/health", &signed(Purpose::DelegatedAccess));
+    assert_eq!(
+        (status, body.as_str()),
+        (401, r#"{"error":"invalid_service_token"}"#)
+    );
+    // The chat API: the application, having keys, calls with `chats`
+    // tokens; no fixed secret opens it.
+    let (status, _, body) = get("/v1/agents", &signed(Purpose::Chats));
+    assert_eq!(status, 200, "{body}");
+    let (status, _, _) = get("/v1/agents", "chat-secret");
+    assert_eq!(status, 401);
+
     // The prompt ran its turn.
     let sent = model.join().expect("the model ran");
     assert!(sent[0].contains("Hi through admission"), "{}", sent[0]);
@@ -3706,12 +3737,12 @@ fn serve_admits_browser_requests_through_the_application() {
     let mut rest = String::new();
     stderr.read_to_string(&mut rest).unwrap();
     assert!(status.success(), "{rest}");
-    assert!(
-        rest.contains(
-            "karaka: Delegated access probe's service token refused: SERVICE_TOKEN_AUDIENCE\n"
-        ),
-        "{rest}"
-    );
+    for line in [
+        "karaka: Delegated access probe's service token refused: SERVICE_TOKEN_AUDIENCE\n",
+        "karaka: Health check's service token refused: SERVICE_TOKEN_AUDIENCE\n",
+    ] {
+        assert!(rest.contains(line), "{rest}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4337,7 +4368,7 @@ fn serve_mounts_the_assessment_routes() {
     std::fs::write(
         &plugins,
         format!(
-            "- name: server-auth\n  config:\n    karakaId: local\n    applications:\n      - id: app\n        chatCredential: APP_CHAT\n        toolCredential: APP_TOOLS\n        publicKeys:\n          - kid: worker-1\n            publicKey: |\n{indented}- id: assessment-events\n  config:\n    applicationId: app\n    tenantId: tenant\n    issuer: https://app.example\n    audience: karaka\n    keyId: browser-1\n    origins: [https://app.example]\n"
+            "- name: server-auth\n  config:\n    karakaId: local\n    applications:\n      - id: app\n        toolCredential: APP_TOOLS\n        publicKeys:\n          - kid: worker-1\n            publicKey: |\n{indented}- id: assessment-events\n  config:\n    applicationId: app\n    tenantId: tenant\n    issuer: https://app.example\n    audience: karaka\n    keyId: browser-1\n    origins: [https://app.example]\n"
         ),
     )
     .unwrap();
