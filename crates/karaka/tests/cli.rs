@@ -35,6 +35,8 @@ const VARIABLES: &[&str] = &[
     "KARAKA_PRESET",
     "KARAKA_MCP_SERVERS",
     "KARAKA_PLUGINS",
+    // A patch file's harness home, which Karaka's launcher reads first.
+    "KARAKA_HOME",
     "KARAKA_APPLICATION_ID",
     "KARAKA_TENANT_ID",
     "KARAKA_USER_ID",
@@ -874,6 +876,117 @@ fn a_patch_file_shaped_like_play_this_lifes_runs_over_the_built_in_rows() {
     // raw lines.
     assert!(home.join("sessions").read_dir().unwrap().next().is_some());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Play This Life's layout, written fresh: the patch file in the project,
+/// the harness home at `.karaka`, and a preset whose plugins are
+/// `agents/main-agent/agent.cordis.yml`, included by the `../../../` path
+/// dsh resolves from the profile's directory, `.karaka/profiles/karaka`.
+/// That file includes another beside it, patching it, and turns a row off.
+#[test]
+fn a_preset_includes_its_agent_file_as_dsh_resolves_it() {
+    let project = scratch("patch-include");
+    let agents = project.join("agents");
+    std::fs::create_dir_all(agents.join("main-agent")).unwrap();
+    std::fs::create_dir_all(agents.join("shared")).unwrap();
+    std::fs::write(
+        project.join("karaka.cordis.yml"),
+        "- id: agent-preset-registry\n  config: { default: main-agent }\n\
+         - id: preset-application\n  disabled: true\n\
+         - insert:\n\
+         \x20   - id: preset-main-agent\n\
+         \x20     name: '@deepseek-ai/dsh-agent-preset'\n\
+         \x20     config:\n\
+         \x20       id: main-agent\n\
+         \x20       name: Main agent\n\
+         \x20       plugins:\n\
+         \x20         - id: main-agent\n\
+         \x20           name: cordis:include\n\
+         \x20           config:\n\
+         \x20             path: ../../../agents/main-agent/agent.cordis.yml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        agents.join("main-agent/agent.cordis.yml"),
+        "- id: persona\n  name: '@deepseek-ai/dsh-persona'\n  config: { prefix: You plan the player's week., complete: true }\n\
+         - id: questions\n  name: '@deepseek-ai/dsh-tool-ask-user'\n  disabled: true\n\
+         - id: shared\n  name: cordis:include\n  config:\n    path: ../shared/tools.cordis.yml\n    patches:\n      - id: tools\n        config: { mode: native, allow: [todo_write] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        agents.join("shared/tools.cordis.yml"),
+        "- id: tools\n  name: '@karaka-ai/agent/tool-policy'\n  config: { mode: native, allow: [working_directory] }\n",
+    )
+    .unwrap();
+    let (address, server) = serve_once(streamed(DEEPSEEK_HELLO));
+    let output = run_in(
+        Some(&project),
+        &["ask", "--patch", "karaka.cordis.yml", "hi"],
+        &[
+            ("KARAKA_HOME", project.join(".karaka").display().to_string()),
+            ("DEEPSEEK_API_KEY", "k".into()),
+            ("DEEPSEEK_BASE_URL", format!("http://{address}/anthropic")),
+        ],
+        "",
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let sent = server.join().expect("the server ran");
+    let body: Value = serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["system"], "You plan the player's week.");
+    let tools: Vec<&str> = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, ["todo_write"]);
+    // The run is kept under the launcher's harness home.
+    assert!(
+        project
+            .join(".karaka/sessions")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_some()
+    );
+
+    // A file the path doesn't reach, and a row named by a path in an
+    // included file, are refused where they are.
+    let main = agents.join("main-agent/agent.cordis.yml");
+    std::fs::write(&main, "- id: persona\n  name: ../persona.mjs\n").unwrap();
+    let refused = |output: Output| {
+        assert_eq!(output.status.code(), Some(1));
+        text(&output.stderr)
+    };
+    let ask = || {
+        run_in(
+            Some(&project),
+            &["ask", "--patch", "karaka.cordis.yml", "hi"],
+            &[
+                ("KARAKA_HOME", project.join(".karaka").display().to_string()),
+                ("DEEPSEEK_API_KEY", "k".into()),
+            ],
+            "",
+        )
+    };
+    let stderr = refused(ask());
+    assert!(
+        stderr.contains(&format!(
+            "{}: row 1 (../persona.mjs): is named by a file path",
+            main.display()
+        )),
+        "{stderr}"
+    );
+    std::fs::remove_file(&main).unwrap();
+    let stderr = refused(ask());
+    assert!(
+        stderr.contains(&format!(
+            "(cordis:include): config file not found: {}",
+            main.display()
+        )),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(project);
 }
 
 /// What a patch file can't say yet is refused, naming where; and it is the

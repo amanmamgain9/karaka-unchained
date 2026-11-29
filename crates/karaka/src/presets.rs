@@ -46,7 +46,7 @@
 //! that says where. `KARAKA_PRESET` names the default preset; without it,
 //! the file's first preset is the default.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use karaka_agent_presets::{
     AgentPresetsConfig, AgentPresetsPlugin, PresetContext, PresetDefinition, PresetFuture,
@@ -174,13 +174,18 @@ fn preset(
         Some(Value::Array(rows)) => rows.clone(),
         Some(_) => return Err(format!("{at}: \"plugins\" must be a list")),
     };
+    let mut expanded = Vec::new();
     for (index, plugin) in rows.iter().enumerate() {
-        plugins.push(plugin_row(
+        expand(
             plugin,
-            &format!("{at}, plugin {}", index + 1),
+            format!("{at}, plugin {}", index + 1),
             base,
-            watch_skills,
-        )?);
+            &mut Vec::new(),
+            &mut expanded,
+        )?;
+    }
+    for (plugin, place, base) in &expanded {
+        plugins.push(plugin_row(plugin, place, base, watch_skills)?);
     }
     let order = match row.get("order") {
         None | Some(Value::Null) => None,
@@ -194,6 +199,113 @@ fn preset(
         plugins,
         id,
     })
+}
+
+/// The include's names. (dsh: the `cordis:include` builtin,
+/// `boot/app-boot/src/index.ts:781`, and its package,
+/// `compatibility-preflight.ts:132`.)
+const INCLUDE: [&str; 2] = ["cordis:include", "@deepseek-ai/cordis-plugin-include"];
+
+/// One preset plugin row, with every `cordis:include` in it read, each in
+/// place of its row; a row with `disabled: true` left out. Each row keeps
+/// the place errors name it by and the directory its relative paths are
+/// read from. (dsh: the `Include` plugin, `vendor/include/src/index.ts`.)
+///
+/// An include's `config.path` is a URL relative to its tree's base: for a
+/// preset's own rows, the base of the registry's context, which in a
+/// profile is the profile's directory; for the rows of an included file,
+/// that file's directory. dsh resolves it as a URL, and checks nothing
+/// about where it leads.
+fn expand(
+    row: &Value,
+    at: String,
+    base: &Path,
+    open: &mut Vec<PathBuf>,
+    out: &mut Vec<(Value, String, PathBuf)>,
+) -> Result<(), String> {
+    let Value::Object(map) = row else {
+        return Err(format!("{at} must be a mapping"));
+    };
+    match map.get("disabled") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => return Ok(()),
+        Some(_) => return Err(format!("{at}: \"disabled\" must be true or false")),
+    }
+    let name = map.get("name").and_then(Value::as_str).unwrap_or("");
+    if !INCLUDE.contains(&name) {
+        if name.starts_with("./") || name.starts_with("../") || name.starts_with('/') {
+            return Err(format!(
+                "{at} ({name}): is named by a file path, a module dsh imports; Karaka runs only \
+                 the plugins built into it, so name one of those by its package"
+            ));
+        }
+        let mut row = map.clone();
+        row.remove("disabled");
+        out.push((Value::Object(row), at, base.to_path_buf()));
+        return Ok(());
+    }
+    let at = format!("{at} ({name})");
+    let empty = Value::Object(Map::new());
+    let config = object(
+        map.get("config").unwrap_or(&empty),
+        &at,
+        &["path", "patches", "initial", "enableLogs"],
+    )?;
+    if config.contains_key("initial") {
+        return Err(format!(
+            "{at}: \"initial\" writes the file when it is missing, which Karaka doesn't do; \
+             write the file"
+        ));
+    }
+    let path = string(config, "path", &at)?.ok_or(format!("{at} needs a \"path\""))?;
+    let path = path.strip_prefix("file://").unwrap_or(&path);
+    let filename = PathBuf::from(karaka_launch_environment::absolute(
+        &base.join(path).to_string_lossy(),
+    ));
+    let shown = filename.display().to_string();
+    match filename.extension().and_then(|ext| ext.to_str()) {
+        Some("yml" | "yaml" | "json") => {}
+        other => {
+            return Err(format!(
+                "{at}: extension \"{}\" not supported",
+                other.map(|ext| format!(".{ext}")).unwrap_or_default()
+            ));
+        }
+    }
+    if open.contains(&filename) {
+        return Err(format!("{at}: {shown} includes itself"));
+    }
+    let text = match std::fs::read_to_string(&filename) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("{at}: config file not found: {shown}"));
+        }
+        Err(error) => return Err(format!("{at}: {shown}: {error}")),
+    };
+    let rows = crate::patch::entry_list(&text, &shown).map_err(|error| format!("{at}: {error}"))?;
+    let patches = match config.get("patches") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(patches)) => patches.clone(),
+        Some(_) => return Err(format!("{at}: \"patches\" must be a list")),
+    };
+    let rows = crate::patch::apply(rows, &patches, &mut |line| {
+        eprintln!("karaka: {at}: {line}");
+    });
+    let inner = filename
+        .parent()
+        .map_or_else(|| base.to_path_buf(), Path::to_path_buf);
+    open.push(filename.clone());
+    for (index, row) in rows.iter().enumerate() {
+        expand(
+            row,
+            format!("{shown}: row {}", index + 1),
+            &inner,
+            open,
+            out,
+        )?;
+    }
+    open.pop();
+    Ok(())
 }
 
 fn plugin_row(

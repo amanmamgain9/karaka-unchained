@@ -8192,3 +8192,71 @@ Rows named by a file path, and what each would map to:
 
 The CLI fixture is the check: a real run needs Play This Life's own file,
 which `!!js` and path-named rows still block.
+
+## Patch files, step B: `cordis:include` in a preset
+
+### What dsh does
+
+- **A preset's plugins** are mounted in a context extended with the base
+  of the registry's own context (`agent-preset-registry/src/index.ts:
+  82-109`), and the registry is a row of the profile, so that base is the
+  root include's: the profile's directory (`app-boot/src/index.ts:1222`),
+  `$DSH_HOME/profiles/<profile>` (`profile.ts:169-176`). Karaka's launcher
+  runs dsh with the profile `karaka` and `DSH_HOME` set to `KARAKA_HOME`,
+  else `DSH_HOME`, else `./.karaka` (`packages/karaka/agent/src/bin.ts:
+  23-28`), which is why Play This Life writes `../../../agents/…`.
+- **`cordis:include`** (`vendor/include/src/index.ts`): `config.path`
+  resolved as a URL against the tree's base, nothing checked about where
+  it leads; `.json`, `.yaml` or `.yml` only (`extension "x" not
+  supported`); a missing file is `config file not found: <file>` unless
+  `initial` is given, which dsh writes; the file must be a top-level list
+  of entries (`config file must be a top-level array of entries:
+  <file>`); its `patches` applied with the same algorithm; and its rows'
+  base is the file's own directory, so a nested include is read from
+  there.
+
+### What was ported
+
+- **The home and the profile** (`main.rs`, `patch.rs`): with `--patch`,
+  the binary sets `DSH_HOME` as Karaka's launcher does before it reads
+  anything, so the `.env` layers, the credential store, the sessions and
+  the includes all agree; `profile_dir` is `$DSH_HOME/profiles/karaka`,
+  the profile the built-in rows stand for, and a preset's rows are read
+  from there.
+- **`expand`** (`presets.rs`): a preset's plugin rows, each
+  `cordis:include` (or `@deepseek-ai/cordis-plugin-include`) read in its
+  place with dsh's checks and messages, its `patches` applied, its rows
+  expanded from its own directory; a row with `disabled: true` left out,
+  an include too; a row named by a path refused naming the file and row;
+  an include that includes itself refused.
+- **`entry_list`** (`patch.rs`): an included file, YAML or JSON, `!!js`
+  refused at its line.
+
+### Departures, with reasons
+
+- **`initial` is refused**: dsh writes the missing file; Karaka reads
+  only.
+- **An include that includes itself** is refused; dsh would recurse.
+- **Includes outside a preset**, and `cordis:group` rows, aren't read yet
+  (open end).
+- **Without `--patch`**, the harness home stays dsh's (`DSH_HOME`, else
+  `~/.dsh`): only a patch run stands for Karaka's profile.
+
+### Tests
+
+- **The binary, 1** (`tests/cli.rs`): Play This Life's layout, written
+  fresh: the patch file in the project, `KARAKA_HOME` at `.karaka`, a
+  `main-agent` preset including `agents/main-agent/agent.cordis.yml` by
+  `../../../`; that file has a persona, a disabled question tool, and an
+  include of `../shared/tools.cordis.yml` with a patch replacing its tool
+  policy's config. The ask sends the persona alone and `todo_write`
+  alone, and the run is stored under `.karaka/sessions`. Then a
+  path-named row in the agent file is refused naming the file and row,
+  and a missing agent file is `config file not found`.
+- The CLI tests' harness also removes `KARAKA_HOME`.
+- The workspace: 1792 passed and 1 ignored.
+
+### A live check
+
+The CLI test is the check. A real run of Play This Life's own files still
+needs its `!!js` values and path-named rows decided.

@@ -93,6 +93,24 @@ pub fn parse(text: &str, file: &str) -> Result<Vec<Value>, String> {
     Ok(patches)
 }
 
+/// An included file's rows: a top-level list of entries, YAML or JSON.
+/// (dsh: `Include.read`, `vendor/include/src/index.ts:212-232`.)
+///
+/// # Errors
+///
+/// A `!!js` value, a file that doesn't parse, or one that isn't a list.
+pub fn entry_list(text: &str, file: &str) -> Result<Vec<Value>, String> {
+    check_no_js(text, file)?;
+    let documents =
+        YamlLoader::load_from_str(text).map_err(|error| format!("{file}: not YAML: {error}"))?;
+    match documents.first().map(json) {
+        Some(Value::Array(rows)) => Ok(rows),
+        _ => Err(format!(
+            "config file must be a top-level array of entries: {file}"
+        )),
+    }
+}
+
 /// Refuses every `!!js` scalar, with where it is.
 fn check_no_js(text: &str, file: &str) -> Result<(), String> {
     struct Js(Vec<(Marker, String)>);
@@ -490,10 +508,18 @@ pub fn compose(rows: &[Value], file: &str, dsh_home: &str) -> Result<Composition
     })
 }
 
-/// Where relative paths in the file are read from: its own directory.
-pub fn base(path: &Path) -> PathBuf {
-    path.parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+/// The profile the built-in rows stand for: Karaka's.
+pub const PROFILE: &str = "karaka";
+
+/// The profile's directory, `$DSH_HOME/profiles/karaka`, where dsh's root
+/// include sits and so where a preset's includes are resolved from. (dsh:
+/// `resolveProfileDir`, `boot/app-boot/src/profile.ts:169-176`, and the
+/// root include's `ctx.baseUrl`, `index.ts:1222`.)
+pub fn profile_dir(dsh_home: &str) -> String {
+    karaka_launch_environment::join(
+        &karaka_launch_environment::join(dsh_home, "profiles"),
+        PROFILE,
+    )
 }
 
 #[cfg(test)]

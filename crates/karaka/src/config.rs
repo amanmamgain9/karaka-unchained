@@ -257,7 +257,9 @@ impl Config {
                     composed.global,
                     Some(Patched {
                         file,
-                        base: crate::patch::base(path),
+                        // dsh resolves a preset's includes from the
+                        // registry's base, the profile's directory.
+                        base: PathBuf::from(crate::patch::profile_dir(&home)),
                         presets: composed.presets,
                         default_preset: composed.default_preset,
                         raw_sessions: composed.raw_sessions,

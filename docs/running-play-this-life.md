@@ -52,8 +52,10 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   `sessions`, `filesystem`, `working-directory`, `skill`, `tool-skill`,
   `approval`, `user-questions`, `system-prompt`): a patch file patches
   them by id, or inserts them by package name.
-- [ ] **`cordis:include`** in a preset: still refused (patch files,
-  step B), so each agent file's rows are inlined in the preset row.
+- [x] **`cordis:include`** in a preset: read as dsh reads it, the path
+  from the profile's directory, `$DSH_HOME/profiles/karaka`, so PTL's
+  `../../../agents/<id>/agent.cordis.yml` reaches its agent files
+  (patch files, step B).
 
 ## `karaka.cordis.yml`, top level
 
@@ -85,9 +87,9 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
 
 ## `karaka.cordis.yml`, inside `insert`
 
-- [ ] **Three `dsh-agent-preset` rows** (`main-agent`,
-  `completion-assessment`, `ginger-memory`): their `id`, `name`,
-  `description` and `order` fit `KARAKA_PRESETS`. Missing: `cordis:include`.
+- [x] **Three `dsh-agent-preset` rows** (`main-agent`,
+  `completion-assessment`, `ginger-memory`): read from the patch file,
+  each including its agent file. The agent files' own rows are below.
 - [x] **`filesystem`**, **`skill`**, **`tool-skill`**, **`user-questions`**:
   mounted by default.
 - [x] **`working-directory`** (`defaultDirectory: process.cwd()`): the
@@ -187,8 +189,8 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   `KARAKA_USER_ID`, which only the binary reads, asks for a CLI owner,
   and needs the other two. Karaka's TypeScript identity reads none of
   them.
-- [ ] **The harness home.** The TypeScript CLI's is `<project>/.karaka`;
-  the binary's is `DSH_HOME`, else `~/.dsh`. `DSH_HOME=<project>/.karaka`
-  matches it.
+- [x] **The harness home.** With `--patch`, the binary takes it as
+  Karaka's launcher gives it to dsh: `KARAKA_HOME`, else `DSH_HOME`, else
+  `./.karaka`.
 - [x] **`.env` files**: `./.env` and `$DSH_HOME/.env`, layered under the
   environment, as dsh's launcher reads them.

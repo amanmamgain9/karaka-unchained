@@ -183,7 +183,11 @@ Options, before the question:
                             exactly as given; an unknown id is an error
   --patch <file>            a dsh patch file over the built-in rows,
                             Karaka's profile's: rows patched by id,
-                            `insert` rows, agent presets. It replaces
+                            `insert` rows, agent presets, whose
+                            cordis:include paths are read from
+                            $DSH_HOME/profiles/karaka. The harness home is
+                            KARAKA_HOME, else DSH_HOME, else ./.karaka, as
+                            Karaka's launcher gives it. It replaces
                             KARAKA_PLUGINS, KARAKA_PRESETS, KARAKA_PRESET,
                             KARAKA_SESSIONS and KARAKA_SYSTEM; !!js values
                             and rows named by a file path are refused
@@ -380,6 +384,22 @@ fn main() -> ExitCode {
     // A run reads the `.env` layers and the credential store first, as
     // dsh's CLI does for a profile run (`apps/cli/src/bin.ts:36`), while
     // this is the process's only thread.
+    // With a patch file the binary runs as Karaka's TypeScript profile,
+    // under the harness home Karaka's own launcher gives dsh:
+    // `KARAKA_HOME`, else `DSH_HOME`, else `./.karaka`
+    // (`packages/karaka/agent/src/bin.ts:23-28`).
+    if let Command::Ask(_, options)
+    | Command::AskFromStdin(options)
+    | Command::Chat(options)
+    | Command::Serve(options) = &command
+        && options.patch.is_some()
+    {
+        let home = std::env::var("KARAKA_HOME")
+            .or_else(|_| std::env::var("DSH_HOME"))
+            .unwrap_or_else(|_| ".karaka".into());
+        // SAFETY: the process's only thread, before the runtime starts.
+        unsafe { std::env::set_var("DSH_HOME", karaka_launch_environment::absolute(&home)) };
+    }
     if !matches!(command, Command::ProvisionPostgres(_))
         && let Err(message) = launch::start()
     {

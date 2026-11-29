@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after patch files step A: `--patch` over the built-in rows.
+Last updated 2026-11-29, after patch files step B: `cordis:include` in a preset.
 
 ## Needs you
 
@@ -585,11 +585,11 @@ From Play This Life's plugin list:
   in place; Karaka refuses it with dsh's message for a layout it doesn't
   recognize. Nothing Karaka writes is flat. (Credentials, step B)
 - **Karaka's TypeScript CLI moves the harness home.** It runs dsh with
-  `DSH_HOME` set to `KARAKA_HOME`, else `<project>/.karaka`
-  (`packages/karaka/agent/src/bin.ts:23-28`), so its home `.env`, and
-  the store step B reads, are there. The Rust binary reads `DSH_HOME` as
-  dsh does, `~/.dsh` by default; setting `DSH_HOME=<project>/.karaka`
-  matches the TypeScript CLI. (Credentials, step A)
+  `DSH_HOME` set to `KARAKA_HOME`, else `DSH_HOME`, else `./.karaka`
+  (`packages/karaka/agent/src/bin.ts:23-28`). With `--patch`, where the
+  binary runs as that profile, it does the same; without, it reads
+  `DSH_HOME` as dsh does, `~/.dsh` by default. (Credentials, step A;
+  Patch files, step B)
 - **Play This Life's variables the binary names differently, or reads
   together.** Its file reads `KARAKA_REASONING_EFFORT`,
   `KARAKA_MAX_OUTPUT_TOKENS` (393216 for DeepSeek, 128000 for Anthropic)
@@ -613,13 +613,11 @@ From Play This Life's plugin list:
   (`maxRetries`); Karaka's `RetryPolicyConfig` reads snake_case, so the
   row refuses `retryPolicy` for now, with the image and file limits its
   adapter can't honour. (Model providers, step 1)
-- **Patch files, step B: `cordis:include`.** A preset row's plugins by
-  `cordis:include`, with `config.path` resolved as dsh resolves it: from
-  the profile's directory, `$DSH_HOME/profiles/<profile>/`, which is why
-  Play This Life writes `../../../agents/…`, and an included file's own
-  includes from its directory. Also a preset plugin row's `disabled`, and
-  `group` rows (`cordis:group`), which nothing Karaka reads uses yet.
-  (Patch files, step A)
+- **Patch files: includes and groups outside presets, and `initial`.**
+  `cordis:include` is read inside an agent preset's plugins; one at the
+  patch file's root, and `cordis:group` rows, which nothing Karaka reads
+  uses, aren't. An include's `initial`, which dsh writes when the file is
+  missing, is refused. (Patch files, step B)
 - **Patch files: `!!js` values and rows named by a file path.** Both are
   refused, naming where: Karaka has no JavaScript engine, and runs only
   its built-in plugins. Which of Play This Life's rows they block, and
