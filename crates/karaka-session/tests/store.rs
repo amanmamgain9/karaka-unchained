@@ -9,7 +9,8 @@ use karaka_model::Message;
 use karaka_session::{
     AdapterDefaults, Appended, CallConfig, Entry, Extra, FlushFuture, LogError, RequestContext,
     RequestHeader, RequestHeaderReason, Seq, SessionError, SessionEvent, SessionHeader, SessionId,
-    SessionListener, SessionStore, SurfaceIntent, SurfaceOp, Time, UserMessage, UserSource,
+    SessionListener, SessionLog, SessionStore, SurfaceIntent, SurfaceOp, SurfaceReplacement, Time,
+    UserMessage, UserSource,
 };
 
 fn id(name: &str) -> SessionId {
@@ -431,6 +432,54 @@ fn each_surface_replacement_counts() {
         })
         .unwrap();
     assert_eq!(session.surface_generation(), 1);
+}
+
+/// Each replacement keeps the nodes it took out, as dsh's `foldSurface`
+/// reports them (`SurfaceFoldReplacement.shadowedSeqs`).
+#[test]
+fn each_surface_replacement_names_the_nodes_it_took_out() {
+    let mut log = SessionLog::new();
+    for text in ["one", "two", "three"] {
+        log.append(user(text)).unwrap();
+    }
+    let SessionEvent::UserMessage { message, .. } = user("one and two") else {
+        unreachable!()
+    };
+    log.append(SessionEvent::UserMessage {
+        message,
+        surface: SurfaceIntent {
+            op: SurfaceOp::Replace {
+                start: Seq(0),
+                end: Seq(1),
+            },
+            sources: vec![Seq(0), Seq(1)],
+        },
+    })
+    .unwrap();
+    assert_eq!(log.surface_nodes(), [Seq(3), Seq(2)]);
+    assert_eq!(
+        log.surface_replacements(),
+        [SurfaceReplacement {
+            seq: Seq(3),
+            shadowed: vec![Seq(0), Seq(1)],
+        }]
+    );
+    // A refused replacement records nothing.
+    let SessionEvent::UserMessage { message, .. } = user("gone") else {
+        unreachable!()
+    };
+    log.append(SessionEvent::UserMessage {
+        message,
+        surface: SurfaceIntent {
+            op: SurfaceOp::Replace {
+                start: Seq(0),
+                end: Seq(0),
+            },
+            sources: vec![Seq(0)],
+        },
+    })
+    .unwrap_err();
+    assert_eq!(log.surface_replacements().len(), 1);
 }
 
 /// Records what it hears, and keeps (or fails) the sessions it is told to.

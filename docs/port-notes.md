@@ -7266,3 +7266,141 @@ the resumed run's at the first run's watermark, and the stored log holds a
 hand-back: the first request carried seqs 0-8, the second 9-19 with
 `afterSeq: 8`, and the log watermarks at 9 (through 8) and 20 (through
 19).
+
+## Session query, step A: the corpus reads and `session-query-sqlite` with search off
+
+Karaka's TypeScript profile (`aug-finalizations/karaka/packages/karaka/
+agent/cordis.patch.yml`) mounts two rows this area covers: `storage` and
+`session-query-sqlite`. This step ports what the second one gives a
+deployment that configures it as the profile does, and finds the first
+has nothing to port yet.
+
+### What the profile mounts, and what dsh's base bundle mounts
+
+- **`session-query-sqlite`:** `path: ':memory:'`, `openAt: never`. dsh's
+  base bundle has the same row (`bundle/base/cordis.patch.yml:157-161`),
+  and its web-app bundle restates it. Under `never`, SQLite is never
+  imported or opened: the engine's exact reads, filters and traces stay,
+  and `searchSessions` and `searchEvents` refuse before reading their
+  request (`session-query-sqlite/src/index.ts:332-343`).
+- **`storage`:** the hub alone (`packages/storage/storage`). It is a
+  registry of backends and data forms and does no IO itself; the
+  backends (`storage-json`, `storage-sqlite`) and the form
+  (`storage-domain`) inject it, and `storageDomain`'s consumers are
+  schedule, workspace and session-projection-cache. The profile mounts no
+  backend, form or consumer, so its hub is inert. dsh's base bundle
+  mounts the hub with `storage-json` (`root: dshHomePath('storages')`),
+  `storage-domain` (`backend: json`) and `session-projection-cache`
+  (`bundle/base/cordis.patch.yml:175-200`); none of those is in the
+  profile, and Play This Life's own files add no storage or query rows.
+  Nothing is ported for it.
+
+### No SQLite dependency
+
+None is needed for what either file mounts: `openAt: never` never opens
+the index. `Cargo.lock` has no `rusqlite`, `libsqlite3-sys` or `sqlx`
+today. When search is wanted (step C), the one dependency would be
+`rusqlite` with its `bundled` feature: it compiles SQLite in, with FTS5,
+so the build doesn't depend on the machine's library, as dsh's
+`node:sqlite` doesn't.
+
+### Who consumes the service
+
+- In dsh: session-controller (`observeSession`, `listSessions`,
+  `traceSession`); session-reference (`listSessions`, `readSurface`);
+  ui-deliverables (`readEvent`); session-log-export (`traceSession`); and
+  the experimental session-query tool (search, traces, filters, titles).
+- In Karaka's TypeScript transport (`application.ts`): `observeSession`
+  only, which the Rust `karaka-transport-http` already uses.
+- So `listSessions` and `readSurface` matter next for session-reference,
+  still to port; the rest serve plugins Karaka doesn't mount.
+
+### What was ported
+
+- **The config** (`config.rs`): dsh's `resolveConfig`, every default and
+  every check in its words, `session-search SQLite config: …`
+  (`SESSION_QUERY_INVALID_CONFIG`), defaulting `openAt` to `startup` as
+  dsh does.
+- **The corpus** (`corpus.rs`, from `corpus.ts`, `cold-read.ts` and
+  `sources.ts`): live sessions over stored ones; a stored one read only
+  if storage lists it, through a read handle, with an interrupted last
+  turn closed in memory (`interrupted_turn_closers`); a session attached
+  meanwhile read live; headers compared on id, `createdAt`, `cwd`,
+  `parentSession`, `isSeeded` and `delegationDepth`. dsh's errors and
+  codes: not found, listing failed, failed to read, corrupt, and the
+  header conflict.
+- **The reads** (`SessionQuery`): `list_sessions` (newest first, then by
+  id; `live`, `persisted`, `format_status`), `read_session` (the log,
+  replay-checked), `read_surface` (`captured_through_seq` and the
+  surface's events in model order) and `list_events` (`current`,
+  `shadowed` or `log-only`, from one fold).
+- **Search refused:** `assert_search_enabled`, dsh's
+  `_assertSearchEnabled`, with its message and
+  `SESSION_QUERY_SEARCH_DISABLED`.
+- **The fold's replacements** (`karaka-session`): `SessionLog::
+  surface_replacements`, each replacement's seq and the nodes it took
+  out, dsh's `foldSurface(...).replacements`. `list_events` tells
+  `shadowed` from `log-only` by it; `traceEvent` will need it too.
+- **The binary:** a `session-query-sqlite` row (also
+  `@deepseek-ai/dsh-session-query-sqlite`), configured or
+  `disabled: true`, mounted without a row with the base bundle's config.
+  The service is now mounted for every command, as dsh's base bundle
+  mounts it, with storage when the binary has some; before, only `serve`
+  with `application-http` mounted it. `application-http` with the row
+  turned off is refused at start.
+
+### Departures, with reasons
+
+- **Only `openAt: never` starts.** `startup` and `first-search` need the
+  index; Karaka refuses them when the row loads, after dsh's own checks,
+  rather than accept a row it can't honour. dsh's default is `startup`,
+  so a row without `openAt` is refused too; the binary's no-row default
+  is the base bundle's `never`.
+- **Unknown keys are refused**, as every Karaka row does; Cordis's schema
+  would drop them.
+- **A log that doesn't replay**, in `read_session`, carries
+  `SESSION_QUERY_INVALID_SURFACE` with the log's own words. dsh lets
+  `Session.create`'s plain error through, which has no code; Karaka's
+  error always has one, and this is the nearest in dsh's list.
+- **Ids sort by their bytes** where dsh uses `localeCompare`; they agree
+  for the ASCII ids Karaka makes.
+- **No cancellation signals**, no batch reads (`projectMany`, which
+  `persistedReadConcurrency` bounds) and no cache of cold preparations
+  (`preparedSessionCacheSize`): the config keeps both numbers for when
+  they are ported. Reads are one at a time.
+- **`list_events` and `read_surface` replay the log** to fold it, a live
+  one included, as dsh's `foldSurface` refolds the events it was given.
+
+### Tests
+
+- **The config, 4** (`tests/config.rs`): the base bundle's row is dsh's
+  defaults; every key kept; each refusal in dsh's words; unknown keys and
+  the `openAt` values that need an index.
+- **The corpus, 10** (`tests/corpus.rs`, over storage faked in memory):
+  live over stored, newest first then by id, without storage only live;
+  a live header conflicting with the stored one; a failed listing; a cold
+  read with its interrupted turn closed and nothing made live or
+  written; a live read that never asks storage; not found with and
+  without storage; corrupt and failed reads; a stored header that differs
+  from the listing; `current`, `shadowed` and `log-only` with the surface
+  in model order and an empty log's `None`; search refused.
+- **The fold, 1** (`karaka-session/tests/store.rs`): a replacement names
+  the nodes it took out, and a refused one records nothing.
+- **The binary, 1** (`plugins.rs`): the profile's row parses to the base
+  bundle's config; `disabled`, a second row, `first-search`, and
+  `application-http` without the service are refused.
+- The workspace: 1733 passed and 1 ignored.
+
+### A live check
+
+None that shows more than the tests: no command reads through the new
+calls yet. Every `ask`, `chat` and `serve` the CLI tests start now mounts
+the service, and `serve`'s history route reads through `observe_session`
+as before.
+
+### Next steps
+
+- **B:** `traceSession`, `traceEvent`, `readEvent`, the filters and the
+  titles, from `tracing.ts`, `filters.ts` and the title fold.
+- **C, when search is wanted:** the SQLite index under `startup` and
+  `first-search`, its cursors and generations, with `rusqlite` (bundled).

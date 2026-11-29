@@ -8,7 +8,7 @@ use crate::derive::{self, History};
 use crate::event::{Entry, Seq, SessionEvent, Time};
 use crate::repair;
 use crate::request::{RequestContext, RequestHeader, canonical_header};
-use crate::surface::SurfaceFold;
+use crate::surface::{SurfaceFold, SurfaceReplacement};
 
 /// One session's events, in the order they happened. (dsh v4: `Session`.)
 ///
@@ -180,6 +180,12 @@ impl SessionLog {
     /// `session.surface.nodes`.)
     pub fn surface_nodes(&self) -> &[Seq] {
         self.surface.nodes()
+    }
+
+    /// Each replacement on the surface, in log order, with the nodes it
+    /// took out. (dsh v4: `foldSurface(...).replacements`.)
+    pub fn surface_replacements(&self) -> &[SurfaceReplacement] {
+        self.surface.replacements()
     }
 
     /// The system prompt and conversation to send the model, derived from

@@ -211,6 +211,18 @@ pub fn loop_plugins(
     plugins.push(Box::new(ToolsPlugin));
     plugins.push(Box::new(SessionsPlugin));
     plugins.push(Box::new(SessionProjectionsPlugin));
+    // The sessions' reads, live and stored, for every command, as dsh's
+    // base bundle mounts `session-query-sqlite`
+    // (`bundle/base/cordis.patch.yml:157-161`): search off, SQLite never
+    // opened. `application-http` reads the chats it serves through it.
+    if let Some(query) = std::mem::take(&mut global.session_query).mounted() {
+        let plugin = if persist {
+            SessionQueryPlugin::with_persistence()
+        } else {
+            SessionQueryPlugin::new()
+        };
+        plugins.push(Box::new(plugin.config(query)));
+    }
     // The token meter, on the host plane for every command, as dsh's base
     // bundle mounts it (`bundle/base/cordis.patch.yml`): its three units
     // serve every session's usage and context pressure, and compaction
@@ -387,7 +399,6 @@ pub fn loop_plugins(
                     global.at
                 ));
             }
-            plugins.push(Box::new(SessionQueryPlugin::with_persistence()));
             plugins.push(Box::new(AgentDefaultModelPlugin::new(default_model)));
             plugins.push(Box::new(TransportHttpPlugin::new(transport, has_presets)?));
         }

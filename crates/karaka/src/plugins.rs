@@ -63,7 +63,14 @@
 //!   session's log, uploaded with each DeepSeek request, with its config
 //!   (`enabled`, `maxBytes`). Both are mounted without a row, as dsh's base
 //!   bundle mounts them; Karaka's own TypeScript profile turns the upload
-//!   off with `enabled: false`.
+//!   off with `enabled: false`;
+//! - `session-query-sqlite` (`@deepseek-ai/dsh-session-query-sqlite`): the
+//!   sessions' reads, live and stored, with its config (`path`, `openAt`
+//!   and the rest). It is mounted without a row with dsh's base bundle's
+//!   config, `path: ':memory:'` and `openAt: never`, which Karaka's
+//!   TypeScript profile restates; `never` is the only `openAt` Karaka
+//!   accepts until it has the SQLite search index. `application-http`
+//!   needs it.
 //!
 //! Anything else, an unknown key included, fails the start with a message
 //! that says where, and so do rows that don't fit together: an endpoint
@@ -84,6 +91,7 @@ use karaka_mcp_client::McpServerConfig;
 use karaka_server_auth::{BearerConfig, BearerServerAuth};
 use karaka_session_log_deepseek::SessionLogConfig;
 use karaka_session_postgres::PostgresConfig;
+use karaka_session_query::SessionQueryConfig;
 use karaka_transport_http::{BrowserConfig, TransportConfig, normalize_base};
 use serde_json::{Map, Value};
 use yaml_rust2::YamlLoader;
@@ -144,6 +152,8 @@ pub struct GlobalPlugins {
     pub deepseek_extensions: Row<()>,
     /// What the `session-log-deepseek` row asks for.
     pub session_log: Row<SessionLogConfig>,
+    /// What the `session-query-sqlite` row asks for.
+    pub session_query: Row<SessionQueryConfig>,
     /// The file, for errors that name it.
     pub at: String,
 }
@@ -184,6 +194,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
     let mut pruner_at: Option<String> = None;
     let mut extensions_at: Option<String> = None;
     let mut session_log_at: Option<String> = None;
+    let mut session_query_at: Option<String> = None;
     let mut endpoints_at: Vec<String> = Vec::new();
     let empty = Value::Object(Map::new());
     for (index, row) in rows.iter().enumerate() {
@@ -221,9 +232,14 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
             name.as_str(),
             "session-log-deepseek" | "@deepseek-ai/dsh-session-log-deepseek"
         );
+        let session_query = matches!(
+            name.as_str(),
+            "session-query-sqlite" | "@deepseek-ai/dsh-session-query-sqlite"
+        );
         for (this, at, row) in [
             (extensions, &extensions_at, "deepseek-llm-api-extensions"),
             (session_log, &session_log_at, "session-log-deepseek"),
+            (session_query, &session_query_at, "session-query-sqlite"),
         ] {
             if this && at.is_some() {
                 return Err(format!("{place} ({name}): only one {row} row may be given"));
@@ -242,6 +258,9 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
             } else if session_log {
                 plugins.session_log = Row::Disabled;
                 session_log_at = Some(place);
+            } else if session_query {
+                plugins.session_query = Row::Disabled;
+                session_query_at = Some(place);
             }
             continue;
         }
@@ -369,6 +388,12 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 plugins.session_log = Row::Configured(config);
                 session_log_at = Some(place);
             }
+            "session-query-sqlite" | "@deepseek-ai/dsh-session-query-sqlite" => {
+                let config = karaka_session_query::resolve_config(config)
+                    .map_err(|error| format!("{place}: {error}"))?;
+                plugins.session_query = Row::Configured(config);
+                session_query_at = Some(place);
+            }
             "tool-result-pruner" | "@deepseek-ai/dsh-compaction-tool-result-pruner" => {
                 let config = karaka_compaction_tool_result_pruner::resolve_config(config)
                     .map_err(|error| format!("{place}: {error}"))?;
@@ -388,7 +413,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions and session-log-deepseek"
+                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek and session-query-sqlite"
                 ));
             }
         }
@@ -399,6 +424,13 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
     {
         return Err(format!(
             "{at}: needs a server-auth row, for the application servers' credentials"
+        ));
+    }
+    if let (Some(at), Row::Disabled) = (&transport_at, &plugins.session_query) {
+        return Err(format!(
+            "{at}: needs session-query-sqlite, which reads the sessions it serves; \
+             {} turns it off",
+            session_query_at.as_deref().unwrap_or("a row")
         ));
     }
     if let (Some(at), Some(transport)) = (&transport_at, &plugins.transport)
@@ -644,6 +676,54 @@ mod tests {
         );
     }
 
+    /// dsh's base bundle mounts session-query-sqlite with `path:
+    /// ':memory:'` and `openAt: never`; Karaka's TypeScript profile
+    /// restates that row, which parses to the same config.
+    #[test]
+    fn the_session_query_row_restates_the_base_bundle_or_turns_it_off() {
+        assert!(matches!(
+            parse("", "plugins.yml").unwrap().session_query,
+            super::Row::Default
+        ));
+        let super::Row::Configured(config) = parse(
+            "- id: session-query-sqlite\n  name: '@deepseek-ai/dsh-session-query-sqlite'\n  config:\n    path: ':memory:'\n    openAt: never\n",
+            "plugins.yml",
+        )
+        .unwrap()
+        .session_query
+        else {
+            panic!("a configured row");
+        };
+        assert_eq!(config, karaka_session_query::SessionQueryConfig::default());
+        assert!(matches!(
+            parse(
+                "- id: session-query-sqlite\n  disabled: true\n",
+                "plugins.yml"
+            )
+            .unwrap()
+            .session_query,
+            super::Row::Disabled
+        ));
+        assert_eq!(
+            refused(
+                "- name: session-query-sqlite\n  config: { path: ':memory:', openAt: first-search }\n"
+            ),
+            "plugins.yml: plugin 1 (session-query-sqlite): session-search SQLite config: openAt \"first-search\" needs the SQLite search index, which Karaka doesn't have yet; set openAt to \"never\""
+        );
+        assert_eq!(
+            refused(
+                "- name: session-query-sqlite\n  config: { path: ':memory:', openAt: never }\n- name: session-query-sqlite\n  config: { path: ':memory:', openAt: never }\n"
+            ),
+            "plugins.yml: plugin 2 (session-query-sqlite): only one session-query-sqlite row may be given"
+        );
+        assert_eq!(
+            refused(&format!(
+                "{AUTH}- name: application-http\n- id: session-query-sqlite\n  disabled: true\n"
+            )),
+            "plugins.yml: plugin 2 (application-http): needs session-query-sqlite, which reads the sessions it serves; plugins.yml: plugin 3 turns it off"
+        );
+    }
+
     #[test]
     fn mistakes_are_said_with_where_they_are() {
         for (text, message) in [
@@ -651,7 +731,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions and session-log-deepseek",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek and session-query-sqlite",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),

@@ -31,12 +31,31 @@ pub(crate) struct SurfaceFold {
     /// The images each `image/offload` has marked, by the surface node that
     /// holds them, as indexes among the message's image blocks.
     offloaded: HashMap<Seq, BTreeSet<u64>>,
+    /// Every replacement admitted, in log order.
+    replacements: Vec<SurfaceReplacement>,
+}
+
+/// One positional replacement on the surface. (dsh v4:
+/// `SurfaceFoldReplacement`, without the declared `start` and `end`, which
+/// the event's [`SurfaceOp`] keeps.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurfaceReplacement {
+    /// The event that replaced the range.
+    pub seq: Seq,
+    /// The surface nodes it took out, in surface order. (dsh v4:
+    /// `shadowedSeqs`.)
+    pub shadowed: Vec<Seq>,
 }
 
 impl SurfaceFold {
     /// The seqs on the surface, in the order the model sees them.
     pub(crate) fn nodes(&self) -> &[Seq] {
         &self.nodes
+    }
+
+    /// The replacements admitted so far, in log order.
+    pub(crate) fn replacements(&self) -> &[SurfaceReplacement] {
+        &self.replacements
     }
 
     /// How many replacements were admitted so far.
@@ -126,7 +145,9 @@ impl SurfaceFold {
             );
         }
 
+        let shadowed = shadowed.to_vec();
         self.nodes.splice(start_index..=end_index, [seq]);
+        self.replacements.push(SurfaceReplacement { seq, shadowed });
         self.generation += 1;
         Ok(())
     }

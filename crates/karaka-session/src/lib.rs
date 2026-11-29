@@ -95,5 +95,6 @@ pub use stream::{
     StreamAccumulator, StreamError, TimedChunk, chunk_event, chunk_json, expand_stream,
     failure_json, finish_json,
 };
+pub use surface::SurfaceReplacement;
 pub use uuid::{random_uuid, try_random_uuid};
 pub use verify::check_assistant_streams;

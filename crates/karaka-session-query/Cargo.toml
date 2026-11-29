@@ -12,6 +12,9 @@ karaka-session.workspace = true
 karaka-session-persistence.workspace = true
 # The plugin that puts it in a runtime.
 karaka-kernel.workspace = true
+# The row's config.
+serde_json.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
+serde_json.workspace = true

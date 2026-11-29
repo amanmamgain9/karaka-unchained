@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after DeepSeek's request extensions and the session-log upload.
+Last updated 2026-11-29, after session query step A: the corpus reads and `session-query-sqlite` with search off.
 
 ## Needs you
 
@@ -443,6 +443,24 @@ Last updated 2026-11-29, after DeepSeek's request extensions and the session-log
 
 ## Waiting on a plugin not yet ported
 
+- **Storage's backend and data form.** Karaka's TypeScript profile mounts
+  the `storage` hub alone, which does nothing without a backend; dsh's
+  base bundle also mounts `storage-json`, `storage-domain` and
+  `session-projection-cache` (`bundle/base/cordis.patch.yml:175-200`).
+  Their consumers, schedule, workspace and the projection cache, aren't
+  ported; the hub, a backend and the form come with the first of them.
+  (Session query, step A)
+- **Full-text session search.** `session-query-sqlite` starts only with
+  `openAt: never`, as dsh's base bundle and Karaka's profile mount it;
+  `startup` and `first-search`, and with them `searchSessions`,
+  `searchEvents`, their cursors and the index, wait on a deployment that
+  wants content search. It would add one dependency, `rusqlite` with
+  `bundled`. (Session query, step A)
+- **The session query's batch reads, cache and cancellation.**
+  `projectMany` (with `persistedReadConcurrency`), the cache of cold
+  preparations (`preparedSessionCacheSize`) and abort signals aren't
+  ported; reads go one at a time. The titles in step B need the batch
+  reads. (Session query, step A)
 - **The tool policy's `ptc` mode.** Karaka's `tool-policy` presents
   tools natively only; its `ptc` mode waits on dsh's
   `agent-tool-presentation`. (Presets, step 3)
@@ -476,14 +494,14 @@ Last updated 2026-11-29, after DeepSeek's request extensions and the session-log
   `- { id: tool-result-pruner, disabled: true }`. (Compaction, steps D2
   and E)
 - **Karaka's TypeScript profile turns the session-log upload off.** It
-  mounts `session-log-deepseek` with `enabled: false`; the Rust binary
-  mounts it enabled, as dsh's base bundle does, so every DeepSeek
-  request carries the session's canonical log (`dsh_session_log`). An
-  application that wants the TypeScript profile's behaviour writes
-  `- { id: session-log-deepseek, config: { enabled: false } }`. Which
-  default the binary should have is a product call worth confirming:
-  the upload sends the whole log, approvals and paths included, to
-  DeepSeek. (DeepSeek request extensions)
+  mounts `session-log-deepseek` with `enabled: false`. The Rust binary
+  follows dsh, whose plugin defaults `enabled` to true
+  (`session-log-deepseek/src/index.ts:52`) and whose base bundle mounts it
+  without config, so every DeepSeek request carries the session's
+  canonical log (`dsh_session_log`). An application that wants the
+  TypeScript profile's behaviour writes
+  `- { id: session-log-deepseek, config: { enabled: false } }`.
+  (DeepSeek request extensions)
 - **Compaction prices where the agent routes, not the latest header.**
   dsh takes the compaction target, the one its policy and window are
   looked up for, from the latest `request/header`, which names the route.
@@ -541,10 +559,10 @@ Last updated 2026-11-29, after DeepSeek's request extensions and the session-log
 
 From Play This Life's plugin list:
 
-- **Models and storage:** `session-query` beyond observing one session,
-  and `session-query-sqlite`, `storage`, `credentials-local` (its
-  store and `.env` layers; the process environment is
-  `karaka-credentials`).
+- **Models and storage:** `credentials-local` (its store and `.env`
+  layers; the process environment is `karaka-credentials`).
+- **Session query, step B:** `traceSession`, `traceEvent`, `readEvent`,
+  the filters and the titles. (Session query, step A)
 - **The rest:** `mcp-resources`, `session-reference` (and Karaka's
   owner-aware resolver over it),
   `agent-tool-presentation`.
@@ -553,8 +571,8 @@ From Play This Life's plugin list:
   `application-catalog`, `server-auth`, `mcp-application`,
   `application-http`, `browser-auth`, `application-run-policy`,
   `assessment-events`, `session-postgres`, `compaction-basic`,
-  `tool-result-pruner`, `deepseek-llm-api-extensions` and
-  `session-log-deepseek`. Play This
+  `tool-result-pruner`, `deepseek-llm-api-extensions`,
+  `session-log-deepseek` and `session-query-sqlite`. Play This
   Life's own file can't be read as it is: it names its plugins by path
   and computes values with `!!js` tags.
 

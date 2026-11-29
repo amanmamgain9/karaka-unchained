@@ -1230,6 +1230,7 @@ dependencies = [
  "karaka-kernel",
  "karaka-session",
  "karaka-session-persistence",
+ "serde_json",
  "tokio",
 ]
 
