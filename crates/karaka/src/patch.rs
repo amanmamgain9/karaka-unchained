@@ -605,6 +605,55 @@ mod tests {
         );
     }
 
+    /// Every package name Play This Life's rewrite uses (running-play-this-
+    /// life.md, "The rewrite Play This Life will make") is one a patch file
+    /// may name: a row's config may still be refused, but never as an
+    /// unknown plugin.
+    #[test]
+    fn the_package_names_play_this_lifes_rewrite_uses_are_known() {
+        for name in [
+            "@deepseek-ai/dsh-llm-deepseek-api-key",
+            "@deepseek-ai/dsh-llm-pi-ai",
+            "@deepseek-ai/dsh-agent-default-model",
+            "@deepseek-ai/dsh-session-persistence-jsonl",
+            "@karaka-ai/browser-auth",
+            "@karaka-ai/transport-http",
+            "@karaka-ai/mcp-application",
+            "@play-this-life/session-postgres",
+            "@play-this-life/assessment-events",
+            "@play-this-life/application-run-policy",
+            "@deepseek-ai/dsh-working-directory",
+            "@deepseek-ai/dsh-tool-todo",
+        ] {
+            let result = compose(
+                &[json!({ "id": "x", "name": name, "config": {} })],
+                "f.yml",
+                "/h",
+            );
+            if let Err(error) = result {
+                assert!(!error.contains("unknown plugin"), "{name}: {error}");
+            }
+        }
+        for name in [
+            "@deepseek-ai/dsh-persona",
+            "@deepseek-ai/dsh-skill-filesystem",
+            "@deepseek-ai/dsh-tool-ask-user",
+            "@karaka-ai/agent/tool-policy",
+        ] {
+            let preset = json!({ "id": "p", "plugins": [{ "name": name, "config": {} }] });
+            let result = crate::presets::from_rows(
+                &[preset],
+                "f.yml",
+                std::path::Path::new("/h"),
+                None,
+                false,
+            );
+            if let Err(error) = result {
+                assert!(!error.contains("unknown plugin"), "{name}: {error}");
+            }
+        }
+    }
+
     #[test]
     fn a_row_named_by_a_path_or_unknown_is_refused() {
         for (row, message) in [

@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after patch files step B: `cordis:include` in a preset.
+Last updated 2026-11-29, after the decision on Play This Life's `!!js` and path-named rows.
 
 ## Needs you
 
@@ -618,11 +618,13 @@ From Play This Life's plugin list:
   patch file's root, and `cordis:group` rows, which nothing Karaka reads
   uses, aren't. An include's `initial`, which dsh writes when the file is
   missing, is refused. (Patch files, step B)
-- **Patch files: `!!js` values and rows named by a file path.** Both are
-  refused, naming where: Karaka has no JavaScript engine, and runs only
-  its built-in plugins. Which of Play This Life's rows they block, and
-  what each would map to, is a design question for you (port-notes,
-  "Patch files, step A"). (Patch files, step A)
+- **Play This Life's `!!js` values and path-named rows: decided.** The
+  binary keeps refusing both (no evaluator, no alias table, no `.mjs`);
+  Play This Life will rewrite its files later, each row as listed in
+  `running-play-this-life.md`, "The rewrite Play This Life will make".
+  Still open within it: main-agent's persona `guides` (inline the text,
+  or port a `guides` option), and `delegated-access`, which waits on the
+  service tokens. (Patch files, step A)
 - **Patch files read YAML's core schema.** dsh parses them with js-yaml's
   JSON schema, where `yes`, `0x10` or `1_000` are strings; `yaml-rust2`
   reads them as YAML 1.2's core schema does. (Patch files, step A)

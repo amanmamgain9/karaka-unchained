@@ -194,3 +194,81 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   `./.karaka`.
 - [x] **`.env` files**: `./.env` and `$DSH_HOME/.env`, layered under the
   environment, as dsh's launcher reads them.
+
+## The rewrite Play This Life will make
+
+**Decided, to be done in Play This Life later, not now.** The binary keeps
+refusing `!!js` (it has no JavaScript evaluator) and rows named by a file
+path (it has no alias table and reads no `.mjs`). Play This Life will
+change its files instead: each computed value becomes a literal, written
+per deployment, or is left to a variable the binary itself reads; each
+path-named row is named by its package. Every package name below is one
+a patch file may name (`patch.rs`,
+`the_package_names_play_this_lifes_rewrite_uses_are_known`).
+
+### `karaka.cordis.yml`
+
+- **`llm-deepseek.maxTokens`** (`KARAKA_MAX_OUTPUT_TOKENS ?? 393216`):
+  `maxTokens: 393216`.
+- **`agent-default-model.model`** (`KARAKA_MODEL ?? 'claude-haiku-5-5'`):
+  `model: claude-haiku-5-5`.
+- **`sessions.disabled`** (`Boolean(KARAKA_DATABASE_URL)`): in the
+  Postgres deployment's file, `disabled: true`; in the local one, no
+  patch (the JSONL row stays).
+- **`browser-auth`**: `applicationId: play-this-life`, `issuer`,
+  `audience: play-this-life-karaka`, `maxTokenAgeSeconds: 1800`, and
+  `keys: [{ id: play-this-life-browser-v1, algorithm: ES256, publicKey:
+  <the PEM> }]`, each written per deployment (`issuer` is the site's URL,
+  `http://localhost:3002` locally). The binary reads no variable for
+  these.
+- **`application-http.browserOrigins`**: the list written out, such as
+  `[http://localhost:3002]`.
+- **`working-directory.defaultDirectory`** (`process.cwd()`): drop the
+  config; the binary's default is the process's directory.
+- **`llm-anthropic`** (`@deepseek-ai/dsh-llm-pi-ai`): `reasoning: medium`
+  and the model's `maxTokens: 128000`.
+- **`delegated-access`** (`./plugins/delegated-access/index.mjs`, with
+  `admissionUrl` and `origins` computed): **waits on the service
+  tokens.** No package exists; its per-call tool credential, the admission
+  routes and the browser chat are unported (open-ends, "Service
+  tokens"). Until then the row is left out, and `server-auth` with
+  `chatCredential`/`toolCredential` stands in, as the binary's
+  `mcp-application` needs.
+- **`session-persistence-postgres`** (`./plugins/session-postgres/
+  index.mjs`): `name: '@play-this-life/session-postgres'`. Its `disabled`
+  becomes including the row or not (only the Postgres deployment's file
+  has it); `caFile` is written out, or dropped for the
+  `KARAKA_DATABASE_SSL_CA` variable the row reads by default
+  (`caEnvironment`).
+- **`assessment-events`** (`./plugins/assessment-events/index.mjs`):
+  `name: '@play-this-life/assessment-events'`, with `applicationId`,
+  `tenantId`, `issuer`, `audience`, `keyId` and `origins` written out,
+  `caFile` as above, and `serviceCredential` naming the variable its
+  stand-in bearer comes from (open-ends, "Service tokens"). It reads
+  `KARAKA_BROWSER_PUBLIC_KEY` itself.
+- **`play-this-life-tools`** (`@karaka-ai/mcp-application`):
+  `applicationId: play-this-life`, `url` written out
+  (`http://127.0.0.1:3002/api/karaka/tools` locally).
+- **`application-run-policy`** (`./plugins/application-run-policy/
+  index.mjs`): `name: '@play-this-life/application-run-policy'`, with
+  `applicationId`, `usageUrl`, `maxSteps: 100` and `maxDurationMs:
+  600000` written out, and `usageCredential` naming its stand-in
+  signer's variable (open-ends, "Service tokens").
+
+### `agents/*/agent.cordis.yml`
+
+- **`persona`** (`./persona.mjs`, `../persona.mjs`, three agents):
+  `name: '@deepseek-ai/dsh-persona'`, `prefix`, `complete` and
+  `includeRuntimeContext` as written.
+  - **main-agent's `guides`** (`[./skills/task-management/SKILL.md]`):
+    Play This Life's own wrapper, not dsh's, and not ported. Two options:
+    inline the guide's text, without its frontmatter, at the end of
+    `prefix`; or a `guides` option ported into the binary later. Not
+    chosen yet.
+- **`skill-filesystem`** (`../skill-filesystem.mjs`, main-agent and
+  completion-assessment): `name: '@deepseek-ai/dsh-skill-filesystem'`;
+  completion-assessment's `customSkillDirs` (`process.cwd() + …`)
+  becomes a literal directory, written per deployment.
+- **`main-agent-tools`** (`./tools.mjs`, main-agent): a row
+  `name: '@deepseek-ai/dsh-tool-ask-user'` in main-agent's file; its
+  allow list needn't name the tool.
