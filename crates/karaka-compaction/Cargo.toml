@@ -1,0 +1,22 @@
+[package]
+name = "karaka-compaction"
+description = "The compaction seam: the engine port, the compaction/* events, the checkpoint source, tool-pairing balance and the summary-error hook"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# For the plugin that provides the summary-error hooks.
+karaka-kernel.workspace = true
+# The agent an engine compacts for, and its turn's cancel switch.
+karaka-agent.workspace = true
+# The log, its surface, and the events and messages compaction writes.
+karaka-session.workspace = true
+# The events' data is v4 JSON, keys in dsh's order.
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

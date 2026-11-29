@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after compaction step A, the token meter.
+Last updated 2026-11-29, after compaction step B, the seam.
 
 ## Needs you
 
@@ -246,7 +246,11 @@ Last updated 2026-11-29, after compaction step A, the token meter.
 ### Sessions
 
 - **v4's cross-row checks** (`assertReleasedV4Relationships`): turn, step
-  and tool-call lifecycles, retries, compaction and the rest. (Part C)
+  and tool-call lifecycles, retries, compaction and the rest. The
+  compaction events are typed in `karaka-compaction`, but nothing checks
+  how they relate to each other or to the replacement they price
+  (`session-format-v3-to-v4/src/relationships.ts`). (Part C; Compaction,
+  step B)
 - **Full payload adoption.** The typed reader checks the shapes it
   models, in its own words. (Part C)
 - **Forks and seeded sessions.** (Part C)
@@ -431,23 +435,22 @@ Last updated 2026-11-29, after compaction step A, the token meter.
   `fs/edit-intent` and `fs/observed` events. Until then nothing calls
   the skill provider's `observe_host_mutation`, which dsh calls on
   `fs/observed` after a model's write or edit. (Filesystem; Skills, step B)
-- **Compaction, steps B to E.** The token meter is in (step A). Still to
-  come:
-  - B, the `karaka-compaction` seam: the engine, the `compaction/*` events,
-    the checkpoint source, tool-pairing balance, `ManualCompactionError`
-    and the `compaction/summary-error` waterfall;
+- **Compaction, steps C to E.** The token meter (step A) and the
+  `karaka-compaction` seam (step B) are in. Still to come:
   - C, model capacity: each route's context window and default output
     limit, which the loop doesn't know yet. It logs `request/context`
     with no window. compaction-basic resolves both through dsh's
     `llm.resolveModelInfo`;
   - D, `karaka-compaction-basic`: its config, region selection, the
     summarizer, automatic compaction on pre-step and on a context
-    overflow, and its row;
+    overflow, and its row, which also mounts the seam's
+    `CompactionHooksPlugin`;
   - E, `compaction-tool-result-pruner`.
 
   `/compact` (`command-compact`) waits on a commands layer and an agent's
-  `runMaintenance`. Image offload waits on image content, which Karaka's
-  providers don't carry. (Compaction, step A)
+  `runMaintenance`, and so does the engine's `compactNow`, which the seam
+  leaves out. Image offload waits on image content, which Karaka's
+  providers don't carry. (Compaction, steps A and B)
 - **The token meter prices with the heuristic alone.** dsh prices a
   route's images at its declared visual tokens and files as their handle
   text, through `llm.imageRequestPricing` and `fileRequestText`; Karaka's

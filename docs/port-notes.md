@@ -6490,3 +6490,126 @@ None this step. The meter makes no model call, and its projections reach
 no client yet. A check that means something comes with step D: a real
 chat that crosses a deliberately low threshold, then still remembers an
 early fact through the summary.
+
+## Compaction, step B: the seam
+
+This step ports `@deepseek-ai/dsh-compaction`
+(`packages/compaction/compaction`) as `karaka-compaction`: the abstract
+service and what every compaction plugin shares. dsh gives it no bundle
+row; the base bundle mounts `compaction-basic`, which provides the
+engine. Nothing in the binary mounts this crate's plugin yet; step D's
+row does.
+
+### What was ported
+
+- **The four events** (`events.rs`, from `index.ts` and
+  `session-format-v4`'s `known-event-types.ts`):
+  - `CompactionEvent::{Start, Summary, End, Prune}`, read from and
+    written to a session's passthrough events. Each keeps dsh's key
+    order and any key it doesn't know, last.
+  - `compaction/start` and `compaction/end` always write `turn`, a
+    number or `null`; `end` adds `error` when the run failed.
+  - `compaction/summary` writes `llmStreamCall` only when true, and
+    refuses it without `rawOutput`, in the words `compaction/summary:
+    llmStreamCall requires rawOutput`.
+  - `compaction/prune` is the shadow-price claim alone.
+  - All four are log-only: they carry no surface op.
+  - `ShadowPrice::of` reads the claim that a summary or prune makes
+    (`shadowedRange`, `shadowedSeqs`, `shadowedTokenCount`) and nothing
+    else.
+- **The checkpoint source** (`checkpoint.rs`, from
+  `compactCheckpointSource` and `isCompactCheckpointSource`):
+  `{kind: "compact-checkpoint", compactionId, sourceCommandId?}` as a
+  user message's other-producer source. The predicate reads only `kind`,
+  as dsh's does; `checkpoint_of` also reads the ids back.
+- **Tool-pairing balance** (`pairing.rs`, from `tool-pairing.ts`):
+  - `tool_pairing_balanced_before` and `tool_pairing_balanced_after`
+    take a surface node's seq. A cut is balanced when every tool call
+    before it has its result: an assistant message opens one pair for
+    each tool-call block, and a tool result closes one.
+  - dsh's three errors, word for word: a seq off the surface, a surface
+    seq with no matching event, and a result with no open call.
+  - `cut_balances` does the fold over any list of nodes; the two queries
+    use it over a session's surface.
+- **The engine** (`engine.rs`, from `CompactionEngine`):
+  - `CompactionEngine`, a trait object port with dsh's
+    `compactIfNeeded(agent, trigger, cancel)` and
+    `compactRegion(start, end, agent, cancel?)`;
+  - `CompactionTrigger` (`Pressure`, `ContextOverflow`) and
+    `CompactionResult`;
+  - `ManualCompactionError` with dsh's six codes (`busy`, `cancelled`,
+    `changed`, `summary`, `commit`, `persistence`), and
+    `CompactionError`, which is that or any other failure in the
+    engine's words.
+- **The `compaction/summary-error` waterfall** (`hooks.rs`):
+  `SummaryErrorHooks`, a chain like the request-error hooks. Each
+  listener sees the session, the selected seqs, the error and the
+  cancel switch, and either recovers (`true`) or calls `next`. An empty
+  chain is `false`. It is global and synchronous, as dsh's runs on the
+  compaction context. `CompactionHooksPlugin` provides it.
+- **The token meter reads the typed claim.** Its projections priced a
+  replacement from the summary or prune before it by reading the JSON
+  themselves; they now use `ShadowPrice::of`, which reads the same three
+  fields. A summary with fields the reader doesn't know still prices.
+
+### Where it differs from dsh
+
+- **The events are typed in this crate**, over the session's
+  passthrough events, as the retry events are in `karaka-retry`. dsh
+  also declares them in its compaction package; `karaka-session` lists
+  their types as known, so a log carrying them restores.
+- **No `compactNow`.** dsh's `compactNow` compacts an idle session on a
+  person's request, through the agent's `runMaintenance`, which holds
+  back waking input until the task settles. Karaka's agents have no such
+  operation, and faking it would let input race a compaction, so it
+  waits with `/compact` (open ends).
+- **No balance cache.** dsh caches each session's balance array and
+  refreshes it when the surface changes. Here each query folds the
+  surface afresh; the answers are the same.
+- **The cancel switch is the turn's `Cancellation`**, where dsh passes an
+  `AbortSignal`.
+- **The cross-row checks** that v4's reader makes on compaction events
+  (`session-format-v3-to-v4/src/relationships.ts`) are part of v4's
+  cross-row checks, which are still to port.
+
+### Tests
+
+- **Integration, 14**: the balance cases of `tool-pairing.spec.ts`, the
+  log-only case of `compaction.spec.ts`, and round trips that follow the
+  writers in `compaction-basic`:
+  - the four events round-trip v4 JSON to the same text: `turn` as a
+    number and as `null`, every optional summary field, `llmStreamCall`
+    with `rawOutput`, an end with its error, a prune, and an unknown key
+    kept last;
+  - a built event writes dsh's order, as a passthrough with no surface
+    op;
+  - refusals: `turn` missing, `llmStreamCall` without `rawOutput` or
+    false, `model` missing; other events read as none;
+  - a shadow price read from a prune and from a summary with only the
+    claim's fields, and none from a start;
+  - the checkpoint source's text with and without a command, its
+    predicate, and reading it back;
+  - balance: closed and open single-call steps, a multi-call message,
+    a neutral node inside an open pair and a free one, a checkpoint
+    replacement that is balanced while the stale seq is refused, a
+    missing seq on an empty surface, and a corrupt surface through
+    `cut_balances` (an orphan result, a seq with no event, a seq whose
+    event is another's);
+  - compaction events appended live stay off the surface and read back
+    the same;
+  - the summary-error chain in order until one recovers, `false` with
+    no listener, and a listener removed;
+  - the plugin provides the hooks.
+- Not ported:
+  - the balance-cache cases (repeated queries from the cache, reads
+    counted on a fake session, a regressed entry count);
+  - the engine's registration and reload cases (an engine is a port, and
+    plugins never unload);
+  - the cancellation-threading case, which needs an engine (step D).
+- The token meter's 14 tests pass unchanged.
+- The workspace: 1590 passed and 1 ignored.
+
+### A live check
+
+None this step. The seam has no engine and makes no model call; the
+check comes with step D.

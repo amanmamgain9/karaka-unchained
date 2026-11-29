@@ -10,11 +10,13 @@
 //! The pressure and breakdown units keep running totals, not per-node
 //! prices. A replacement is priced by the metering event right before it,
 //! `compaction/summary` or `compaction/prune`, which states the price of
-//! the exact range it replaces. A replacement with no such claim folds at
+//! the exact range it replaces (the compaction seam's
+//! [`ShadowPrice`](karaka_compaction::ShadowPrice)). A replacement with no such claim folds at
 //! zero. One whose claim names another range is a producer's broken
 //! contract, which dsh throws on; a Karaka unit can't fail, and a panic
 //! there would land inside the append, so it folds at zero too.
 
+use karaka_compaction::ShadowPrice;
 use karaka_session::{Entry, SessionEvent, SessionHeader, TokenUsage, expand_stream};
 use karaka_session_projection::{ClientView, Projection};
 use serde::{Deserialize, Serialize};
@@ -179,22 +181,16 @@ pub struct ShadowClaim {
     pub tokens: u64,
 }
 
-/// A metering event's claim, if `entry` is one.
+/// A metering event's claim, if `entry` is one, and the nodes it shadows:
+/// the compaction seam's shadow price.
 fn shadow_price(entry: &Entry) -> Option<(ShadowClaim, Vec<u64>)> {
-    let data = passthrough(entry, "compaction/summary")
-        .or_else(|| passthrough(entry, "compaction/prune"))?;
-    let range = data.get("shadowedRange")?;
+    let price = ShadowPrice::of(&entry.event)?;
     let claim = ShadowClaim {
-        start: range.get("start")?.as_u64()?,
-        end: range.get("end")?.as_u64()?,
-        tokens: data.get("shadowedTokenCount")?.as_u64()?,
+        start: price.range.start.0,
+        end: price.range.end.0,
+        tokens: price.tokens,
     };
-    let seqs = data
-        .get("shadowedSeqs")
-        .and_then(Value::as_array)
-        .map(|seqs| seqs.iter().filter_map(Value::as_u64).collect())
-        .unwrap_or_default();
-    Some((claim, seqs))
+    Some((claim, price.seqs.iter().map(|seq| seq.0).collect()))
 }
 
 /// One event on a running surface total: its signed change, and the claim

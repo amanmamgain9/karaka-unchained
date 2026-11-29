@@ -14,6 +14,8 @@ karaka-kernel.workspace = true
 karaka-session.workspace = true
 # Its three projection units.
 karaka-session-projection.workspace = true
+# The shadow price a compaction's metering event states.
+karaka-compaction.workspace = true
 # The provider output of an anchored call, assembled from its stream.
 karaka-model.workspace = true
 # Events are priced from their v4 JSON, as dsh prices `JSON.stringify`.
