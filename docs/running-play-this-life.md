@@ -47,8 +47,8 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
 - [ ] **Rows named after the profile's ids** (`llm-deepseek`,
   `llm-anthropic`, `agent-default-model`, `agent-preset-registry`,
   `sessions`, `filesystem`, `working-directory`, `skill`, `tool-skill`,
-  `tool-todo`, `approval`, `user-questions`, `system-prompt`): unknown
-  rows. Most map to a built-in default or a variable, below.
+  `approval`, `user-questions`, `system-prompt`): unknown rows. Most map
+  to a built-in default or a variable, below. (`tool-todo` is a row now.)
 - [ ] **`cordis:include`** in a preset: refused, so each agent file must be
   inlined into `KARAKA_PRESETS`.
 
@@ -100,8 +100,9 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   grant; the `/v1/delegated-access`, `/karaka/browser/applicationCreate`
   and `applicationPrompt` routes; the SSE browser chat (prompt, answer,
   attach, cancel); `/v1/health`.
-- [ ] **`tool-todo`** (`allowParallelInProgress: false`):
-  the binary hardcodes `true`.
+- [x] **`tool-todo`** (`allowParallelInProgress: false`): a `tool-todo`
+  row in `KARAKA_PLUGINS`, as written. Without a row the binary mounts it
+  as dsh's base bundle does, `allowParallelInProgress: true`.
 - [ ] **`session-persistence-postgres`** (path-named): ported as the
   `session-postgres` row; keys match. Missing: the path name, a literal
   `caFile`, and "only when a database URL is set" becomes "include the row
@@ -149,9 +150,10 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   completion-assessment): keys accepted. Missing: the path name;
   completion-assessment's `customSkillDirs` is `process.cwd()` plus a
   path.
-- [ ] **`main-agent-tools`** (`./tools.mjs`: ask-user for main-agent's
-  agents only): the binary mounts `ask_user_question` for the whole
-  process; main-agent's allow list hides it elsewhere.
+- [x] **`main-agent-tools`** (`./tools.mjs`: ask-user for main-agent's
+  agents only): a `tool-ask-user` row in main-agent's preset. With a
+  presets file only such a row mounts the tool, and the preset's tool
+  policy doesn't need to name it, as main-agent's allow list doesn't.
 - [x] **`tools`** (`@karaka-ai/agent/tool-policy`, `mode: native`,
   `allow`), all three agents.
 - [x] ginger-memory has no skill row, so no skills, as in PTL.
@@ -162,7 +164,7 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
 - [ ] `agents/main-agent/persona.mjs`: the `guides` wrapper; not ported.
 - [x] `agents/skill-filesystem.mjs`: re-exports `dsh-skill-filesystem`
   (`karaka-skill-filesystem`).
-- [ ] `agents/main-agent/tools.mjs`: ask-user per preset; see above.
+- [x] `agents/main-agent/tools.mjs`: ask-user per preset; see above.
 - [ ] `plugins/delegated-access/index.mjs`: not ported; see above.
 - [x] `plugins/application-run-policy/{index,usage-outbox}.mjs`:
   `karaka-application-run-policy` (signer is a stand-in).
@@ -176,10 +178,11 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
 - [ ] **Variable names.** PTL reads `KARAKA_REASONING_EFFORT`,
   `KARAKA_MAX_OUTPUT_TOKENS` and `KARAKA_SYSTEM_PROMPT`; the binary reads
   `KARAKA_EFFORT`, one `KARAKA_MAX_TOKENS` and `KARAKA_SYSTEM`.
-- [ ] **The owner variables.** The binary takes `KARAKA_APPLICATION_ID`,
-  `KARAKA_TENANT_ID` and `KARAKA_USER_ID` as one CLI owner, all or none
-  (`config.rs:280-306`); an environment that sets the first two for PTL's
-  rows, without the third, stops the start.
+- [x] **The owner variables.** `KARAKA_APPLICATION_ID` and
+  `KARAKA_TENANT_ID` alone no longer stop the start: only
+  `KARAKA_USER_ID`, which only the binary reads, asks for a CLI owner,
+  and needs the other two. Karaka's TypeScript identity reads none of
+  them.
 - [ ] **The harness home.** The TypeScript CLI's is `<project>/.karaka`;
   the binary's is `DSH_HOME`, else `~/.dsh`. `DSH_HOME=<project>/.karaka`
   matches it.

@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 # For the plugin that registers the tool.
 karaka-kernel.workspace = true
+# The preset plugin that registers it in one preset's scope.
+karaka-agent-presets.workspace = true
 # The tool seam, and the schema the model sees.
 karaka-tools.workspace = true
 karaka-model.workspace = true

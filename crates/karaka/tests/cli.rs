@@ -421,6 +421,53 @@ fn the_env_files_supply_what_the_environment_lacks() {
     let _ = std::fs::remove_dir_all(home);
 }
 
+/// A `tool-todo` row sets the task list's policy, as Play This Life's
+/// does, and `disabled: true` takes the tool away.
+#[test]
+fn the_todo_row_sets_the_task_lists_policy() {
+    let todo_description = |row: &str| {
+        let dir = scratch("todo-row");
+        let plugins = dir.join("plugins.yml");
+        std::fs::write(&plugins, row).unwrap();
+        let (address, server) = serve_once(streamed(ANTHROPIC_HELLO));
+        let output = run(
+            &["ask", "hi"],
+            &[
+                ("ANTHROPIC_API_KEY", "k".into()),
+                ("ANTHROPIC_BASE_URL", format!("http://{address}")),
+                ("KARAKA_PLUGINS", plugins.display().to_string()),
+            ],
+            "",
+        );
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let sent = server.join().expect("the server ran");
+        let body: Value = serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "todo_write")
+            .map(|tool| tool["description"].as_str().unwrap().to_owned())
+    };
+    let single =
+        todo_description("- id: tool-todo\n  config: { allowParallelInProgress: false }\n")
+            .expect("the tool is offered");
+    assert!(
+        single.contains("keep exactly one todo `in_progress`"),
+        "{single}"
+    );
+    let parallel = todo_description("[]\n").expect("the tool is offered");
+    assert!(
+        parallel.contains("several only when work runs in parallel"),
+        "{parallel}"
+    );
+    assert_eq!(
+        todo_description("- id: tool-todo\n  disabled: true\n"),
+        None
+    );
+}
+
 /// The harness home's credential store wins over the environment for a
 /// model key, as dsh's `credentials-local` ranks it; a store others can
 /// read stops the run before it is read.
@@ -894,6 +941,26 @@ fn each_session_gets_its_presets_persona_and_tools() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// With presets, the question tool is a preset's own row, as Play This
+/// Life's main-agent mounts it: its agents see it, the others don't. A
+/// tool policy restricts global tools only, so it needn't name it, as
+/// Play This Life's allow list doesn't.
+#[test]
+fn only_a_preset_with_the_ask_user_row_offers_the_question_tool() {
+    let dir = scratch("presets-ask-user");
+    std::fs::write(
+        dir.join("presets.yml"),
+        "- id: main\n  plugins:\n    - name: tool-ask-user\n    - name: tool-policy\n      config: { allow: [todo_write] }\n\
+         - id: worker\n  plugins:\n    - name: tool-policy\n      config: { allow: [todo_write] }\n",
+    )
+    .unwrap();
+    let main = ask_with_presets(&dir, &[]);
+    assert_eq!(tool_names(&main), ["ask_user_question", "todo_write"]);
+    let worker = ask_with_presets(&dir, &["--preset", "worker"]);
+    assert_eq!(tool_names(&worker), ["todo_write"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn preset_mistakes_fail_before_any_call() {
     let dir = scratch("bad-presets");
@@ -920,7 +987,7 @@ fn preset_mistakes_fail_before_any_call() {
     assert_eq!(
         text(&output.stderr),
         format!(
-            "karaka: KARAKA_PRESETS ({}): preset 1 (\"a\"), plugin 1 (shell): unknown plugin \"shell\"; a preset may use persona, tool-policy, skill-filesystem and mcp-client\n",
+            "karaka: KARAKA_PRESETS ({}): preset 1 (\"a\"), plugin 1 (shell): unknown plugin \"shell\"; a preset may use persona, tool-policy, skill-filesystem, mcp-client and tool-ask-user\n",
             presets.display()
         )
     );
@@ -1549,8 +1616,8 @@ fn bad_plugin_rows_fail_at_startup_saying_where() {
         "karaka: KARAKA_MCP_SERVERS is no longer read: list its servers as mcp-client rows in the file KARAKA_PLUGINS names\n"
     );
     assert_eq!(
-        run(vec![("KARAKA_APPLICATION_ID", "app".into())]),
-        "karaka: KARAKA_APPLICATION_ID, KARAKA_TENANT_ID and KARAKA_USER_ID name the sessions' owner together, so set all three or none; KARAKA_TENANT_ID and KARAKA_USER_ID are not set\n"
+        run(vec![("KARAKA_USER_ID", "user".into())]),
+        "karaka: KARAKA_USER_ID names the owner of the run's session with KARAKA_APPLICATION_ID and KARAKA_TENANT_ID, so it needs both; KARAKA_APPLICATION_ID and KARAKA_TENANT_ID are not set\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

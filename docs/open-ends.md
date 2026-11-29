@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after credentials-local step B: the store, and keys through it.
+Last updated 2026-11-29, after the tool-todo row, the ask-user preset row and the owner variables.
 
 ## Needs you
 
@@ -49,10 +49,6 @@ Last updated 2026-11-29, after credentials-local step B: the store, and keys thr
 ## Small fixes in what is built
 
 - **The `.env` parser was checked against Node 24.19 only** (36 cases, `karaka-launch-environment/tests/dotenv.rs`), not 22.19, which dsh also supports. (Credentials, step A)
-- **`tool-todo` can't be configured.** The binary mounts it with
-  `allowParallelInProgress: true`, as dsh's bundles do; Play This Life's
-  file sets `false`, which no row or variable can say yet. (Credentials,
-  step A: the gap list)
 - **Endpoints settle before presets only by plugin order.** Nothing
   requires an application endpoint, so the kernel doesn't hold the
   presets for it. They start after it only because the list puts them
@@ -188,10 +184,10 @@ Last updated 2026-11-29, after credentials-local step B: the store, and keys thr
   preset's or a session's scope, and an agent sees them through its
   chain. Presets exist (`karaka-agent-presets`), each agent's chain
   names its session's preset, and the binary reads presets from
-  `KARAKA_PRESETS` with `persona`, `tool-policy`, `skill-filesystem` and
-  `mcp-client` rows. What is left:
+  `KARAKA_PRESETS` with `persona`, `tool-policy`, `skill-filesystem`,
+  `mcp-client` and `tool-ask-user` rows. What is left:
   - Play This Life's other per-preset plugins, as `PresetPlugin`s, and
-    the binary's file accepting them: only those four rows exist;
+    the binary's file accepting them: only those five rows exist;
   - Play This Life's persona `guides` field: dsh's persona has none, so
     it is Play This Life's own wrapper, not ported;
   - main-agent's approval gate, to be scoped to main-agent's preset;
@@ -334,12 +330,6 @@ Last updated 2026-11-29, after credentials-local step B: the store, and keys thr
   supervisor's cases run against scripted servers. (MCP client, step B)
 - **The PTC mode SDK schemas** and `presentCall` for MCP tools aren't
   ported, with the rest of PTC and presentation. (MCP client, step B)
-- **A preset's allow list hides its own `mcp-client` tools.** A preset's
-  `tool-policy` restriction masks the tools of an `mcp-client` row in the
-  same preset, and can't name them, since they're the preset's own
-  rather than inherited at setup. dsh behaves the same. The application
-  split fixes this only for `mcp-application` tools. (MCP client, step
-  B; MCP application, step A)
 
 ### Applications
 
@@ -604,18 +594,20 @@ From Play This Life's plugin list:
   together.** Its file reads `KARAKA_REASONING_EFFORT`,
   `KARAKA_MAX_OUTPUT_TOKENS` (393216 for DeepSeek, 128000 for Anthropic)
   and the profile's `KARAKA_SYSTEM_PROMPT`; the binary reads
-  `KARAKA_EFFORT`, one `KARAKA_MAX_TOKENS` and `KARAKA_SYSTEM`. And the
-  binary takes `KARAKA_APPLICATION_ID`, `KARAKA_TENANT_ID` and
-  `KARAKA_USER_ID` as one owner, all or none (`config.rs:280-306`), so an
-  environment that sets the first two for Play This Life's rows, without
-  the third, stops the start. (Credentials, step A: the gap list)
+  `KARAKA_EFFORT`, one `KARAKA_MAX_TOKENS` and `KARAKA_SYSTEM`.
+  (Credentials, step A: the gap list)
+- **One model provider per process.** `KARAKA_PROVIDER` picks one route;
+  dsh mounts several adapters side by side (Play This Life's file has
+  `llm-deepseek` and `llm-pi-ai`'s `anthropic`), and `agent-default-model`
+  picks the default route. A plan for provider rows in `KARAKA_PLUGINS`
+  is proposed, not built. (The gap list: model providers)
 - **Play This Life's own global rows** that `KARAKA_PLUGINS` can't name
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,
   `application-http`, `browser-auth`, `application-run-policy`,
   `assessment-events`, `session-postgres`, `compaction-basic`,
   `tool-result-pruner`, `deepseek-llm-api-extensions`,
-  `session-log-deepseek` and `session-query-sqlite`. Play This
+  `session-log-deepseek`, `session-query-sqlite` and `tool-todo`. Play This
   Life's own file can't be read as it is: it names its plugins by path
   and computes values with `!!js` tags.
 

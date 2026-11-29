@@ -32,6 +32,11 @@
 //!   `serverName`, `command`, `args`, `env`, `cwd` or `url`, `headers`,
 //!   `toolCallTimeoutMs`, `failOnStartupError`, `maxInstructionBytes` and
 //!   `reconnect`. Its tools and instructions are the preset's alone.
+//! - `tool-ask-user` (`@deepseek-ai/dsh-tool-ask-user`): the question
+//!   tool for this preset's agents alone, with `mode` (`legacy` or
+//!   `timed`) and `timeout`, as dsh's web-app presets carry it. With a
+//!   presets file, only a preset's row mounts the tool, as Karaka's
+//!   profile mounts it nowhere else.
 //!
 //! Servers every session sees are `mcp-client` rows of the global plugins
 //! file, `KARAKA_PLUGINS` (`plugins.rs`), as dsh's global `mcp-client`
@@ -51,6 +56,7 @@ use karaka_kernel::PortId;
 use karaka_mcp_client::{McpServerConfig, McpServerPresetPlugin};
 use karaka_persona::Persona;
 use karaka_skill_filesystem::{SkillFilesystemConfig, SkillFilesystemPresetPlugin};
+use karaka_tool_ask_user::{AskUserConfig, AskUserPresetPlugin};
 use karaka_tool_policy::{ToolMode, ToolPolicy};
 use serde_json::{Map, Number, Value};
 use yaml_rust2::{Yaml, YamlLoader};
@@ -182,10 +188,13 @@ fn plugin_row(
         "mcp-client" | "@deepseek-ai/dsh-mcp-client" => Box::new(McpServerPresetPlugin::new(
             McpServerConfig::from_json(config, &at)?,
         )),
+        "tool-ask-user" | "@deepseek-ai/dsh-tool-ask-user" => {
+            Box::new(AskUserPresetPlugin::new(ask_user(config, &at)?))
+        }
         other => {
             return Err(format!(
                 "{at}: unknown plugin \"{other}\"; a preset may use persona, tool-policy, \
-                 skill-filesystem and mcp-client"
+                 skill-filesystem, mcp-client and tool-ask-user"
             ));
         }
     };
@@ -213,6 +222,19 @@ fn persona(config: &Value, at: &str) -> Result<Persona, String> {
         persona.include_runtime_context = include;
     }
     Ok(persona)
+}
+
+/// A `tool-ask-user` row's `mode` and `timeout`, as dsh's schema reads
+/// them (`tool-ask-user/src/index.ts:23-26`).
+fn ask_user(config: &Value, at: &str) -> Result<AskUserConfig, String> {
+    let map = object(config, at, &["mode", "timeout"])?;
+    let timeout = match map.get("timeout") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => number.as_f64(),
+        Some(_) => return Err(format!("{at}: \"timeout\" must be a number")),
+    };
+    karaka_tool_ask_user::resolve_config(string(map, "mode", at)?.as_deref(), timeout)
+        .map_err(|error| format!("{at}: {error}"))
 }
 
 fn tool_policy(config: &Value, at: &str) -> Result<ToolPolicy, String> {
@@ -436,11 +458,19 @@ mod tests {
             ),
             (
                 "- id: a\n  plugins: [{ name: shell }]",
-                "presets.yml: preset 1 (\"a\"), plugin 1 (shell): unknown plugin \"shell\"; a preset may use persona, tool-policy, skill-filesystem and mcp-client",
+                "presets.yml: preset 1 (\"a\"), plugin 1 (shell): unknown plugin \"shell\"; a preset may use persona, tool-policy, skill-filesystem, mcp-client and tool-ask-user",
             ),
             (
                 "- id: a\n  plugins: [{ name: persona }]",
                 "presets.yml: preset 1 (\"a\"), plugin 1 (persona) needs a \"prefix\"",
+            ),
+            (
+                "- id: a\n  plugins: [{ name: tool-ask-user, config: { mode: chatty } }]",
+                "presets.yml: preset 1 (\"a\"), plugin 1 (tool-ask-user): mode must be legacy or timed",
+            ),
+            (
+                "- id: a\n  plugins: [{ name: '@deepseek-ai/dsh-tool-ask-user', config: { mode: timed, timeout: 0 } }]",
+                "presets.yml: preset 1 (\"a\"), plugin 1 (@deepseek-ai/dsh-tool-ask-user): timeout must be -1 or a positive integer up to 2147483 seconds",
             ),
             (
                 "- id: a\n  plugins: [{ name: persona, config: { prefix: 1 } }]",

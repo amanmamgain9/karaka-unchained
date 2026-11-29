@@ -70,7 +70,13 @@
 //!   config, `path: ':memory:'` and `openAt: never`, which Karaka's
 //!   TypeScript profile restates; `never` is the only `openAt` Karaka
 //!   accepts until it has the SQLite search index. `application-http`
-//!   needs it.
+//!   needs it;
+//! - `tool-todo` (`@deepseek-ai/dsh-tool-todo`): the model's task list,
+//!   with dsh's one key, `allowParallelInProgress`, which its config
+//!   requires. It is mounted without a row as dsh's base bundle mounts it,
+//!   with `allowParallelInProgress: true`
+//!   (`bundle/base/cordis.patch.yml:437-440`); `disabled: true` turns it
+//!   off.
 //!
 //! Anything else, an unknown key included, fails the start with a message
 //! that says where, and so do rows that don't fit together: an endpoint
@@ -92,6 +98,7 @@ use karaka_server_auth::{BearerConfig, BearerServerAuth};
 use karaka_session_log_deepseek::SessionLogConfig;
 use karaka_session_postgres::PostgresConfig;
 use karaka_session_query::SessionQueryConfig;
+use karaka_tool_todo::TodoConfig;
 use karaka_transport_http::{BrowserConfig, TransportConfig, normalize_base};
 use serde_json::{Map, Value};
 use yaml_rust2::YamlLoader;
@@ -118,6 +125,19 @@ impl<T: Default> Row<T> {
             Self::Configured(config) => Some(config),
             Self::Disabled => None,
         }
+    }
+}
+
+/// The `tool-todo` row's config. Without a row, dsh's base bundle's:
+/// several todos may be in progress at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TodoRow(pub TodoConfig);
+
+impl Default for TodoRow {
+    fn default() -> Self {
+        Self(TodoConfig {
+            allow_parallel_in_progress: true,
+        })
     }
 }
 
@@ -154,6 +174,8 @@ pub struct GlobalPlugins {
     pub session_log: Row<SessionLogConfig>,
     /// What the `session-query-sqlite` row asks for.
     pub session_query: Row<SessionQueryConfig>,
+    /// What the `tool-todo` row asks for.
+    pub todo: Row<TodoRow>,
     /// The file, for errors that name it.
     pub at: String,
 }
@@ -195,6 +217,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
     let mut extensions_at: Option<String> = None;
     let mut session_log_at: Option<String> = None;
     let mut session_query_at: Option<String> = None;
+    let mut todo_at: Option<String> = None;
     let mut endpoints_at: Vec<String> = Vec::new();
     let empty = Value::Object(Map::new());
     for (index, row) in rows.iter().enumerate() {
@@ -236,10 +259,12 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
             name.as_str(),
             "session-query-sqlite" | "@deepseek-ai/dsh-session-query-sqlite"
         );
+        let todo = matches!(name.as_str(), "tool-todo" | "@deepseek-ai/dsh-tool-todo");
         for (this, at, row) in [
             (extensions, &extensions_at, "deepseek-llm-api-extensions"),
             (session_log, &session_log_at, "session-log-deepseek"),
             (session_query, &session_query_at, "session-query-sqlite"),
+            (todo, &todo_at, "tool-todo"),
         ] {
             if this && at.is_some() {
                 return Err(format!("{place} ({name}): only one {row} row may be given"));
@@ -261,6 +286,9 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
             } else if session_query {
                 plugins.session_query = Row::Disabled;
                 session_query_at = Some(place);
+            } else if todo {
+                plugins.todo = Row::Disabled;
+                todo_at = Some(place);
             }
             continue;
         }
@@ -394,6 +422,18 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 plugins.session_query = Row::Configured(config);
                 session_query_at = Some(place);
             }
+            "tool-todo" | "@deepseek-ai/dsh-tool-todo" => {
+                // dsh: `allowParallelInProgress: z.boolean().required()`
+                // (`todo/tool-todo/src/index.ts:41-43`).
+                let map = object(config, &place, &["allowParallelInProgress"])?;
+                let allow = boolean(map, "allowParallelInProgress", &place)?.ok_or(format!(
+                    "{place} needs \"allowParallelInProgress\", true or false"
+                ))?;
+                plugins.todo = Row::Configured(TodoRow(TodoConfig {
+                    allow_parallel_in_progress: allow,
+                }));
+                todo_at = Some(place);
+            }
             "tool-result-pruner" | "@deepseek-ai/dsh-compaction-tool-result-pruner" => {
                 let config = karaka_compaction_tool_result_pruner::resolve_config(config)
                     .map_err(|error| format!("{place}: {error}"))?;
@@ -413,7 +453,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek and session-query-sqlite"
+                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite and tool-todo"
                 ));
             }
         }
@@ -676,6 +716,33 @@ mod tests {
         );
     }
 
+    /// dsh's base bundle mounts tool-todo with `allowParallelInProgress:
+    /// true`; Play This Life's row sets it false.
+    #[test]
+    fn the_todo_row_sets_the_parallel_policy_or_turns_it_off() {
+        let todo = |text: &str| parse(text, "plugins.yml").map(|plugins| plugins.todo);
+        assert!(matches!(todo(""), Ok(super::Row::Default)));
+        assert!(super::TodoRow::default().0.allow_parallel_in_progress);
+        let Ok(super::Row::Configured(row)) = todo(
+            "- id: tool-todo\n  name: '@deepseek-ai/dsh-tool-todo'\n  config:\n    allowParallelInProgress: false\n",
+        ) else {
+            panic!("a configured row");
+        };
+        assert!(!row.0.allow_parallel_in_progress);
+        assert!(matches!(
+            todo("- id: tool-todo\n  disabled: true\n"),
+            Ok(super::Row::Disabled)
+        ));
+        assert_eq!(
+            refused("- name: tool-todo\n"),
+            "plugins.yml: plugin 1 (tool-todo) needs \"allowParallelInProgress\", true or false"
+        );
+        assert_eq!(
+            refused("- name: tool-todo\n  config: { allowParallelInProgress: false, max: 3 }\n"),
+            "plugins.yml: plugin 1 (tool-todo): unknown key \"max\"; it may have allowParallelInProgress"
+        );
+    }
+
     /// dsh's base bundle mounts session-query-sqlite with `path:
     /// ':memory:'` and `openAt: never`; Karaka's TypeScript profile
     /// restates that row, which parses to the same config.
@@ -731,7 +798,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek and session-query-sqlite",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite and tool-todo",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),

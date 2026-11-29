@@ -503,6 +503,34 @@ fn a_presets_restriction_reaches_its_sessions() {
     assert_eq!(names(&registry, &chain_of(&agent("free"))), ["web"]);
 }
 
+/// A preset stands for dsh's per-agent mount of its plugins: its tool
+/// policy and its own tools share each agent's context there, where no
+/// restriction reaches the context's own tools. So a preset's allow list
+/// masks what the preset inherits, never what it registered itself.
+#[tokio::test]
+async fn a_presets_restriction_leaves_its_own_tools_to_its_sessions() {
+    let registry = ToolRegistry::new();
+    registry.register(tool("web")).unwrap();
+    registry.register(tool("read")).unwrap();
+    registry
+        .register_in(Some(&preset("parent")), tool("ask"))
+        .unwrap();
+    let child = in_preset(Some("parent"), "child");
+    let _restriction = registry
+        .restrict(&preset_chain("parent"), allow(&["read"]))
+        .unwrap();
+
+    assert_eq!(names(&registry, &chain_of(&child)), ["ask", "read"]);
+    assert_eq!(run(&registry, "ask", Some(&child)).await, "ran:ask");
+    assert_eq!(names(&registry, &preset_chain("parent")), ["ask", "read"]);
+    // A session's own restriction still masks what it inherits from the
+    // preset.
+    let _own = registry
+        .restrict(&chain_of(&child), deny(&["ask"]))
+        .unwrap();
+    assert_eq!(names(&registry, &chain_of(&child)), ["read"]);
+}
+
 /// Denies every call, noting whose.
 struct Veto(std::sync::Mutex<Vec<Option<String>>>);
 

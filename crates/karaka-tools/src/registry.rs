@@ -36,7 +36,10 @@ use crate::{Tool, ToolFuture, ToolOutput, ToolRun};
 ///    chain, a nearer scope's tool shadowing a farther one of its name.
 ///    Its own scope, the nearest on the chain, isn't inherited.
 /// 2. The restrictions of every scope on the chain mask inherited names,
-///    each one intersecting the others ([`restrict`](Self::restrict)).
+///    each one intersecting the others ([`restrict`](Self::restrict)). A
+///    scope's restriction masks what that scope inherits, not the tools
+///    filed in it: a preset stands for dsh's per-agent mount of its
+///    plugins, whose own tools no restriction reaches.
 /// 3. Its own scope's tools, last, shadowing an inherited name and outside
 ///    every restriction, so a scope can't filter out what it registered
 ///    itself.
@@ -658,29 +661,49 @@ fn view(layers: &Layers, viewer: &ScopeChain) -> View {
     let chain = layers.layers.chain_layers(viewer);
     // The viewer's own scope, whose tools it owns rather than inherits.
     let own = viewer.nearest();
-    let mut inherited: Vec<Arc<Registered>> = layers.layers.global().tools.clone();
-    for (key, layer) in &chain {
+    // Each inherited tool with where it was filed: 0 for global, else one
+    // past its layer's place on the chain.
+    let mut inherited: Vec<(usize, Arc<Registered>)> = layers
+        .layers
+        .global()
+        .tools
+        .iter()
+        .map(|entry| (0, Arc::clone(entry)))
+        .collect();
+    for (at, (key, layer)) in chain.iter().enumerate() {
         if Some(key) == own.as_ref() {
             continue;
         }
         for entry in &layer.tools {
-            shadow(&mut inherited, entry);
+            match inherited
+                .iter()
+                .position(|(_, known)| known.schema.name == entry.schema.name)
+            {
+                Some(found) => inherited[found] = (at + 1, Arc::clone(entry)),
+                None => inherited.push((at + 1, Arc::clone(entry))),
+            }
         }
     }
     let inherited_names: Vec<String> = inherited
         .iter()
-        .map(|entry| entry.schema.name.clone())
+        .map(|(_, entry)| entry.schema.name.clone())
         .collect();
     let mut known = inherited_names.clone();
-    // Restrictions intersect across the whole chain: any scope on it may
-    // mask an inherited name for every scope nested in it.
+    // Restrictions intersect across the chain: a scope may mask an
+    // inherited name for every scope nested in it. A scope's restriction
+    // masks what it inherits, never what was filed in it or nearer: in
+    // dsh a preset's plugins, its tool policy included, run in each
+    // agent's own context, whose own tools no restriction reaches; here
+    // they share the preset's layer instead.
     let mut visible: Vec<Arc<Registered>> = inherited
         .into_iter()
-        .filter(|entry| {
+        .filter(|(origin, entry)| {
             chain
                 .iter()
-                .all(|(_, layer)| layer.admits(&entry.schema.name))
+                .enumerate()
+                .all(|(at, (_, layer))| *origin > at || layer.admits(&entry.schema.name))
         })
+        .map(|(_, entry)| entry)
         .collect();
     if let Some(own) = own
         && let Some(layer) = layers.layers.peek(&own)

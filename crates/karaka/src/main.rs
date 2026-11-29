@@ -215,8 +215,9 @@ Settings come from the environment:
                       (optional; 8787 otherwise)
   KARAKA_APPLICATION_ID, KARAKA_TENANT_ID, KARAKA_USER_ID
                       the owner of the session this run opens: an
-                      application, a tenant and a user, all three or none
-                      (optional; no owner otherwise)
+                      application, a tenant and a user. KARAKA_USER_ID
+                      asks for one and needs the other two (optional; no
+                      owner otherwise)
   ANTHROPIC_API_KEY   needed for anthropic
   ANTHROPIC_BASE_URL  another server for anthropic (optional)
   ANTHROPIC_THINKING_DISPLAY

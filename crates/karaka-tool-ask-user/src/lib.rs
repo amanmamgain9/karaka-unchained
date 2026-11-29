@@ -23,6 +23,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use karaka_agent_presets::{PresetContext, PresetFuture, PresetPlugin};
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
 use karaka_model::ToolSchema;
 use karaka_tools::{Tool, ToolFuture, ToolOutput, ToolRegistry, ToolRun};
@@ -372,6 +373,66 @@ impl Plugin for AskUserPlugin {
         ctx.get::<ToolRegistry>().register(Arc::new(tool))?;
         Ok(())
     }
+}
+
+/// The tool in one preset's scope, so only that preset's agents see it,
+/// and outside the preset's own tool policy, which masks only what the
+/// preset inherits. (dsh: a `tool-ask-user` row inside an agent preset, as
+/// dsh's web-app presets carry it,
+/// `bundle/web-app/presets/standard.patch.yml:110-111`, which mounts in
+/// each agent's own context; and Play This Life's `main-agent-tools`,
+/// which mounts the plugin through `agent.ctx` on `agent/created`.)
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AskUserPresetPlugin {
+    config: AskUserConfig,
+}
+
+impl AskUserPresetPlugin {
+    pub fn new(config: AskUserConfig) -> Self {
+        Self { config }
+    }
+}
+
+impl PresetPlugin for AskUserPresetPlugin {
+    fn name(&self) -> &str {
+        "tool-ask-user"
+    }
+
+    fn requires(&self) -> Vec<PortId> {
+        vec![PortId::of::<ToolRegistry>(), PortId::of::<UserQuestions>()]
+    }
+
+    fn setup<'a, 'p>(&'a self, ctx: &'a PresetContext<'a, 'p>) -> PresetFuture<'a> {
+        Box::pin(async move {
+            let tool = AskUserTool::new(self.config, ctx.get::<UserQuestions>())?;
+            // For the runtime's life, as the preset's other registrations.
+            let _ = ctx
+                .get::<ToolRegistry>()
+                .register_in(Some(ctx.scope()), Arc::new(tool))?;
+            Ok(())
+        })
+    }
+}
+
+/// A row's config, checked as dsh's schema checks it: `mode`, `legacy` or
+/// `timed`, and `timeout`, -1 or whole seconds up to
+/// [`MAX_TIMEOUT_SECONDS`]. (dsh: `Config`, `tool-ask-user/src/index.ts:23-26`.)
+///
+/// # Errors
+///
+/// Another `mode`, or a `timeout` dsh refuses (`timeout must be -1 or a
+/// positive integer up to 2147483 seconds`).
+pub fn resolve_config(mode: Option<&str>, timeout: Option<f64>) -> Result<AskUserConfig, String> {
+    let mode = match mode {
+        None | Some("legacy") => Mode::Legacy,
+        Some("timed") => Mode::Timed,
+        Some(_) => return Err("mode must be legacy or timed".into()),
+    };
+    let timeout = match timeout {
+        None => AskUserConfig::default().timeout,
+        Some(timeout) => valid_timeout(timeout).ok_or_else(|| BAD_TIMEOUT.to_owned())?,
+    };
+    Ok(AskUserConfig { mode, timeout })
 }
 
 #[cfg(test)]

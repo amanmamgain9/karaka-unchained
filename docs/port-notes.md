@@ -7736,3 +7736,111 @@ variables, each ticked when the binary can express it. This step ticks
 
 None that needs a real key: the CLI tests run the binary with a store in
 a temporary harness home. A real check must not use the real `~/.dsh`.
+
+## The gap list, 1: `tool-todo`'s row
+
+dsh's `tool-todo` takes one key, `allowParallelInProgress`, which its
+schema requires (`todo/tool-todo/src/index.ts:41-43`); dsh's base bundle
+mounts it globally with `true` (`bundle/base/cordis.patch.yml:437-440`),
+and Play This Life's file sets `false`.
+
+- **The row** (`plugins.rs`): `tool-todo` or `@deepseek-ai/dsh-tool-todo`,
+  `Row<TodoRow>`, whose default is the base bundle's `true`. Its one key
+  is required (`… needs "allowParallelInProgress", true or false`);
+  another key is refused; `disabled: true` takes the tool away; a second
+  row is refused.
+- **The binary** (`chat.rs`) mounts the tool from the row.
+- **Tests:** the row's parse (`plugins.rs`), and a CLI run each way: the
+  single-task description with `false`, the parallel one without a row,
+  no `todo_write` when disabled.
+
+## The gap list, 2: the question tool in one preset
+
+dsh's base bundle and Karaka's TypeScript profile don't mount
+`tool-ask-user` at all. dsh's web-app presets carry it as a row of each
+preset, with no config (`bundle/web-app/presets/standard.patch.yml:110-111`),
+and Play This Life's main-agent mounts it through `./tools.mjs`, which
+calls `agent.ctx.plugin(…)` on `agent/created`. Either way it lives in
+each agent's own context, where no restriction reaches; main-agent's
+allow list doesn't name it ("Questions are agent-local").
+
+- **`AskUserPresetPlugin`** (`karaka-tool-ask-user`): the tool filed in
+  the preset's scope, with dsh's config (`mode`, `timeout`) checked by
+  `resolve_config`.
+- **The preset row** (`presets.rs`): `tool-ask-user` or
+  `@deepseek-ai/dsh-tool-ask-user`, with `mode` and `timeout`.
+- **The process-wide mount** (`chat.rs`): only without a presets file,
+  where every session is as dsh's standard preset's. With presets, only a
+  preset's row mounts it, as Karaka's profile mounts it nowhere else.
+- **The registry** (`karaka-tools`): a scope's restriction now masks what
+  that scope inherits, never the tools filed in it. dsh files a preset's
+  plugins, its tool policy among them, in each agent's own context, where
+  `view` leaves the context's own tools outside every restriction
+  (`core/tools/src/index.ts:1186-1217`); Karaka files them in the
+  preset's layer, so the same rule has to cover that layer. Before, a
+  preset's allow list hid the preset's own tools from its sessions, and
+  naming them was refused as unknown global tools. A session's own
+  restriction still masks what it inherits from its preset.
+- **Tests:** the new registry rule (`tests/scoped.rs`); the row's
+  refusals (`presets.rs`); a CLI run with two presets, where only the one
+  with the row offers `ask_user_question`, with neither policy naming it.
+
+Considered and dropped: filing the tool in each agent's session scope
+from `AgentOpenHooks`, as `tools.mjs` does. The CLI opens an agent under
+the default preset and selects `--preset` afterwards, before the first
+turn, so a session-scoped tool would stay with the wrong preset; the
+preset's layer follows the selection.
+
+## The gap list, 4: the owner variables
+
+Karaka's TypeScript identity reads none of `KARAKA_APPLICATION_ID`,
+`KARAKA_TENANT_ID` or `KARAKA_USER_ID`; the CLI owner is the Rust
+binary's own (HTTP ingress, step 3). Play This Life's environment sets
+the first two for its rows, and the binary refused to start without the
+third. Now only `KARAKA_USER_ID`, which only the binary reads, asks for
+an owner, and it needs the other two (`KARAKA_USER_ID names the owner of
+the run's session with KARAKA_APPLICATION_ID and KARAKA_TENANT_ID, so it
+needs both; … not set`). The config and CLI tests changed with it.
+
+## The gap list, 3: several model providers (proposed, not built)
+
+dsh mounts each LLM adapter as its own row, and each registers routes:
+`llm-deepseek-api-key` registers `deepseek-official` (config `apiKeyEnv`,
+`thinking`, `reasoningEffort`, `maxTokens`, …;
+`llm/llm-deepseek-api-key/src/config.ts`), and `llm-pi-ai` registers one
+route per `providers` entry (`apiKeyEnv`, `reasoning`, `models` with
+`contextWindow` and `maxTokens`, and compat settings;
+`llm/llm-pi-ai/src/config.ts`). `agent-default-model` (`provider`,
+`model`, `reasoningEffort`, all required but the last) picks the default
+route. Play This Life's file has both adapters and defaults to
+`anthropic`/`claude-haiku-5-5`; Karaka's profile has DeepSeek alone.
+
+The binary already holds several routes in one `ModelRegistry`
+(`tests/routes.rs` runs Anthropic and DeepSeek side by side); what's
+missing is the configuration. A plan, three commits:
+
+1. **Provider rows.** `KARAKA_PLUGINS` rows named as the profile names
+   them: `llm-deepseek` (`@deepseek-ai/dsh-llm-deepseek-api-key`) with
+   dsh's keys, and `llm-pi-ai` (`@deepseek-ai/dsh-llm-pi-ai`) whose
+   `providers` entries become Anthropic or OpenAI-compatible routes by
+   their pi-ai API, each with `apiKeyEnv` resolved through the
+   credentials and `models` added to the route's catalog. A key a row
+   takes that the binary's adapters can't honour is refused, not
+   ignored.
+2. **`agent-default-model`.** The row's `provider`, `model` and
+   `reasoningEffort` choose the default, checked against the registered
+   routes at start; `KARAKA_MODEL` and `KARAKA_EFFORT` stay as they are
+   when no row is given.
+3. **Coexistence with `KARAKA_PROVIDER`.** With no provider rows the
+   binary works exactly as now. With rows, `KARAKA_PROVIDER` and the
+   provider variables (`KARAKA_ROUTE`, `*_BASE_URL`, `DEEPSEEK_THINKING`,
+   `ANTHROPIC_CACHE`) are refused rather than merged, so one place says
+   where requests go; or, if mixing is wanted, `KARAKA_PROVIDER` adds one
+   more route named as now. That choice is yours.
+
+Open questions for the plan: whether a route's display name and
+`settingsNs` (dsh's Models page) matter without a settings service
+(probably not); how `maxTokens` per model interacts with
+`KARAKA_MAX_TOKENS` (the row's wins for its route); and whether pi-ai
+compat settings beyond `apiKeyEnv`, `reasoning` and `models` are needed
+by any deployment Karaka runs (Play This Life uses none).

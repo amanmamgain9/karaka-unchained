@@ -53,7 +53,7 @@ use karaka_system_prompt::{SystemPromptConfig, SystemPromptPlugin};
 use karaka_token_meter::TokenMeterPlugin;
 use karaka_tool_ask_user::{AskUserConfig, AskUserPlugin};
 use karaka_tool_skill::ToolSkillPlugin;
-use karaka_tool_todo::{TodoConfig, TodoToolPlugin};
+use karaka_tool_todo::TodoToolPlugin;
 use karaka_tool_working_directory::WorkingDirectoryToolPlugin;
 use karaka_tools::{
     PreExecuteFuture, PreExecuteListener, PreExecuteNext, PreToolDecision, ToolExecution,
@@ -253,21 +253,27 @@ pub fn loop_plugins(
     plugins.push(Box::new(WorkingDirectoryPlugin::default()));
     // The model's tool for reading and changing it.
     plugins.push(Box::new(WorkingDirectoryToolPlugin));
-    // The model's task list. Parallel work may be in progress at once, as
-    // every dsh bundle configures it (`bundle/base/cordis.patch.yml`).
-    plugins.push(Box::new(TodoToolPlugin::new(TodoConfig {
-        allow_parallel_in_progress: true,
-    })));
-    // Questions the model asks the user, with the blocking legacy tool,
-    // which is what dsh's bundles mount (`tool-ask-user` with no config in
-    // `bundle/web-app/presets/*.patch.yml`).
+    // The model's task list, as dsh's base bundle mounts `tool-todo`
+    // (`bundle/base/cordis.patch.yml:437-440`), or as its row says.
+    if let Some(todo) = std::mem::take(&mut global.todo).mounted() {
+        plugins.push(Box::new(TodoToolPlugin::new(todo.0)));
+    }
+    // The service questions go through, for every agent.
     plugins.push(Box::new(UserQuestionsPlugin));
     // Approvals, which a tool call may need before it runs, under the
     // policy `--approval-policy` chose.
     plugins.push(Box::new(ApprovalPlugin::new(ApprovalConfig {
         policy: approvals.policy,
     })));
-    plugins.push(Box::new(AskUserPlugin::new(AskUserConfig::default())));
+    // The question tool. dsh's base bundle and Karaka's profile mount it
+    // nowhere; dsh's web-app presets carry it, with no config, as a row of
+    // each preset (`bundle/web-app/presets/standard.patch.yml:110-111`).
+    // So with a presets file only a preset's `tool-ask-user` row mounts it,
+    // for that preset's agents; without one, every session is as dsh's
+    // standard preset's, and gets the blocking legacy tool.
+    if presets.is_none() {
+        plugins.push(Box::new(AskUserPlugin::new(AskUserConfig::default())));
+    }
     // Skills, found on disk under dsh's default roots: the project's
     // `.dsh/skills` and `.agents/skills`, then `~/.dsh/skills` and
     // `~/.agents/skills`, as dsh's base bundle mounts `skill-filesystem`

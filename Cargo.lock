@@ -1315,6 +1315,7 @@ name = "karaka-tool-ask-user"
 version = "0.1.0"
 dependencies = [
  "karaka-agent",
+ "karaka-agent-presets",
  "karaka-kernel",
  "karaka-model",
  "karaka-session",

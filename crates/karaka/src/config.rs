@@ -277,8 +277,11 @@ impl Config {
         if var("KARAKA_MCP_SERVERS").is_some() {
             return Err("KARAKA_MCP_SERVERS is no longer read: list its servers as mcp-client rows in the file KARAKA_PLUGINS names".into());
         }
-        // The owner's three ids go together, as Play This Life's names for
-        // the first two.
+        // The owner of the run's session. Karaka's own: neither Karaka's
+        // TypeScript identity nor dsh reads these. `KARAKA_USER_ID`, which
+        // only the binary reads, asks for an owner; the other two are Play
+        // This Life's names for its application and tenant, which its
+        // environment sets for other rows, so alone they ask for nothing.
         const OWNER: [&str; 3] = [
             "KARAKA_APPLICATION_ID",
             "KARAKA_TENANT_ID",
@@ -290,7 +293,7 @@ impl Config {
                 tenant_id: TenantId::new(tenant),
                 user_id: UserId::new(user),
             }),
-            [None, None, None] => None,
+            [_, _, None] => None,
             given => {
                 let missing: Vec<&str> = OWNER
                     .iter()
@@ -299,7 +302,8 @@ impl Config {
                     .map(|(name, _)| *name)
                     .collect();
                 return Err(format!(
-                    "KARAKA_APPLICATION_ID, KARAKA_TENANT_ID and KARAKA_USER_ID name the sessions' owner together, so set all three or none; {} {} not set",
+                    "KARAKA_USER_ID names the owner of the run's session with \
+                     KARAKA_APPLICATION_ID and KARAKA_TENANT_ID, so it needs both; {} {} not set",
                     missing.join(" and "),
                     if missing.len() == 1 { "is" } else { "are" }
                 ));
@@ -726,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_owner_takes_all_three_ids_or_none() {
+    fn the_sessions_owner_takes_all_three_ids_and_only_the_user_asks_for_one() {
         let key = ("ANTHROPIC_API_KEY", "k");
         assert_eq!(config(&[key]).unwrap().owner, None);
         let owner = config(&[
@@ -741,18 +745,23 @@ mod tests {
         assert_eq!(owner.application_id.as_str(), "play-this-life");
         assert_eq!(owner.tenant_id.as_str(), "tenant");
         assert_eq!(owner.user_id.as_str(), "user");
+        // Play This Life's environment sets these two for its rows; alone
+        // they name no owner.
+        for given in [
+            &[("KARAKA_APPLICATION_ID", "play-this-life")][..],
+            &[("KARAKA_APPLICATION_ID", "a"), ("KARAKA_TENANT_ID", "t")],
+        ] {
+            let mut settings = vec![key];
+            settings.extend_from_slice(given);
+            assert_eq!(config(&settings).unwrap().owner, None);
+        }
         assert_eq!(
-            config(&[key, ("KARAKA_APPLICATION_ID", "play-this-life")]).unwrap_err(),
-            "KARAKA_APPLICATION_ID, KARAKA_TENANT_ID and KARAKA_USER_ID name the sessions' owner together, so set all three or none; KARAKA_TENANT_ID and KARAKA_USER_ID are not set"
+            config(&[key, ("KARAKA_USER_ID", "user")]).unwrap_err(),
+            "KARAKA_USER_ID names the owner of the run's session with KARAKA_APPLICATION_ID and KARAKA_TENANT_ID, so it needs both; KARAKA_APPLICATION_ID and KARAKA_TENANT_ID are not set"
         );
         assert_eq!(
-            config(&[
-                key,
-                ("KARAKA_APPLICATION_ID", "a"),
-                ("KARAKA_TENANT_ID", "t")
-            ])
-            .unwrap_err(),
-            "KARAKA_APPLICATION_ID, KARAKA_TENANT_ID and KARAKA_USER_ID name the sessions' owner together, so set all three or none; KARAKA_USER_ID is not set"
+            config(&[key, ("KARAKA_APPLICATION_ID", "a"), ("KARAKA_USER_ID", "u")]).unwrap_err(),
+            "KARAKA_USER_ID names the owner of the run's session with KARAKA_APPLICATION_ID and KARAKA_TENANT_ID, so it needs both; KARAKA_TENANT_ID is not set"
         );
     }
 
