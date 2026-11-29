@@ -172,7 +172,7 @@ A verifier that isn't configured (no keys) refuses every token with
 
 | Today | On this contract |
 | --- | --- |
-| Karaka → app tool endpoint: `karaka`/`tools` token, `delegation` = tool grant (`delegated-access`'s `authorizeCallback`, the app's `tool-access.ts`) | `tools`, `grant` = the admission's grant; workers' calls without one. |
+| Karaka → app tool endpoint: `karaka`/`tools` token, `delegation` = tool grant (`delegated-access`'s `authorizeCallback`, the app's `tool-access.ts`) | `tools`, `grant` = the admission's grant; workers' calls (`assessment:` and `memory:` users) and the connection's own requests (`initialize`, `tools/list`) without one. A fresh token for every request. An application with public keys gets these in place of server-auth's fixed `toolCredential`; one without keys keeps it. |
 | Karaka → app approvals: `approvals` with a delegation | `approvals`, `grant` as above. (No approvals route in the app's current tree; only older copies.) |
 | Karaka → app admission: `admission` token in `X-Karaka-Service-Authorization`, the user's browser credential in `Authorization` (`app/api/agent/admission/route.ts`) | `admission` token in `Authorization`; the browser credential moves to `X-Karaka-User-Credential`, as `Bearer <credential>`. The body stays `{ method, body }`; the answer stays Play This Life's: `{ owner }`, and for `applicationPrompt` also `grant` (Play This Life's `toolCredential`, renamed) and `expiresAt` (milliseconds), which Karaka keeps to expire the grant without opening it. *Why: every service call has its token in the same place.* |
 | Karaka → app usage: `usage` token (`usage-outbox.mjs`, `app/api/agent/usage/route.ts`) | `usage`, unchanged in shape. |

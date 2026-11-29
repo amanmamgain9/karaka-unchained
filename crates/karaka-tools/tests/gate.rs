@@ -185,6 +185,29 @@ async fn a_listener_can_deny_a_call() {
     assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
 
+// dsh's `prepend: true`: a listener added at the front decides before
+// those already there.
+#[tokio::test]
+async fn a_prepended_listener_decides_first() {
+    let (registry, runs) = registry();
+    let deny = |reason: &'static str| {
+        with(move |_, _| {
+            Box::pin(async move {
+                Ok(PreToolDecision::Deny {
+                    reason: reason.into(),
+                })
+            })
+        })
+    };
+    let _later = registry.on_pre_execute(None, deny("later"));
+    let _first = registry.on_pre_execute_first(None, deny("first"));
+    let output = registry
+        .execute(&call("echo", json!({ "text": "hi" })), None)
+        .await;
+    assert_eq!(output, ToolOutput::error("Error: first"));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
 // A listener that hands on reaches the end of the chain, which allows.
 #[tokio::test]
 async fn the_end_of_the_chain_allows() {

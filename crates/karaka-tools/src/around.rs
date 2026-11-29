@@ -123,11 +123,17 @@ impl Around {
         &self,
         scope: Option<&ScopeKey>,
         listener: Arc<dyn ExecuteListener>,
+        first: bool,
     ) -> ExecuteRegistration {
         let mut listeners = lock(&self.0);
         listeners.next += 1;
         let id = listeners.next;
-        listeners.list.push((id, scope.cloned(), listener));
+        let entry = (id, scope.cloned(), listener);
+        if first {
+            listeners.list.insert(0, entry);
+        } else {
+            listeners.list.push(entry);
+        }
         ExecuteRegistration {
             listeners: Arc::downgrade(&self.0),
             id,

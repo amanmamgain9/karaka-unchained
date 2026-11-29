@@ -115,7 +115,9 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        publicKey } (SPKI PEM) or { kid,
                        publicKeyCredential }, read at start. An
                        application with publicKeys calls the chat API
-                       with chats tokens and has no chatCredential
+                       with chats tokens and gets tools tokens on its
+                       tool endpoint, so it has no chatCredential or
+                       toolCredential
   mcp-application      an application's MCP endpoint: applicationId,
                        serverName, url, headers, toolCallTimeoutMs,
                        failOnStartupError, allow, deny, reconnect
@@ -161,7 +163,8 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        admitted by the application at admissionUrl (an
                        admission token signed with server-auth's key,
                        the browser credential in X-Karaka-User-Credential),
-                       a prompt's grant kept for its tool calls; and GET
+                       a prompt's grant carried by its turn's calls of
+                       the application's MCP tools; and GET
                        /v1/delegated-access and GET /v1/health (storage
                        ready) for applicationId's delegated-access and
                        health tokens. It needs browser-auth and

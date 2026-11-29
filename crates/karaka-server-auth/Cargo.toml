@@ -19,6 +19,8 @@ serde_json.workspace = true
 # The ES256 keys, base64 and SPKI of service tokens, shared with the
 # browser credentials.
 karaka-jws.workspace = true
+# The authority a tool call runs under, a task-local.
+tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

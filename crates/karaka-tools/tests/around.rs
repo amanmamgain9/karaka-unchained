@@ -246,6 +246,26 @@ async fn listeners_nest_in_the_order_added_and_may_replace_the_result() {
     assert_eq!(result.content, "echo: hi");
 }
 
+// dsh's `prepend: true`: a listener added first wraps those already
+// there, and on the gate it decides first.
+#[tokio::test]
+async fn a_prepended_listener_runs_outermost() {
+    let (registry, _) = registry();
+    let layer = |label: &'static str| {
+        with(move |_, next| {
+            Box::pin(async move {
+                let mut result = next.run().await?;
+                result.content = format!("{label}({})", result.content);
+                Ok(result)
+            })
+        })
+    };
+    let _later = registry.on_execute(None, layer("later"));
+    let _first = registry.on_execute_first(None, layer("first"));
+    let result = run(&registry, "echo", r#"{"text":"hi"}"#, Some(agent("a"))).await;
+    assert_eq!(result.content, "first(later(echo: hi))");
+}
+
 #[tokio::test]
 async fn a_call_the_guards_stop_never_reaches_the_listeners() {
     let (registry, _) = registry();

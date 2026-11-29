@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after service tokens, step C1b.
+Last updated 2026-11-29, after service tokens, step C2.
 
 ## Needs you
 
@@ -42,17 +42,18 @@ Last updated 2026-11-29, after service tokens, step C1b.
   usage route still use its `service-auth.ts` tokens (`app`/`service-api`
   and its own claims), so they and Karaka refuse each other until the app
   uses Karaka's SDK (below). Left:
-  - **Step C, delegated access** (`karaka-delegated-access`). C1 built
-    admission (the `admission` token, the browser credential in
-    `X-Karaka-User-Credential`), the grants, the `/v1/delegated-access`
-    probe, and the admitted `applicationCreate` and `applicationPrompt`.
-    Left:
-    - **C2, the grant on tool calls.** A tool call of the application's
-      finds its turn's request id and grant (workers' owners,
-      `assessment:` and `memory:` users, go without one) and sends a
-      `tools` token carrying it, through mcp-application's per-request
-      authorization. Until then the binary sends server-auth's fixed
-      `toolCredential`, which an app verifying `tools` tokens refuses.
+  - **Step C, delegated access** (`karaka-delegated-access`). Built:
+    admission (C1: the `admission` token, the browser credential in
+    `X-Karaka-User-Credential`, the answer's `grant`), the grants, the
+    `/v1/delegated-access` probe, the admitted `applicationCreate` and
+    `applicationPrompt`; `/v1/health` and `chats` tokens on
+    application-http's `/v1` (C1b); and the grant on tool calls (C2:
+    a `tools` token per request, carrying the turn's grant; none for a
+    worker; the expired-grant message otherwise). Left:
+    - **An application with keys has no `toolCredential`** (C2, my
+      choice, applying your C1b rule to the tool endpoint: one way in
+      per route, `tools` tokens for an application on the contract).
+      Confirm or say otherwise.
     - **C3 and C4, the browser chat** (`/karaka/browser/chat`): the
       NDJSON stream with `attach` and `prompt` (steering a running turn,
       creating the chat on its first prompt), then `answer` and

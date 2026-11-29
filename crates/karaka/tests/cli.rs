@@ -3517,7 +3517,7 @@ fn serve_admits_browser_requests_through_the_application() {
     std::fs::write(
         dir.join("plugins.yml"),
         format!(
-            "- name: server-auth\n  config:\n    karakaId: local\n    signingKeyId: karaka-1\n    signingKeyCredential: KARAKA_SIGNING_KEY\n    applications:\n      - id: app\n        toolCredential: APP_TOOLS\n        publicKeys:\n          - kid: app-1\n            publicKey: |\n{}\
+            "- name: server-auth\n  config:\n    karakaId: local\n    signingKeyId: karaka-1\n    signingKeyCredential: KARAKA_SIGNING_KEY\n    applications:\n      - id: app\n        publicKeys:\n          - kid: app-1\n            publicKey: |\n{}\
              - id: browser-auth\n  config:\n    applicationId: app\n    issuer: https://app.example\n    audience: karaka\n    maxTokenAgeSeconds: 1800\n    keys:\n      - id: browser-1\n        algorithm: ES256\n        publicKey: |\n{}\
              - id: application-http\n  config:\n    path: /v1\n    handleQuestions: false\n    browserPath: /karaka/browser\n    browserAgentIds: [main]\n    browserMethods: [applicationHistory, applicationFollow, applicationCancel]\n    browserOrigins: [https://app.example]\n\
              - id: delegated-access\n  config:\n    applicationId: app\n    admissionUrl: http://{admission_address}/api/agent/admission\n    origins: [https://app.example]\n",
@@ -3743,6 +3743,278 @@ fn serve_admits_browser_requests_through_the_application() {
     ] {
         assert!(rest.contains(line), "{rest}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// `serve` with delegated access and an application endpoint: a tool call
+// in a browser chat's admitted turn carries a `tools` token with that
+// request's grant; a worker's call carries one without a grant; and a
+// turn whose request has no grant fails its application tool before it
+// is sent.
+#[test]
+fn an_application_tool_call_carries_its_requests_grant() {
+    use karaka_server_auth::token::{Keys, Party, Purpose, Signer, Verifier};
+    use std::io::BufRead;
+
+    let dir = scratch("tool-grant");
+    let (browser, browser_pem) = browser_key();
+    let (karaka_private, karaka_public) = service_key();
+    let (app_private, app_public) = service_key();
+    let indent = |pem: &str, by: usize| -> String {
+        pem.lines()
+            .map(|line| format!("{}{line}\n", " ".repeat(by)))
+            .collect()
+    };
+    let owner =
+        serde_json::json!({ "applicationId": "app", "tenantId": "tenant", "userId": "user" });
+    let (admission_address, _admission) = serve(vec![
+        http_response("200 OK", &[("content-type", "application/json")], &serde_json::json!({ "owner": owner }).to_string()),
+        http_response(
+            "200 OK",
+            &[("content-type", "application/json")],
+            &serde_json::json!({ "owner": owner, "grant": "grant-1", "expiresAt": unix_now() * 1000 + 600_000 }).to_string(),
+        ),
+    ]);
+    let (url, calls) = application_endpoint();
+    std::fs::write(
+        dir.join("plugins.yml"),
+        format!(
+            "- id: application-catalog\n  config: {{ servers: [app] }}\n\
+             - name: server-auth\n  config:\n    karakaId: local\n    signingKeyId: karaka-1\n    signingKeyCredential: KARAKA_SIGNING_KEY\n    applications:\n      - id: app\n        publicKeys:\n          - kid: app-1\n            publicKey: |\n{}\
+             - id: app-tools\n  name: '@karaka-ai/mcp-application'\n  config:\n    applicationId: app\n    serverName: app\n    url: {url}\n    allow: [mcp__app__lookup]\n    reconnect: {{ enabled: false }}\n\
+             - id: browser-auth\n  config:\n    applicationId: app\n    issuer: https://app.example\n    audience: karaka\n    maxTokenAgeSeconds: 1800\n    keys:\n      - id: browser-1\n        algorithm: ES256\n        publicKey: |\n{}\
+             - id: application-http\n  config:\n    path: /v1\n    handleQuestions: false\n    browserPath: /karaka/browser\n    browserAgentIds: [main]\n    browserMethods: [applicationHistory, applicationFollow, applicationCancel]\n    browserOrigins: [https://app.example]\n\
+             - id: delegated-access\n  config:\n    applicationId: app\n    admissionUrl: http://{admission_address}/api/agent/admission\n    origins: [https://app.example]\n",
+            indent(&app_public, 14),
+            indent(&browser_pem, 10),
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("presets.yml"), APPLICATION_PRESETS).unwrap();
+    // Three turns, each a call of the tool and then an answer.
+    let (address, model) = serve(vec![
+        streamed(ANTHROPIC_APP_LOOKUP),
+        streamed(&anthropic_text("Granted.")),
+        streamed(ANTHROPIC_APP_LOOKUP),
+        streamed(&anthropic_text("Worked.")),
+        streamed(ANTHROPIC_APP_LOOKUP),
+        streamed(&anthropic_text("Refused.")),
+    ]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_karaka"));
+    command
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in VARIABLES {
+        command.env_remove(name);
+    }
+    let nowhere = std::env::temp_dir().join(format!("karaka-cli-no-skills-{}", std::process::id()));
+    for name in ["DSH_HOME", "DSH_AGENTS_HOME", "DSH_BUNDLED_SKILL_DIR"] {
+        command.env(name, nowhere.join(name));
+    }
+    command
+        .env("ANTHROPIC_API_KEY", "test-key")
+        .env("ANTHROPIC_BASE_URL", format!("http://{address}"))
+        .env("KARAKA_PORT", "0")
+        .env("KARAKA_PLUGINS", dir.join("plugins.yml"))
+        .env("KARAKA_PRESETS", dir.join("presets.yml"))
+        .env("KARAKA_SESSIONS", dir.join("sessions"))
+        .env("KARAKA_SIGNING_KEY", karaka_private.replace('\n', "\\n"));
+    let mut child = command.spawn().expect("the binary runs");
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let origin = line
+        .trim()
+        .strip_prefix("karaka: listening on http://")
+        .unwrap_or_else(|| panic!("{line:?}"))
+        .to_owned();
+    let send = |request: String| -> (u16, String) {
+        let mut socket = TcpStream::connect(&origin).unwrap();
+        socket.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        (
+            head.split(' ').nth(1).unwrap().parse().unwrap(),
+            body.to_owned(),
+        )
+    };
+    let post = |path: &str, authorization: &str, extra: &str, body: &Value| {
+        let body = body.to_string();
+        send(format!(
+            "POST {path} HTTP/1.1\r\nHost: x\r\n{extra}Authorization: Bearer {authorization}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+    };
+    let app = Signer::new(
+        "app-1",
+        karaka_jws::SigningKey::from_pkcs8_pem(&app_private).unwrap(),
+    );
+    let chats = || {
+        app.sign(
+            &Party::App("app".into()),
+            &Party::Karaka("local".into()),
+            Purpose::Chats,
+            None,
+            unix_now(),
+        )
+        .unwrap()
+    };
+    let turn_ends = |chat: &str, user: &str| -> usize {
+        let (status, body) = post(
+            &format!("/v1/chats/{chat}/history"),
+            &chats(),
+            "",
+            &serde_json::json!({ "tenantId": "tenant", "userId": user }),
+        );
+        assert_eq!(status, 200, "{body}");
+        let history: Value = serde_json::from_str(&body).unwrap();
+        history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["type"] == "turn-end")
+            .count()
+    };
+    let wait = |chat: &str, user: &str| {
+        for _ in 0..300 {
+            if turn_ends(chat, user) >= 1 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{chat}'s turn didn't end");
+    };
+    let prompt = |text: &str, request: &str, chat: &str| serde_json::json!({ "chatId": chat, "requestId": request, "content": [{ "type": "text", "text": text }] });
+
+    // 1. The browser's admitted prompt: the call carries its grant.
+    let token = browser_token(&browser, "chat-1");
+    let origin_header = "Origin: https://app.example\r\n";
+    let (status, body) = post(
+        "/karaka/browser/applicationCreate",
+        &token,
+        origin_header,
+        &serde_json::json!({ "chatId": "chat-1", "agentId": "main" }),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = post(
+        "/karaka/browser/applicationPrompt",
+        &token,
+        origin_header,
+        &prompt("find it", "r1", "chat-1"),
+    );
+    assert_eq!(status, 200, "{body}");
+    wait("chat-1", "user");
+
+    // 2. A worker's chat, through the chat API: its call carries no grant.
+    let worker = "assessment:job-1";
+    let identity = |body: Value, user: &str| {
+        let mut body = body;
+        body["tenantId"] = serde_json::json!("tenant");
+        body["userId"] = serde_json::json!(user);
+        body
+    };
+    let (status, body) = post(
+        "/v1/chats",
+        &chats(),
+        "",
+        &identity(
+            serde_json::json!({ "agentId": "main", "chatId": "work-1" }),
+            worker,
+        ),
+    );
+    assert!(status == 200 || status == 201, "{status} {body}");
+    let (status, body) = post(
+        "/v1/chats/work-1/messages",
+        &chats(),
+        "",
+        &identity(
+            serde_json::json!({ "requestId": "w1", "content": [{ "type": "text", "text": "assess" }] }),
+            worker,
+        ),
+    );
+    assert!(status == 200 || status == 202, "{status} {body}");
+    wait("work-1", worker);
+
+    // 3. A user's chat prompted with no admission: no grant, so the tool
+    // fails before it is sent.
+    let (status, body) = post(
+        "/v1/chats",
+        &chats(),
+        "",
+        &identity(
+            serde_json::json!({ "agentId": "main", "chatId": "chat-2" }),
+            "user",
+        ),
+    );
+    assert!(status == 200 || status == 201, "{status} {body}");
+    let (status, body) = post(
+        "/v1/chats/chat-2/messages",
+        &chats(),
+        "",
+        &identity(
+            serde_json::json!({ "requestId": "r9", "content": [{ "type": "text", "text": "find it" }] }),
+            "user",
+        ),
+    );
+    assert!(status == 200 || status == 202, "{status} {body}");
+    wait("chat-2", "user");
+
+    let sent = model.join().expect("the model ran");
+    assert!(
+        self::body(&sent[5])
+            .contains("This chat request no longer has tool access. Send a new message."),
+        "{}",
+        self::body(&sent[5])
+    );
+    // Two calls reached the application, each with a fresh `tools` token
+    // it verifies with Karaka's key; the grant only on the user's.
+    let app_side = Verifier::new(
+        Party::Karaka("local".into()),
+        Party::App("app".into()),
+        Keys::new([("karaka-1", karaka_public.as_str())]).unwrap(),
+    );
+    let calls = calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let grants: Vec<(Value, Option<String>)> = calls
+        .iter()
+        .map(|(params, authorization)| {
+            let token = authorization
+                .as_deref()
+                .unwrap()
+                .strip_prefix("Bearer ")
+                .unwrap();
+            let verified = app_side
+                .verify(token, Purpose::Tools, unix_now())
+                .unwrap_or_else(|refusal| panic!("{refusal}"));
+            (params["_meta"]["karaka"].clone(), verified.grant)
+        })
+        .collect();
+    assert_eq!(
+        grants,
+        [
+            (
+                serde_json::json!({ "applicationId": "app", "tenantId": "tenant", "userId": "user", "chatId": "chat-1" }),
+                Some("grant-1".to_owned())
+            ),
+            (
+                serde_json::json!({ "applicationId": "app", "tenantId": "tenant", "userId": worker, "chatId": "work-1" }),
+                None
+            ),
+        ]
+    );
+
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = child.wait().unwrap();
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    assert!(status.success(), "{rest}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4368,7 +4640,7 @@ fn serve_mounts_the_assessment_routes() {
     std::fs::write(
         &plugins,
         format!(
-            "- name: server-auth\n  config:\n    karakaId: local\n    applications:\n      - id: app\n        toolCredential: APP_TOOLS\n        publicKeys:\n          - kid: worker-1\n            publicKey: |\n{indented}- id: assessment-events\n  config:\n    applicationId: app\n    tenantId: tenant\n    issuer: https://app.example\n    audience: karaka\n    keyId: browser-1\n    origins: [https://app.example]\n"
+            "- name: server-auth\n  config:\n    karakaId: local\n    applications:\n      - id: app\n        publicKeys:\n          - kid: worker-1\n            publicKey: |\n{indented}- id: assessment-events\n  config:\n    applicationId: app\n    tenantId: tenant\n    issuer: https://app.example\n    audience: karaka\n    keyId: browser-1\n    origins: [https://app.example]\n"
         ),
     )
     .unwrap();

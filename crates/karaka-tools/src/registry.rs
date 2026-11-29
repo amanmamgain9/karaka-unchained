@@ -417,7 +417,17 @@ impl ToolRegistry {
         scope: Option<&ScopeKey>,
         listener: Arc<dyn PreExecuteListener>,
     ) -> PreExecuteRegistration {
-        self.gate.listen(scope, listener)
+        self.gate.listen(scope, listener, false)
+    }
+
+    /// Adds `listener` at the front of the `tools/pre-execute` chain.
+    /// (dsh: a listener with `prepend: true`.)
+    pub fn on_pre_execute_first(
+        &self,
+        scope: Option<&ScopeKey>,
+        listener: Arc<dyn PreExecuteListener>,
+    ) -> PreExecuteRegistration {
+        self.gate.listen(scope, listener, true)
     }
 
     /// Adds `guard` after the `tools/pre-execute` chain: for every call when
@@ -445,7 +455,18 @@ impl ToolRegistry {
         scope: Option<&ScopeKey>,
         listener: Arc<dyn ExecuteListener>,
     ) -> ExecuteRegistration {
-        self.around.listen(scope, listener)
+        self.around.listen(scope, listener, false)
+    }
+
+    /// Adds `listener` at the front of the `tools/execute` chain, the
+    /// outermost around the dispatch. (dsh: a listener with `prepend:
+    /// true`.)
+    pub fn on_execute_first(
+        &self,
+        scope: Option<&ScopeKey>,
+        listener: Arc<dyn ExecuteListener>,
+    ) -> ExecuteRegistration {
+        self.around.listen(scope, listener, true)
     }
 
     /// Makes `approval` the seam an `ask` decision goes through, in place of

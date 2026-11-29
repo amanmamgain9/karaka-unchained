@@ -8623,3 +8623,91 @@ and flows tables and its Decided section (5 and 6).
   `AUDIENCE` logged for another purpose) and `/v1/agents` (200 with a
   `chats` token, 401 with the old fixed secret). The assessment and
   delegated CLI fixtures dropped `chatCredential`.
+
+## Service tokens, step C2: the grant on tool calls
+
+The source is Play This Life's `DelegatedServerAuth.forExecution` and
+`authorizeTools`/`authorizeCallback("tools")`. The contract is the
+spec's "The user grant".
+
+### What was ported
+
+- **The authority** (`karaka-server-auth`, `authority.rs`):
+  `ToolAuthority { application_id, grant }` in a tokio task-local, with
+  `with_tool_authority` and `tool_authority`. It plays the part of PTL's
+  `AsyncLocalStorage`.
+  - The MCP request is sent from the tool call's own future, through
+    mcp-client's `post` and `resolve_headers`, so its header source runs
+    inside the call's scope.
+  - Concurrent calls each see their own authority (a unit test with
+    `join!`), and the connection's own requests see none.
+- **`tools` tokens** (`BearerServerAuth::authorize_tools`): an
+  application with no `toolCredential` gets a fresh `tools` token on
+  each request. It carries the current authority's grant; an authority
+  of another application is `Tool application mismatch.`. With no
+  authority, as for the connection's requests or a worker's call, it
+  carries no grant.
+  - `toolCredential` follows the same rule as `chatCredential`: an
+    application with `publicKeys` has none, and giving one is refused at
+    start.
+- **The listener** (`karaka-delegated-access`, `tools.rs`, `ToolAccess`),
+  on `tools/pre-execute` and `tools/execute`, both global and prepended
+  (`on_pre_execute_first` and `on_execute_first`, new in `karaka-tools`
+  for dsh's `prepend: true`). For tools named `mcp__<server>__*` of the
+  row's application's MCP endpoints:
+  - no session or no owner is `Application tool requires an owned
+    conversation.`;
+  - a worker owner (`assessment:` or `memory:` user) passes with no
+    grant;
+  - otherwise the turn's request is the last user message since the last
+    `turn/start`, read as its `rpcId`, and its grant comes from `Grants`;
+  - none, or an expired one, is `This chat request no longer has tool
+    access. Send a new message.`;
+  - otherwise the rest of the chain runs under that grant.
+- **The binary** gives delegated access the `serverName` of each
+  mcp-application row for its `applicationId`, which stands in for PTL's
+  hard-coded `mcp__play_this_life__`.
+
+### Departures, with reasons
+
+- **The tool prefix comes from the rows**, not a literal, so another
+  server name works.
+- **An application with keys has no `toolCredential`.** This is my
+  reading of your C1b rule, one way in per route, applied to the tool
+  endpoint. It is flagged in open-ends.
+
+### Tests
+
+- **`karaka-tools`**: a prepended `tools/execute` listener wraps those
+  added before it, and a prepended `tools/pre-execute` listener decides
+  first.
+- **`karaka-server-auth`**:
+  - concurrent authorities stay separate;
+  - a keyed application's `tools` token carries no grant outside a call
+    and the grant inside one, and another application's authority is a
+    mismatch;
+  - keys plus `toolCredential` are refused.
+- **The binary** (`an_application_tool_call_carries_its_requests_grant`,
+  `serve` with fresh keys and a stand-in MCP endpoint):
+  - a browser chat's admitted prompt calls the tool with a `tools` token
+    that the application side verifies, carrying `grant-1`, with
+    `_meta.karaka` naming `chat-1`;
+  - a worker's chat (`assessment:job-1`) calls it with a valid token and
+    no grant;
+  - a user's chat prompted through the chat API, never admitted, never
+    reaches the endpoint, and the model reads the expired-grant message.
+- The workspace: 1812 passed and 2 ignored.
+
+### A live check
+
+`scratchpad/service-tokens-live/tools.sh`, with `app_mcp.py` as the
+stand-in MCP endpoint and `fake_tools_model.py` for the rehearsal.
+`app_mcp.py` checks every request's `tools` token, and on a call checks
+the grant (the app's signature, `karaka-grant+jwt`, its lifetime, and
+that its delegation's tenant, user and chat equal `_meta.karaka`). It
+allows no grant only for a worker. I rehearsed it with `FAKE_MODEL=1`:
+
+- the browser chat's call carried a grant, and it checked `ok`;
+- the worker's call carried none, `ok (worker, no grant)`;
+- the never-admitted chat's call was never sent: its tool result is the
+  expired-grant message.

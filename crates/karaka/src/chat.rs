@@ -379,6 +379,15 @@ pub fn loop_plugins(
     let run_policy = global.run_policy.take();
     let assessment = global.assessment_events.take();
     let delegated = global.delegated_access.take();
+    // The delegated application's MCP servers, whose tools carry its grant.
+    let delegated_servers: Vec<String> = delegated.as_ref().map_or_else(Vec::new, |config| {
+        global
+            .applications
+            .iter()
+            .filter(|endpoint| endpoint.application_id == config.application_id)
+            .map(|endpoint| endpoint.server_name.clone())
+            .collect()
+    });
     // An application with public keys calls the chat API with `chats`
     // tokens, so server-auth verifies them through the service tokens.
     let keyed = !global.service_tokens.applications.is_empty();
@@ -455,6 +464,7 @@ pub fn loop_plugins(
         if let Some(config) = delegated {
             plugins.push(Box::new(
                 DelegatedAccessPlugin::new(config)
+                    .tool_servers(delegated_servers)
                     .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
             ));
         }

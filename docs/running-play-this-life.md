@@ -73,8 +73,9 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
 - [ ] **`server-auth`** (`disabled: true`; `delegated-access` supplies
   auth): the binary then refuses `mcp-application` and `application-http`
   without a server-auth row. PTL's file keeps the row, with its
-  application's `publicKeys`, so the chat API takes `chats` tokens (C1b).
-  Missing: the tool grant (C2).
+  application's `publicKeys`, so the chat API takes `chats` tokens (C1b)
+  and its tool endpoint gets `tools` tokens carrying the grant (C2). The
+  application then has no `chatCredential` or `toolCredential`.
 - [x] **`agent-preset-registry`** (`default: main-agent`): `KARAKA_PRESET`.
 - [x] **`preset-application`** (`disabled: true`): the binary has no
   built-in application preset.
@@ -104,13 +105,13 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   of model providers). Its `reasoning` and `maxTokens` are `!!js`, so
   they need literals.
 - [ ] **`delegated-access`** (`./plugins/delegated-access/index.mjs`):
-  partly ported as `karaka-delegated-access` (service tokens, steps C1
-  and C1b): admission on the contract, the grants, `/v1/delegated-access`,
-  `/v1/health`, and
-  `/karaka/browser/applicationCreate` and `applicationPrompt`. Missing:
-  the grant on tool calls (C2) and the browser chat
+  partly ported as `karaka-delegated-access` (service tokens, steps C1,
+  C1b and C2): admission on the contract, the grants,
+  `/v1/delegated-access`, `/v1/health`,
+  `/karaka/browser/applicationCreate` and `applicationPrompt`, and the
+  grant on the application's tool calls. Missing: the browser chat
   `/karaka/browser/chat` (C3, C4), and literal values plus
-  `applicationId` in the row. `/v1/health` is served (C1b).
+  `applicationId` in the row.
 - [x] **`tool-todo`** (`allowParallelInProgress: false`): a `tool-todo`
   row in `KARAKA_PLUGINS`, as written. Without a row the binary mounts it
   as dsh's base bundle does, `allowParallelInProgress: true`.
@@ -123,8 +124,9 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   `assessment-work` service token checked with the application's
   `publicKeys` in server-auth (service tokens, step B).
 - [ ] **`play-this-life-tools`** (`@karaka-ai/mcp-application`):
-  expressible with literals. Missing: PTL signs a token per call from the
-  chat's grant; the binary sends server-auth's fixed `toolCredential`.
+  expressible with literals. Each call gets a `tools` token carrying its
+  request's grant (C2), as PTL signs one per call; the application has
+  `publicKeys` in server-auth and no `toolCredential`.
 - [ ] **`application-run-policy`** (path-named): ported; keys match.
   Missing: the path name, literal numbers and URL. Each delivery attempt
   signs a fresh `usage` token with server-auth's signing key (service
@@ -241,10 +243,9 @@ a patch file may name (`patch.rs`,
   '@play-this-life/delegated-access'`, with `admissionUrl` and `origins`
   written out, and `applicationId: play-this-life` added (the plugin read
   `KARAKA_APPLICATION_ID`). It needs the browser-auth and application-http
-  rows and server-auth's signing key. Its tool grant and browser chat
-  aren't ported yet (open-ends, "Service tokens"), so `server-auth`'s
-  `chatCredential`/`toolCredential` still stand in for tool calls, as the
-  binary's `mcp-application` needs.
+  rows and server-auth's signing key. Its tools carry the grant through
+  the `play-this-life-tools` row's `serverName`; its browser chat isn't
+  ported yet (open-ends, "Service tokens").
 - **`session-persistence-postgres`** (`./plugins/session-postgres/
   index.mjs`): `name: '@play-this-life/session-postgres'`. Its `disabled`
   becomes including the row or not (only the Postgres deployment's file

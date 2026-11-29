@@ -18,8 +18,11 @@
 //! Karaka passes an `AbortSignal` to both calls; here dropping the future
 //! cancels it, so `server authentication cancelled` has nowhere to appear.
 
+mod authority;
 mod service;
 pub mod token;
+
+pub use authority::{ToolAuthority, tool_authority, with_tool_authority};
 
 pub use service::{
     PublicKeyConfig, PublicKeySource, ServiceCredentials, ServiceCredentialsPlugin,
@@ -81,8 +84,10 @@ pub struct ApplicationCredentialConfig {
     /// application with public keys, whose chat requests bear `chats`
     /// service tokens instead.
     pub chat_credential: Option<String>,
-    /// The reference sent to the application's MCP endpoint.
-    pub tool_credential: String,
+    /// The reference sent to the application's MCP endpoint; `None` for an
+    /// application with public keys, which gets a `tools` service token
+    /// for each request, carrying the call's grant.
+    pub tool_credential: Option<String>,
 }
 
 /// (Karaka: `BearerServerAuth`'s `Config`.)
@@ -200,10 +205,22 @@ impl ServerAuthConfig {
                 }
                 (_, None) => Some(field("chatCredential")?),
             };
+            // And one way to its tool endpoint: a fixed secret, or `tools`
+            // tokens Karaka signs, carrying the call's grant.
+            let tool_credential = match (row.get("toolCredential"), keys) {
+                (None | Some(Value::Null), Some(_)) => None,
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "{at}: an application with \"publicKeys\" gets `tools` service tokens \
+                         on its tool endpoint, so it has no \"toolCredential\""
+                    ));
+                }
+                (_, None) => Some(field("toolCredential")?),
+            };
             applications.push(ApplicationCredentialConfig {
                 id: id.clone(),
                 chat_credential,
-                tool_credential: field("toolCredential")?,
+                tool_credential,
             });
             let Some(keys) = keys else {
                 continue;
@@ -266,12 +283,13 @@ struct Application {
     id: ApplicationId,
     /// `None` for an application that calls with `chats` tokens.
     chat: Option<CredentialRef>,
-    tool: CredentialRef,
+    /// `None` for an application that gets `tools` tokens.
+    tool: Option<CredentialRef>,
 }
 
 /// The shared-bearer provider. (Karaka: `BearerServerAuth`.) An
 /// application with public keys is verified by its `chats` service token
-/// instead ([`BearerServerAuth::verifying_chats`]).
+/// instead ([`BearerServerAuth::with_tokens`]).
 pub struct BearerServerAuth {
     applications: Vec<Application>,
     credentials: Arc<dyn Credentials>,
@@ -307,7 +325,11 @@ impl BearerServerAuth {
                     .map(CredentialRef::new)
                     .transpose()
                     .map_err(|error| error.to_string())?,
-                tool: CredentialRef::new(&application.tool_credential)
+                tool: application
+                    .tool_credential
+                    .as_deref()
+                    .map(CredentialRef::new)
+                    .transpose()
                     .map_err(|error| error.to_string())?,
             });
         }
@@ -319,9 +341,32 @@ impl BearerServerAuth {
         })
     }
 
+    /// A fresh `tools` token to `application`, carrying the grant of the
+    /// call being polled. (Play This Life: `authorizeCallback(…, "tools")`,
+    /// its `delegation`.)
+    fn sign_tools(&self, application: &ApplicationId) -> Result<String, String> {
+        let Some(tokens) = &self.tokens else {
+            return Err(format!(
+                "server-auth: application \"{application}\" needs service tokens to call its tools"
+            ));
+        };
+        let authority = tool_authority();
+        if authority
+            .as_ref()
+            .is_some_and(|authority| authority.application_id != application.as_str())
+        {
+            return Err("Tool application mismatch.".into());
+        }
+        let grant = authority.as_ref().map(|authority| authority.grant.as_str());
+        let token = tokens.sign(application.as_str(), Purpose::Tools, grant)?;
+        Ok(format!("Bearer {token}"))
+    }
+
     /// Verifies the applications without a chat credential by their
-    /// `chats` service tokens, from `tokens`; refusals are logged to `log`.
-    pub fn verifying_chats(
+    /// `chats` service tokens, and signs the `tools` tokens of those
+    /// without a tool credential, from `tokens`; refusals are logged to
+    /// `log`.
+    pub fn with_tokens(
         self,
         tokens: Arc<dyn ServiceCredentials>,
         log: Arc<dyn Fn(&str) + Send + Sync>,
@@ -414,7 +459,10 @@ impl ServerAuth for BearerServerAuth {
                     "server-auth: unknown application \"{application}\""
                 ));
             };
-            match self.credentials.resolve(&found.tool).await? {
+            let Some(tool) = &found.tool else {
+                return self.sign_tools(application);
+            };
+            match self.credentials.resolve(tool).await? {
                 Some(configured) => Ok(format!("Bearer {}", configured.value)),
                 None => Err(format!(
                     "server-auth: tool credential for application \"{application}\" is not configured"
@@ -513,7 +561,7 @@ impl Plugin for ServerAuthPlugin {
             Source::Bearer(config, tokens, log) => {
                 let auth = BearerServerAuth::new(config, ctx.get::<dyn Credentials>())?;
                 Arc::new(if *tokens {
-                    auth.verifying_chats(ctx.get::<dyn ServiceCredentials>(), Arc::clone(log))
+                    auth.with_tokens(ctx.get::<dyn ServiceCredentials>(), Arc::clone(log))
                 } else {
                     auth
                 })

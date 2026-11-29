@@ -227,11 +227,17 @@ impl Gate {
         &self,
         scope: Option<&ScopeKey>,
         listener: Arc<dyn PreExecuteListener>,
+        first: bool,
     ) -> PreExecuteRegistration {
         let mut listeners = lock(&self.listeners);
         listeners.next += 1;
         let id = listeners.next;
-        listeners.list.push((id, scope.cloned(), listener));
+        let entry = (id, scope.cloned(), listener);
+        if first {
+            listeners.list.insert(0, entry);
+        } else {
+            listeners.list.push(entry);
+        }
         PreExecuteRegistration {
             listeners: Arc::downgrade(&self.listeners),
             id,

@@ -21,14 +21,19 @@
 //!   [`ApplicationChats`]. Their exact paths take precedence over
 //!   application-http's browser prefix.
 //!
-//! Not yet: the grant on tool calls, and the browser chat stream
-//! (`/karaka/browser/chat`) (open-ends, "Service tokens").
+//! - **the grant on tool calls** (`tools.rs`): each call of the
+//!   application's MCP tools finds its turn's request and runs under that
+//!   request's grant, so server-auth's `tools` token carries it.
+//!
+//! Not yet: the browser chat stream (`/karaka/browser/chat`) (open-ends,
+//! "Service tokens").
 
 mod admission;
 mod config;
 mod failure;
 mod grants;
 mod routes;
+mod tools;
 
 pub use admission::{Admission, USER_CREDENTIAL_HEADER};
 pub use config::{DelegatedAccessConfig, KEYS};
@@ -37,13 +42,17 @@ pub use grants::{Grant, Grants};
 pub use routes::{
     ADMITTED_METHODS, BODY_LIMIT, HEALTH_PATH, HEALTH_SESSION, PROBE_PATH, PROTOCOL, Routes,
 };
+pub use tools::{NO_GRANT, NOT_OWNED, ToolAccess, turn_request_id};
 
 use std::sync::Arc;
 
 use karaka_browser_auth::BrowserAuthentication;
+use karaka_identity::KarakaIdentity;
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
 use karaka_server_auth::ServiceCredentials;
+use karaka_session::SessionStore;
 use karaka_session_persistence::SessionPersistence;
+use karaka_tools::{ExecuteListener, PreExecuteListener, ToolRegistry};
 use karaka_transport_http::ApplicationChats;
 use karaka_webserver::{RouteKind, WebRoute, WebServer};
 
@@ -53,6 +62,8 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 /// The `delegated-access` row, under `serve`.
 pub struct DelegatedAccessPlugin {
     config: DelegatedAccessConfig,
+    /// The application's MCP servers, whose tools carry the grant.
+    servers: Vec<String>,
     log: Log,
 }
 
@@ -60,8 +71,16 @@ impl DelegatedAccessPlugin {
     pub fn new(config: DelegatedAccessConfig) -> Self {
         Self {
             config,
+            servers: Vec::new(),
             log: Arc::new(|_: &str| {}),
         }
+    }
+
+    /// The application's MCP servers (`serverName`): their tools,
+    /// `mcp__<server>__*`, run under their request's grant. (Play This
+    /// Life: the `mcp__play_this_life__` prefix.)
+    pub fn tool_servers(self, servers: Vec<String>) -> Self {
+        Self { servers, ..self }
     }
 
     /// Where the refused tokens and the browser's server failures are
@@ -95,6 +114,9 @@ impl Plugin for DelegatedAccessPlugin {
             PortId::of::<BrowserAuthentication>(),
             PortId::of::<dyn ServiceCredentials>(),
             PortId::of::<dyn SessionPersistence>(),
+            PortId::of::<ToolRegistry>(),
+            PortId::of::<KarakaIdentity>(),
+            PortId::of::<SessionStore>(),
         ]
     }
 
@@ -144,6 +166,24 @@ impl Plugin for DelegatedAccessPlugin {
                     async move { Ok(routes.admitted(method, request).await) }
                 },
             ))?;
+        }
+        // Both chains, at their front, for every agent: kept for the
+        // runtime's life, as plugins never unload.
+        if !self.servers.is_empty() {
+            let access = Arc::new(ToolAccess {
+                prefixes: self
+                    .servers
+                    .iter()
+                    .map(|server| format!("mcp__{server}__"))
+                    .collect(),
+                grants: Arc::clone(&grants),
+                identity: ctx.get::<KarakaIdentity>(),
+                store: ctx.get::<SessionStore>(),
+            });
+            let tools = ctx.get::<ToolRegistry>();
+            let _ = tools
+                .on_pre_execute_first(None, Arc::clone(&access) as Arc<dyn PreExecuteListener>);
+            let _ = tools.on_execute_first(None, access as Arc<dyn ExecuteListener>);
         }
         ctx.provide(grants);
         Ok(())

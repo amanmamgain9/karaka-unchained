@@ -44,7 +44,7 @@ fn application(id: &str, chat: &str, tool: &str) -> ApplicationCredentialConfig 
     ApplicationCredentialConfig {
         id: id.into(),
         chat_credential: Some(chat.into()),
-        tool_credential: tool.into(),
+        tool_credential: Some(tool.into()),
     }
 }
 
@@ -204,6 +204,10 @@ fn the_row_config_reads_karakas_shape() {
             "row: application 1 needs \"chatCredential\"",
         ),
         (
+            json!({ "karakaId": "local", "applications": [{ "id": "app", "toolCredential": "T", "publicKeys": [] }] }),
+            "row: application 1: an application with \"publicKeys\" gets `tools` service tokens on its tool endpoint, so it has no \"toolCredential\"",
+        ),
+        (
             json!({ "karakaId": "local", "applications": [{ "id": "app", "chatCredential": "C", "toolCredential": "T", "publicKeys": [] }] }),
             "row: application 1: an application with \"publicKeys\" calls the chat API with `chats` service tokens, so it has no \"chatCredential\"",
         ),
@@ -218,7 +222,7 @@ fn the_row_config_reads_karakas_shape() {
 async fn an_application_with_keys_is_verified_by_its_chats_token() {
     let row = ServerAuthConfig::from_json(
         &serde_json::json!({ "karakaId": "local", "applications": [
-            { "id": "keyed", "toolCredential": "T", "publicKeys": [{ "kid": "k", "publicKeyCredential": "K" }] },
+            { "id": "keyed", "publicKeys": [{ "kid": "k", "publicKeyCredential": "K" }] },
             { "id": "plain", "chatCredential": "CHAT", "toolCredential": "T" },
         ] }),
         "row",
@@ -241,7 +245,7 @@ async fn an_application_with_keys_is_verified_by_its_chats_token() {
     let heard = Arc::clone(&lines);
     let auth = BearerServerAuth::new(&row.bearer, credentials)
         .unwrap()
-        .verifying_chats(
+        .with_tokens(
             tokens,
             Arc::new(move |line: &str| heard.lock().unwrap().push(line.into())),
         );
@@ -298,5 +302,69 @@ async fn an_application_with_keys_is_verified_by_its_chats_token() {
     assert_eq!(
         auth.authenticate(Some("Bearer nothing")).await.unwrap(),
         None
+    );
+}
+
+/// An application with keys gets a fresh `tools` token on every request,
+/// carrying the grant of the call it serves, and none outside a call.
+#[tokio::test]
+async fn an_application_with_keys_gets_tools_tokens_with_the_calls_grant() {
+    use karaka_server_auth::token::Verifier;
+    use karaka_server_auth::{ToolAuthority, with_tool_authority};
+
+    let row = ServerAuthConfig::from_json(
+        &serde_json::json!({ "karakaId": "local", "signingKeyId": "karaka-1", "signingKeyCredential": "KEY",
+            "applications": [{ "id": "keyed", "publicKeys": [{ "kid": "k", "publicKeyCredential": "K" }] }] }),
+        "row",
+    )
+    .unwrap();
+    assert_eq!(row.bearer.applications[0].tool_credential, None);
+    let karaka =
+        karaka_jws::SigningKey::from_pkcs8_der(&karaka_jws::SigningKey::generate_pkcs8().unwrap())
+            .unwrap();
+    let app_side = Verifier::new(
+        Party::Karaka("local".into()),
+        Party::App("keyed".into()),
+        Keys::new([("karaka-1", karaka.public_key_pem().as_str())]).unwrap(),
+    );
+    let tokens = Arc::new(
+        ServiceTokens::new(
+            Some("local"),
+            Some(Signer::new("karaka-1", karaka)),
+            vec![("keyed".into(), Keys::default())],
+        )
+        .unwrap(),
+    );
+    let auth = BearerServerAuth::new(&row.bearer, Arc::new(Fixture::default()))
+        .unwrap()
+        .with_tokens(tokens, Arc::new(|_: &str| {}));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let id = ApplicationId::new("keyed");
+    let verified = |header: String| {
+        app_side
+            .verify(header.strip_prefix("Bearer ").unwrap(), Purpose::Tools, now)
+            .unwrap()
+    };
+    // The connection's own requests: no grant.
+    assert_eq!(
+        verified(auth.authorize_tools(&id).await.unwrap()).grant,
+        None
+    );
+    let authority = |application: &str| ToolAuthority {
+        application_id: application.into(),
+        grant: "grant-1".into(),
+    };
+    let header = with_tool_authority(authority("keyed"), auth.authorize_tools(&id))
+        .await
+        .unwrap();
+    assert_eq!(verified(header).grant.as_deref(), Some("grant-1"));
+    assert_eq!(
+        with_tool_authority(authority("other"), auth.authorize_tools(&id))
+            .await
+            .unwrap_err(),
+        "Tool application mismatch."
     );
 }
