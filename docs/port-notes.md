@@ -8928,4 +8928,6 @@ streams slowly so the cancel lands mid-turn.
 
 ### A live check
 
-Not possible without an approval source under `serve` (open-ends).
+There is none: nothing under `serve` asks for an approval. You decided
+to leave approvals untested live until a deployment needs a source
+(open-ends).

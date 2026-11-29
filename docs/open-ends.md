@@ -54,16 +54,16 @@ Last updated 2026-11-29, after the approval row.
     worker; the expired-grant message otherwise). An application with
     keys has no `toolCredential` (decided: the C1b per-route rule, on the
     tool endpoint). Left:
-    - **No approval source under `serve`, as in dsh's ported parts.**
-      dsh's approval row only sets the policy (`ask` or `never`); a
-      call asks when a `tools/pre-execute` listener answers `ask`, or a
-      sandbox escalates. In dsh those are the sandbox's escalation
-      (`sandbox/sandbox/src/escalation.ts`, for bash, pwsh and fs
-      tools), and the experimental `hooks-claude-code`, `hooks-codex`
-      and `auto-review`. None is ported, and Play This Life mounts none.
-      So the browser chat's approval hold (C4) is tested in
-      `karaka-delegated-access`, but no live call reaches it. Choose:
-      port one of those sources, or keep approvals untested live.
+    - **Approvals aren't tested live: decided.** dsh's approval row
+      only sets the policy; a call asks through a `tools/pre-execute`
+      listener answering `ask` or the sandbox's escalation
+      (`sandbox/sandbox/src/escalation.ts`), and dsh's other sources are
+      the experimental `hooks-claude-code`, `hooks-codex` and
+      `auto-review`. None is ported and Play This Life mounts none, so
+      the browser chat's approval hold (C4) is tested only in
+      `karaka-delegated-access` until a deployment needs a source. When
+      one does, porting `hooks-claude-code` (a row running an external
+      pre-tool hook whose `ask` asks) is the smallest way in.
     - **Steering checks the log's open turn only.** Play This Life also
       requires the agent's status to be `running`; Karaka's agents
       don't report one. A turn left open in the log by a crash would be
