@@ -1636,6 +1636,54 @@ fn ask_ends_the_line_and_says_so_when_it_retries_after_text() {
     assert_eq!(server.join().expect("the server ran").len(), 2);
 }
 
+/// A step that writes text, then calls a tool, then a second step: a new
+/// step, not a retry, so no "trying again". (dsh keeps one row per
+/// `turn:step`, `trajectory-assistant-definition.ts:336`.)
+#[test]
+fn ask_says_nothing_of_a_retry_when_a_new_step_starts_after_text() {
+    let text_then_tool = [
+        r#"event: message_start
+data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":12,"output_tokens":1}}}"#,
+        r#"event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+        r#"event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Let me look."}}"#,
+        r#"event: content_block_stop
+data: {"type":"content_block_stop","index":0}"#,
+        r#"event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"skill","input":{}}}"#,
+        r#"event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"name\":\"nothing-here\"}"}}"#,
+        r#"event: content_block_stop
+data: {"type":"content_block_stop","index":1}"#,
+        r#"event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":30}}"#,
+        r#"event: message_stop
+data: {"type":"message_stop"}"#,
+    ]
+    .map(|event| format!("{event}\n\n"))
+    .concat();
+    let (address, server) = serve(vec![
+        streamed(&text_then_tool),
+        streamed(&anthropic_text("Done.")),
+    ]);
+
+    let output = karaka(
+        &["ask", "look it up"],
+        &[
+            ("ANTHROPIC_API_KEY", "test-key".into()),
+            ("ANTHROPIC_BASE_URL", format!("http://{address}")),
+        ],
+        "",
+    );
+
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("trying again"), "{stderr}");
+    assert_eq!(text(&output.stdout), "Let me look.\nDone.\n");
+    assert_eq!(server.join().expect("the server ran").len(), 2);
+}
+
 /// Anthropic's events for a call to `ask_user_question` with `input`.
 fn anthropic_asks(input: &serde_json::Value) -> String {
     let partial = serde_json::to_string(&input.to_string()).unwrap();

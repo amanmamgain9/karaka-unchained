@@ -2,12 +2,14 @@
 //! else on stderr, so `karaka ask ... > answer.txt` keeps only the answer.
 //!
 //! The answer comes as the agent loop's live frames (`AssistantStreamFrame`),
-//! each model call an attempt of its own. A retried call is a new attempt.
-//! dsh's views replace a failed attempt's text with the retry's, by its
-//! attempt id; a terminal can't take printed text back, so this ends the
-//! failed attempt's line, and if it had printed any text, says on stderr
-//! that it is trying again. That is this command's own behaviour, not the
-//! loop's.
+//! each model call an attempt of its own. A retried call is a new attempt
+//! for the same turn and step; a new step's call is not a retry. dsh's
+//! trajectory view keeps one row per `turn:step`, where a later attempt
+//! replaces an earlier one's text (`ui-trajectory/src/client/
+//! trajectory-assistant-definition.ts:336`). A terminal can't take printed
+//! text back, so this ends the failed attempt's line, and if it had printed
+//! any text, says on stderr that it is trying again. That is this command's
+//! own behaviour, not the loop's.
 
 use std::io::{self, Write};
 
@@ -31,7 +33,8 @@ pub struct Printer {
     /// Whether this attempt printed any text at all.
     attempt_wrote_text: bool,
     in_reasoning: bool,
-    attempts: u64,
+    /// The turn and step of the last attempt that started.
+    attempt_step: Option<(u64, u64)>,
     /// The usage the attempt reported, for the summary after its finish.
     usage: Option<Usage>,
     /// The failure the last attempt ended with, as the model gave it.
@@ -47,7 +50,7 @@ impl Printer {
             wrote_text: false,
             attempt_wrote_text: false,
             in_reasoning: false,
-            attempts: 0,
+            attempt_step: None,
             usage: None,
             failure: None,
             write_error: None,
@@ -79,11 +82,12 @@ impl Printer {
             self.in_reasoning = false;
         }
         match frame {
-            AssistantStreamFrame::Start { .. } => {
-                self.attempts += 1;
-                if self.attempts > 1 && self.attempt_wrote_text {
+            AssistantStreamFrame::Start { turn, step, .. } => {
+                let retry = self.attempt_step == Some((*turn, *step));
+                if retry && self.attempt_wrote_text {
                     eprintln!("karaka: trying again");
                 }
+                self.attempt_step = Some((*turn, *step));
                 self.attempt_wrote_text = false;
                 self.usage = None;
                 self.failure = None;
