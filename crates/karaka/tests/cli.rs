@@ -7,6 +7,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -417,6 +418,56 @@ fn the_env_files_supply_what_the_environment_lacks() {
     ];
     assert_eq!(sent_key(&project, &exported), "exported");
     let _ = std::fs::remove_dir_all(project);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// The harness home's credential store wins over the environment for a
+/// model key, as dsh's `credentials-local` ranks it; a store others can
+/// read stops the run before it is read.
+#[test]
+fn the_credential_store_supplies_the_model_key() {
+    let home = scratch("credential-store");
+    let store = home.join(".credentials.yaml");
+    std::fs::write(
+        &store,
+        "version: 1\nrefs:\n  ANTHROPIC_API_KEY: from-store\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (address, server) = serve_once(streamed(ANTHROPIC_HELLO));
+    let output = run_in(
+        Some(&home),
+        &["ask", "hi"],
+        &[
+            ("DSH_HOME", home.display().to_string()),
+            ("ANTHROPIC_API_KEY", "exported".into()),
+            ("ANTHROPIC_BASE_URL", format!("http://{address}")),
+        ],
+        "",
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let sent = server.join().expect("the server ran").to_lowercase();
+    assert!(sent.contains("\r\nx-api-key: from-store\r\n"), "{sent}");
+
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let output = run_in(
+        Some(&home),
+        &["ask", "hi"],
+        &[
+            ("DSH_HOME", home.display().to_string()),
+            ("ANTHROPIC_API_KEY", "exported".into()),
+        ],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let path = store.display();
+    assert_eq!(
+        text(&output.stderr),
+        format!(
+            "karaka: credentials-local: {path} is readable beyond its owner (mode 644); run \
+             \"chmod 600 {path}\" before starting again\n"
+        )
+    );
     let _ = std::fs::remove_dir_all(home);
 }
 
@@ -2264,6 +2315,13 @@ fn serve_runs_an_application_chat_over_http() {
     )
     .unwrap();
     std::fs::write(dir.join("presets.yml"), "- id: main\n  name: Main agent\n").unwrap();
+    // The application's chat credential is in the harness home's
+    // credential store, which server-auth resolves through.
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let store = home.join(".credentials.yaml");
+    std::fs::write(&store, "version: 1\nrefs:\n  APP_CHAT: chat-secret\n").unwrap();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600)).unwrap();
     let (address, model) = serve(vec![streamed(&anthropic_text("Hello from Karaka."))]);
     let mut command = Command::new(env!("CARGO_BIN_EXE_karaka"));
     command
@@ -2285,7 +2343,7 @@ fn serve_runs_an_application_chat_over_http() {
         .env("KARAKA_PLUGINS", dir.join("plugins.yml"))
         .env("KARAKA_PRESETS", dir.join("presets.yml"))
         .env("KARAKA_SESSIONS", dir.join("sessions"))
-        .env("APP_CHAT", "chat-secret");
+        .env("DSH_HOME", &home);
     let mut child = command.spawn().expect("the binary runs");
     let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();

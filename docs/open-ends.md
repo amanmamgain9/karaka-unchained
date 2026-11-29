@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after credentials-local step A: the `.env` layers.
+Last updated 2026-11-29, after credentials-local step B: the store, and keys through it.
 
 ## Needs you
 
@@ -48,13 +48,7 @@ Last updated 2026-11-29, after credentials-local step A: the `.env` layers.
 
 ## Small fixes in what is built
 
-- **The `.env` parser is unchecked against Node.** `parse_env` follows
-  Node's `util.parseEnv` (`Dotenv::ParseContent`), which dsh's CLI uses,
-  as recalled from Node's source: Karaka can't run Node here. Plain
-  `KEY=value` lines, comments, `export` and quotes are tested; the edge
-  cases (which characters a trim takes, unclosed quotes, `\n` in double
-  quotes) are worth one diff against `node -e 'util.parseEnv(…)'` on
-  Node 22.19 and 24. (Credentials, step A)
+- **The `.env` parser was checked against Node 24.19 only** (36 cases, `karaka-launch-environment/tests/dotenv.rs`), not 22.19, which dsh also supports. (Credentials, step A)
 - **`tool-todo` can't be configured.** The binary mounts it with
   `allowParallelInProgress: true`, as dsh's bundles do; Play This Life's
   file sets `false`, which no row or variable can say yet. (Credentials,
@@ -194,10 +188,10 @@ Last updated 2026-11-29, after credentials-local step A: the `.env` layers.
   preset's or a session's scope, and an agent sees them through its
   chain. Presets exist (`karaka-agent-presets`), each agent's chain
   names its session's preset, and the binary reads presets from
-  `KARAKA_PRESETS` with `persona`, `tool-policy` and `skill-filesystem`
-  rows. What is left:
+  `KARAKA_PRESETS` with `persona`, `tool-policy`, `skill-filesystem` and
+  `mcp-client` rows. What is left:
   - Play This Life's other per-preset plugins, as `PresetPlugin`s, and
-    the binary's file accepting them: only those three rows exist;
+    the binary's file accepting them: only those four rows exist;
   - Play This Life's persona `guides` field: dsh's persona has none, so
     it is Play This Life's own wrapper, not ported;
   - main-agent's approval gate, to be scoped to main-agent's preset;
@@ -574,22 +568,32 @@ Last updated 2026-11-29, after credentials-local step A: the `.env` layers.
 
 ## Still to port, toward Play This Life
 
+`running-play-this-life.md` checks Play This Life's files off row by
+row; the items here are the ones with a plan.
+
 From Play This Life's plugin list:
 
-- **`credentials-local`, step B:** the store,
-  `$DSH_HOME/.credentials.yaml`, read with dsh's checks (version 1,
-  `refs` and `records`, owner-only mode), and resolution in dsh's order:
-  the store, then the process environment, then the project's and the
-  home's `.env`, each reporting its source. The model keys, which the
-  binary reads from the environment once at start, and server-auth's
-  references would resolve through it, as dsh's adapters resolve
-  `apiKeyEnv` per request. (Credentials, step A)
 - **`credentials-local`, step C, when something writes credentials:**
   `set`, `unset` and the records' `modifyRecord` and `deleteRecord`,
   which patch the YAML keeping comments, under a cross-process lock, with
   an atomic `0600` write; and the watcher that reloads external edits.
   dsh's writer is its Models page and settings controller, neither
-  ported. (Credentials, step A)
+  ported. Until then `describe` says `writable: false`, where dsh's
+  provider says true. (Credentials, steps A and B)
+- **Model keys are resolved once, at start.** dsh's adapters resolve
+  their `apiKeyEnv` through the credentials on each request, so a key
+  stored or rotated while the process runs takes effect on the next
+  call. The binary reads the three keys through the store when it
+  starts; without writes or the watcher (step C) nothing they read can
+  change during a run, so this waits with step C. (Credentials, step B)
+- **The `credentials-local` row can't be named.** The binary always
+  mounts it with dsh's defaults, as Karaka's profile does; a
+  `KARAKA_PLUGINS` row with `path`, `dshHome`, `watch` or `debounceMs`
+  is refused as an unknown plugin. (Credentials, step B)
+- **dsh's pre-release flat layout isn't upgraded.** dsh rewrites a store
+  that is a flat mapping of references into the version-1 layout once,
+  in place; Karaka refuses it with dsh's message for a layout it doesn't
+  recognize. Nothing Karaka writes is flat. (Credentials, step B)
 - **Karaka's TypeScript CLI moves the harness home.** It runs dsh with
   `DSH_HOME` set to `KARAKA_HOME`, else `<project>/.karaka`
   (`packages/karaka/agent/src/bin.ts:23-28`), so its home `.env`, and

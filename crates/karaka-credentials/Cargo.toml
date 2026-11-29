@@ -10,6 +10,13 @@ publish.workspace = true
 [dependencies]
 # The plugin that puts the resolver in a runtime.
 karaka-kernel.workspace = true
+# The launch environment the local provider layers its store over.
+karaka-launch-environment.workspace = true
+# The store is YAML, which dsh reads with the `yaml` package, a YAML 1.2
+# parser; this is one too, pinned as skill-filesystem pins it.
+yaml-rust2 = { version = "=0.13.0", default-features = false }
+# A grant record's payload, kept as JSON.
+serde_json.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

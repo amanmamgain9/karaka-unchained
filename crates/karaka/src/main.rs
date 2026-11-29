@@ -13,6 +13,7 @@ mod answer;
 mod chat;
 mod config;
 mod current_time;
+mod launch;
 mod plugins;
 mod presets;
 mod questions;
@@ -229,7 +230,8 @@ Settings come from the environment:
   OPENAI_BASE_URL     needed for openai, such as https://api.openai.com/v1
   OPENAI_API_KEY      for openai (optional)
   DSH_HOME            where ~/.dsh is: its skills are DSH_HOME/skills,
-                      and ask, chat and serve read DSH_HOME/.env
+                      and ask, chat and serve read DSH_HOME/.env and the
+                      credential store DSH_HOME/.credentials.yaml
                       (optional)
   DSH_AGENTS_HOME     where ~/.agents is: its skills are
                       DSH_AGENTS_HOME/skills (optional)
@@ -238,7 +240,9 @@ Settings come from the environment:
                       (optional)
 
 ask, chat and serve read ./.env, then DSH_HOME/.env, for whatever the
-environment doesn't set; neither may set PATH, DSH_* and the like.
+environment doesn't set; neither may set PATH, DSH_* and the like. For
+a model key or a credential a plugin row names, the store's refs win over
+all three.
 ";
 
 /// What the command line asks for.
@@ -362,11 +366,11 @@ fn main() -> ExitCode {
         }
         Ok(command) => command,
     };
-    // A run reads the `.env` layers first, as dsh's CLI does for a profile
-    // run (`apps/cli/src/bin.ts:36`), while this is the process's only
-    // thread.
+    // A run reads the `.env` layers and the credential store first, as
+    // dsh's CLI does for a profile run (`apps/cli/src/bin.ts:36`), while
+    // this is the process's only thread.
     if !matches!(command, Command::ProvisionPostgres(_))
-        && let Err(message) = load_launch_environment()
+        && let Err(message) = launch::start()
     {
         eprintln!("karaka: {message}");
         return ExitCode::FAILURE;
@@ -384,37 +388,11 @@ fn main() -> ExitCode {
     runtime.block_on(run(command))
 }
 
-/// The process environment over the invoking directory's `.env` over the
-/// harness home's, with the files' values set in the process environment
-/// where it has none. (dsh: `loadLayeredEnv`.)
-fn load_launch_environment() -> Result<karaka_launch_environment::LaunchEnvironment, String> {
-    let lookup = |name: &str| std::env::var(name).ok();
-    let home = karaka_launch_environment::resolve_dsh_home(None, &lookup);
-    let cwd = std::env::current_dir()
-        .map_err(|error| format!("couldn't read the working directory: {error}"))?;
-    let inherited = std::env::vars_os()
-        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    let environment = karaka_launch_environment::load_layered(
-        &cwd.to_string_lossy(),
-        &home,
-        inherited,
-        &mut |line| eprintln!("karaka: {line}"),
-    )
-    .map_err(|error| error.to_string())?;
-    for (name, value) in environment.materialize() {
-        // SAFETY: called from `main` before the async runtime starts, while
-        // this is the process's only thread, so nothing reads the
-        // environment concurrently.
-        unsafe { std::env::set_var(name, value) };
-    }
-    Ok(environment)
-}
-
 async fn run(command: Command) -> ExitCode {
     let result = match command {
         Command::Ask(question, options) => ask(Some(question), options).await,
         Command::AskFromStdin(options) => ask(None, options).await,
-        Command::Chat(options) => match Config::from_env(|name| std::env::var(name).ok()) {
+        Command::Chat(options) => match Config::from_env(launch::setting) {
             Ok(config) => chat::chat(config, options).await,
             Err(message) => Err(message),
         },
@@ -444,7 +422,7 @@ async fn ask(question: Option<String>, options: Options) -> Result<(), String> {
     } = options;
     // The settings are read before stdin, so a mistake in them shows at once,
     // not after someone has typed out a question.
-    let config = Config::from_env(|name| std::env::var(name).ok())?;
+    let config = Config::from_env(launch::setting)?;
     let question = match question {
         Some(question) => question,
         None => read_stdin()?,
@@ -583,9 +561,8 @@ async fn run_ask(
 /// Starts the runtime with the webserver, says where it listens, and runs
 /// until Ctrl-C or SIGTERM, then closes every connection.
 async fn serve(options: Options) -> Result<(), String> {
-    let lookup = |name: &str| std::env::var(name).ok();
-    let config = Config::from_env(lookup)?;
-    let listen = config::listen(lookup)?;
+    let config = Config::from_env(launch::setting)?;
+    let listen = config::listen(|name: &str| std::env::var(name).ok())?;
     let (plugins, storage) =
         chat::loop_plugins(config, &options.approvals, chat::Mode::Serve(listen))?;
     let runtime = Runtime::start(plugins)

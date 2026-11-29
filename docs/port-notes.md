@@ -7641,3 +7641,98 @@ provider would say `project-env` or `user-env`.
 None is needed beyond the CLI tests, which run the binary against
 stand-ins with `.env` files in temporary directories. A real run must not
 point at a real `.env` or `~/.dsh` for a check.
+
+## Credentials, step B: the store, and keys through it
+
+The provider half of `credentials-local`
+(`credentials/credentials-local/src/index.ts`), read-only, and the
+binary resolving through it what dsh resolves through `ctx.credentials`.
+
+### What was ported
+
+- **`LocalCredentials`** (`karaka-credentials/src/local.rs`):
+  - **The store's path** (`resolveSpec`): `path`, else `<harness
+    home>/.credentials.yaml`, the home from `dshHome`, `$DSH_HOME` or
+    `~/.dsh`.
+  - **The load** (`loadInitial`, `assertOwnerOnly`,
+    `parseCredentialsDocument`). A store with group or other permission
+    bits is refused before it is read, and an absent one must sit under
+    a directory. An absent, empty or comment-only store is empty.
+    Otherwise it must be a mapping with `version: 1` (a flat mapping gets
+    dsh's message for the pre-release layout, another version dsh's
+    version message). `refs` maps reference names to non-empty strings.
+    `records` maps `<scope>/<id>` keys (`[a-z][a-z0-9-]*` each) to an
+    `api-key` record (optional `key`, optional `env` of reference names
+    to non-empty strings) or a `grant` record (a payload that JSON can
+    hold, so `.inf` and `.nan` are refused). Unknown fields, kinds and
+    empty values are refused in dsh's words. Other top-level keys are
+    warned about by name and resolve nothing. No message quotes a value:
+    a YAML error gives the parser's phrase and its position, and a
+    duplicate key dsh's code, `DUPLICATE_KEY`.
+  - **`resolve` and `describe`** (dsh's): the store's `refs` (`file`),
+    then the inherited process environment (`env`), then the project's
+    and the home's `.env` (`project-env`, `user-env`), the first
+    non-empty value winning. The environment is the launch snapshot's
+    process layer, so a `.env` value copied into the process still
+    reports its file.
+  - **The records' reads**: `read_record` and `list_records` (dsh's
+    `readRecord`, `listRecords`); nothing in Karaka reads them yet.
+- **The binary** (`karaka/src/launch.rs`): `main` loads the `.env` layers
+  and then the store, before the runtime starts; a store it can't trust
+  stops `ask`, `chat` and `serve` with the provider's message, as dsh's
+  activation does. The three model keys (`ANTHROPIC_API_KEY`,
+  `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`), which dsh's adapters resolve as
+  their `apiKeyEnv`, are read through it; the `Credentials` port every
+  credential reference resolves through (server-auth's chat and tool
+  credentials, the service-token stand-ins) is now the local provider.
+  Every other setting is read from the process environment as before.
+
+### Departures, with reasons
+
+- **Read-only.** `set`, `unset`, `modifyRecord`, `deleteRecord`, the
+  comment-preserving patch, the lock, the atomic write and the watcher
+  are step C, which waits on something that writes credentials. So
+  `describe` says `writable: false`, and the model keys are read once,
+  at start (open ends).
+- **The flat layout is refused, not upgraded.** dsh rewrites it in place
+  once; Karaka never wrote one.
+- **The YAML parser is `yaml-rust2`**, as skill-filesystem's is: its
+  error phrases and positions stand in for the `yaml` package's codes,
+  except a duplicate key's. Several documents in one file are refused as
+  `MULTIPLE_DOCS`, the `yaml` package's code.
+- **No row.** The provider is always mounted with dsh's defaults, as the
+  profile mounts it; a row with config is refused (open ends).
+- **The missing-key messages** stay the binary's (`ANTHROPIC_API_KEY is
+  not set…`); dsh's adapters name the credentials service.
+
+### Tests
+
+- **The local provider, 7** (`karaka-credentials/tests/local.rs`): the
+  four layers in order with each source, and an empty value as none;
+  absent, empty and comment-only stores; the store's path from the
+  config, `DSH_HOME` and `~`; a store others can read, and one under a
+  file; every document refusal in dsh's words, none quoting a value, and
+  names outside the grammars; malformed YAML and a duplicate key with a
+  position and no line; records read, a foreign top-level key warned
+  about by name.
+- **The `.env` parser against Node, 1**
+  (`karaka-launch-environment/tests/dotenv.rs`): the coordinator's 36
+  cases with Node 24.19.0's `util.parseEnv` output, as Rust literals.
+- **The binary, 1 new and 1 changed** (`tests/cli.rs`): the store's
+  model key wins over an exported one, and a store others can read stops
+  the run with the provider's message; the application chat test now
+  keeps `APP_CHAT` in the harness home's store, which server-auth
+  resolves through.
+- The workspace: 1769 passed and 1 ignored.
+
+### Running Play This Life
+
+The gap list from step A now lives in `running-play-this-life.md`, its
+own document, a checklist of Play This Life's rows, `.mjs` modules and
+variables, each ticked when the binary can express it. This step ticks
+`credentials` and the `.env` files.
+
+### A live check
+
+None that needs a real key: the CLI tests run the binary with a store in
+a temporary harness home. A real check must not use the real `~/.dsh`.

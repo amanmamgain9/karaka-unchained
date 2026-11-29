@@ -988,7 +988,10 @@ name = "karaka-credentials"
 version = "0.1.0"
 dependencies = [
  "karaka-kernel",
+ "karaka-launch-environment",
+ "serde_json",
  "tokio",
+ "yaml-rust2",
 ]
 
 [[package]]

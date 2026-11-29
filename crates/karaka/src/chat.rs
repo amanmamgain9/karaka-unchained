@@ -336,7 +336,9 @@ pub fn loop_plugins(
     }));
     let credentials = global.server_auth.is_some();
     if let Some(auth) = global.server_auth {
-        plugins.push(Box::new(CredentialsPlugin::new()));
+        plugins.push(Box::new(CredentialsPlugin::with(
+            crate::launch::credentials(),
+        )));
         plugins.push(Box::new(ServerAuthPlugin::bearer(auth)));
     }
     // Play This Life's run policy: bounds on its application's sessions,
@@ -355,7 +357,9 @@ pub fn loop_plugins(
     // what the assessment worker's route accepts.
     if run_policy.is_some() || (serving && assessment.is_some()) {
         if !credentials {
-            plugins.push(Box::new(CredentialsPlugin::new()));
+            plugins.push(Box::new(CredentialsPlugin::with(
+                crate::launch::credentials(),
+            )));
         }
         plugins.push(Box::new(ServiceCredentialsPlugin::fixed(signs, accepts)));
     }

@@ -5,10 +5,10 @@
 //!
 //! A reference is a POSIX environment-variable name. dsh's local provider
 //! (`credentials-local`) resolves one from its own store, then the process
-//! environment, then the project's and the user's `.env` files. Only the
-//! process environment is ported, as [`EnvCredentials`]; the store, the
-//! `.env` layers and editing (`describe`, `set`, `unset`, change events)
-//! wait for `credentials-local`.
+//! environment, then the project's and the user's `.env` files: that is
+//! [`LocalCredentials`]. [`EnvCredentials`] is the process environment
+//! alone. Editing (`set`, `unset`, the records' writes) and change events
+//! aren't ported.
 
 use std::fmt;
 use std::future::Future;
@@ -16,6 +16,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
+
+mod local;
+
+pub use local::{
+    ApiKeyRecord, CREDENTIALS_FILENAME, CredentialInfo, CredentialRecord, DOCUMENT_VERSION,
+    KEY_SEGMENT_PATTERN, LocalConfig, LocalCredentials,
+};
 
 /// What a reference must match, as dsh writes it in its error.
 /// (dsh: `REF_PATTERN`.)
