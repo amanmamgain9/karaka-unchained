@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after model providers step 2: the `llm-pi-ai` row.
+Last updated 2026-11-29, after model providers step 3: the `agent-default-model` row.
 
 ## Needs you
 
@@ -596,11 +596,10 @@ From Play This Life's plugin list:
   and the profile's `KARAKA_SYSTEM_PROMPT`; the binary reads
   `KARAKA_EFFORT`, one `KARAKA_MAX_TOKENS` and `KARAKA_SYSTEM`.
   (Credentials, step A: the gap list)
-- **Model providers, step 3.** The `llm-deepseek` and `llm-pi-ai` rows
-  are built (steps 1 and 2). Still to come: the `agent-default-model`
-  row, which picks the default route; until it, the first row's first
-  route is the default, with `KARAKA_MODEL` or the route's own model.
-  (Model providers, steps 1 and 2)
+- **The default model's model isn't checked at start.** The
+  `agent-default-model` row's route must be one the rows register; its
+  model is checked by the route when the first request names it, as
+  dsh's route refuses a model it doesn't serve. (Model providers, step 3)
 - **pi-ai routes Karaka can't serve.** pi-ai's `openai-responses` and its
   other APIs (Bedrock, Vertex, Azure, the Codex and Copilot
   subscriptions) have no Karaka adapter, so a profile using one is

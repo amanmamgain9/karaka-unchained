@@ -44,11 +44,11 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   unknown key (`plugins.rs:204`).
 - [ ] **Rows named by path** (`./plugins/…/index.mjs`, `./persona.mjs`):
   the parsers match `name` before `id`, so each is an unknown plugin.
-- [ ] **Rows named after the profile's ids** (`llm-deepseek`,
-  `llm-anthropic`, `agent-default-model`, `agent-preset-registry`,
+- [ ] **Rows named after the profile's ids** (`agent-preset-registry`,
   `sessions`, `filesystem`, `working-directory`, `skill`, `tool-skill`,
   `approval`, `user-questions`, `system-prompt`): unknown rows. Most map
-  to a built-in default or a variable, below. (`tool-todo` is a row now.)
+  to a built-in default or a variable, below. (`tool-todo`,
+  `llm-deepseek`, `llm-pi-ai` and `agent-default-model` are rows now.)
 - [ ] **`cordis:include`** in a preset: refused, so each agent file must be
   inlined into `KARAKA_PRESETS`.
 
@@ -58,10 +58,10 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   `maxTokens`): an `llm-deepseek` row, as written, registering
   `deepseek-official` (step 1 of model providers). Its `maxTokens` is
   `!!js`, so it needs a literal.
-- [ ] **`agent-default-model`** (`anthropic`, `KARAKA_MODEL` or
-  `claude-haiku-5-5`, `medium`): `KARAKA_PROVIDER`, `KARAKA_MODEL`,
-  `KARAKA_EFFORT`, mounted only with `application-http`. Missing: the row,
-  and PTL's default model (the binary's is `claude-opus-5-5`).
+- [x] **`agent-default-model`** (`anthropic`, `KARAKA_MODEL` or
+  `claude-haiku-5-5`, `medium`): the row, as written (step 3 of model
+  providers), its route checked against the rows' at start. Its `model`
+  is `!!js`, so it needs a literal.
 - [ ] **`sessions`** (`disabled` when `KARAKA_DATABASE_URL` is set):
   `KARAKA_SESSIONS` or a `session-postgres` row, not both. Missing: a
   computed `disabled`.

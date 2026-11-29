@@ -723,6 +723,69 @@ fn a_pi_ai_row_registers_its_routes_beside_the_deepseek_row() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `agent-default-model` picks the default among the rows' routes: here
+/// DeepSeek, though the Anthropic row comes first, with the row's model
+/// and effort.
+#[test]
+fn the_default_model_row_picks_among_the_routes() {
+    let dir = scratch("default-model-row");
+    let plugins = dir.join("plugins.yml");
+    let (address, server) = serve_once(streamed(DEEPSEEK_HELLO));
+    let rows = "- id: llm-anthropic\n  name: '@deepseek-ai/dsh-llm-pi-ai'\n  config:\n    providers:\n      anthropic: { apiKeyEnv: TEAM_ANTHROPIC_KEY, baseURL: 'http://127.0.0.1:1' }\n\
+                - id: llm-deepseek\n";
+    std::fs::write(
+        &plugins,
+        format!("{rows}- id: agent-default-model\n  config: {{ provider: deepseek-official, model: deepseek-pro, reasoningEffort: high }}\n"),
+    )
+    .unwrap();
+    let base = vec![
+        ("KARAKA_PLUGINS", plugins.display().to_string()),
+        ("DEEPSEEK_API_KEY", "k".to_owned()),
+        ("DEEPSEEK_BASE_URL", format!("http://{address}/anthropic")),
+    ];
+    let output = run(&["ask", "hi"], &base, "");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let sent = server.join().expect("the server ran");
+    let (head, body) = sent.split_once("\r\n\r\n").expect("headers, then a body");
+    assert!(head.starts_with("POST /anthropic/v1/messages "), "{head}");
+    assert!(body.contains(r#""model":"deepseek-pro""#), "{body}");
+    assert!(
+        body.contains(r#""output_config":{"effort":"high"}"#),
+        "{body}"
+    );
+
+    // With the row, the variables it replaces are refused.
+    let at = format!(
+        "KARAKA_PLUGINS ({}): plugin 3 (agent-default-model)",
+        plugins.display()
+    );
+    for name in ["KARAKA_MODEL", "KARAKA_EFFORT"] {
+        let mut settings = base.clone();
+        settings.push((name, "high".to_owned()));
+        let output = run(&["ask", "hi"], &settings, "");
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            text(&output.stderr),
+            format!("karaka: {name} is set, but {at} names the default model; unset {name}\n")
+        );
+    }
+    // Its route must be one the rows register.
+    std::fs::write(
+        &plugins,
+        format!("{rows}- id: agent-default-model\n  config: {{ provider: openai, model: gpt }}\n"),
+    )
+    .unwrap();
+    let output = run(&["ask", "hi"], &base, "");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stderr),
+        format!(
+            "karaka: {at}: no model is registered under the route \"openai\"; the routes are: anthropic, deepseek-official\n"
+        )
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A vendor's variable that dsh's rows don't read, such as an ambient
 /// `ANTHROPIC_BASE_URL`, is ignored with a DeepSeek row: neither read nor
 /// refused.
@@ -2732,6 +2795,156 @@ fn serve_runs_an_application_chat_over_http() {
     assert!(sent[0].contains("Say hello"), "{}", sent[0]);
     // The chat is stored.
     assert!(dir.join("sessions").read_dir().unwrap().next().is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two routes in one `serve`: a chat on the default, DeepSeek, answers; a
+/// chat that selects the Anthropic route is refused there, its key unset,
+/// and the DeepSeek chat answers again after it.
+#[test]
+fn serve_routes_each_chat_to_its_selected_provider() {
+    use std::io::BufRead;
+
+    let dir = scratch("serve-two-routes");
+    std::fs::write(
+        dir.join("plugins.yml"),
+        "- name: server-auth\n  config:\n    applications: [{ id: app, chatCredential: APP_CHAT, toolCredential: APP_TOOLS }]\n\
+         - id: application-http\n  config: { path: /v1, handleQuestions: false }\n\
+         - id: llm-anthropic\n  name: '@deepseek-ai/dsh-llm-pi-ai'\n  config:\n    providers:\n      anthropic: { apiKeyEnv: TEAM_ANTHROPIC_KEY, baseURL: 'http://127.0.0.1:1' }\n\
+         - id: llm-deepseek\n\
+         - id: agent-default-model\n  config: { provider: deepseek-official, model: deepseek-flash }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("presets.yml"), "- id: main\n  name: Main agent\n").unwrap();
+    let (address, model) = serve(vec![streamed(DEEPSEEK_HELLO), streamed(DEEPSEEK_HELLO)]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_karaka"));
+    command
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in VARIABLES {
+        command.env_remove(name);
+    }
+    let nowhere = std::env::temp_dir().join(format!("karaka-cli-no-skills-{}", std::process::id()));
+    for name in ["DSH_HOME", "DSH_AGENTS_HOME", "DSH_BUNDLED_SKILL_DIR"] {
+        command.env(name, nowhere.join(name));
+    }
+    command
+        .env("DEEPSEEK_API_KEY", "test-key")
+        .env("DEEPSEEK_BASE_URL", format!("http://{address}/anthropic"))
+        .env("KARAKA_PORT", "0")
+        .env("KARAKA_PLUGINS", dir.join("plugins.yml"))
+        .env("KARAKA_PRESETS", dir.join("presets.yml"))
+        .env("KARAKA_SESSIONS", dir.join("sessions"))
+        .env("APP_CHAT", "chat-secret");
+    let mut child = command.spawn().expect("the binary runs");
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let origin = line
+        .trim()
+        .strip_prefix("karaka: listening on http://")
+        .unwrap_or_else(|| panic!("{line:?}"))
+        .to_owned();
+    let credential = "Bearer chat-secret";
+    let user = serde_json::json!({ "tenantId": "tenant", "userId": "user" });
+    let with = |extra: Value| {
+        let mut body = user.clone();
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    };
+    // Prompts `chat`, then waits until its history holds `turns` turn ends.
+    let prompt = |chat: &str, request: &str, turns: usize| -> Value {
+        let (status, _) = http_json(
+            &origin,
+            &format!("/v1/chats/{chat}/messages"),
+            credential,
+            &with(
+                serde_json::json!({ "requestId": request, "content": [{ "type": "text", "text": "Say hello" }] }),
+            ),
+        );
+        assert_eq!(status, 202);
+        for _ in 0..200 {
+            let (_, history) = http_json(
+                &origin,
+                &format!("/v1/chats/{chat}/history"),
+                credential,
+                &user,
+            );
+            let history: Value = serde_json::from_str(&history).unwrap();
+            let ends: Vec<&Value> = history["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| event["type"] == "turn-end")
+                .collect();
+            if ends.len() >= turns {
+                return history;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("chat {chat} never finished its turn");
+    };
+    for chat in ["deepseek-chat", "anthropic-chat"] {
+        assert_eq!(
+            http_json(
+                &origin,
+                "/v1/chats",
+                credential,
+                &with(serde_json::json!({ "agentId": "main", "chatId": chat }))
+            )
+            .0,
+            201
+        );
+    }
+    let answered = |history: &Value| {
+        history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["type"] == "assistant-message")
+    };
+    assert!(answered(&prompt("deepseek-chat", "request-1", 1)));
+
+    let (status, selected) = http_json(
+        &origin,
+        "/v1/chats/anthropic-chat/model",
+        credential,
+        &with(serde_json::json!({ "provider": "anthropic", "model": "claude-haiku-5-5" })),
+    );
+    assert_eq!(status, 200, "{selected}");
+    let refused = prompt("anthropic-chat", "request-2", 1);
+    assert!(!answered(&refused), "{refused}");
+    assert!(
+        refused
+            .to_string()
+            .contains("no credential for provider route \\\"anthropic\\\""),
+        "{refused}"
+    );
+
+    let again = prompt("deepseek-chat", "request-3", 2);
+    let answers = again["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["type"] == "assistant-message")
+        .count();
+    assert_eq!(answers, 2);
+
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = child.wait().unwrap();
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    assert!(status.success(), "{rest}");
+    // DeepSeek got exactly its two requests; nothing reached Anthropic.
+    assert_eq!(model.join().expect("the model ran").len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

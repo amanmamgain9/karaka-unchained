@@ -379,20 +379,55 @@ impl Config {
             ),
         };
 
-        let effort = match var("KARAKA_EFFORT") {
+        let efforts = [
+            ("low", Effort::Low),
+            ("medium", Effort::Medium),
+            ("high", Effort::High),
+            ("xhigh", Effort::XHigh),
+            ("max", Effort::Max),
+        ];
+        let mut effort = match var("KARAKA_EFFORT") {
             None => None,
-            Some(value) => Some(choice(
-                "KARAKA_EFFORT",
-                &value,
-                &[
-                    ("low", Effort::Low),
-                    ("medium", Effort::Medium),
-                    ("high", Effort::High),
-                    ("xhigh", Effort::XHigh),
-                    ("max", Effort::Max),
-                ],
-            )?),
+            Some(value) => Some(choice("KARAKA_EFFORT", &value, &efforts)?),
         };
+        // The deployment's default selection, as dsh's
+        // `agent-default-model` row gives it: a registered route, its
+        // model and effort, in place of the variables.
+        let (mut provider, mut more_providers) = (provider, more_providers);
+        let mut model = model;
+        if let Some((row, at)) = &global.default_model {
+            for name in ["KARAKA_MODEL", "KARAKA_EFFORT"] {
+                if var(name).is_some() {
+                    return Err(format!(
+                        "{name} is set, but {at} names the default model; unset {name}"
+                    ));
+                }
+            }
+            if provider.route() != row.provider {
+                let Some(found) = more_providers
+                    .iter()
+                    .position(|candidate| candidate.route() == row.provider)
+                else {
+                    let routes: Vec<&str> = std::iter::once(provider.route())
+                        .chain(more_providers.iter().map(Provider::route))
+                        .collect();
+                    return Err(format!(
+                        "{at}: no model is registered under the route \"{}\"; the routes are: {}",
+                        row.provider,
+                        routes.join(", ")
+                    ));
+                };
+                provider = std::mem::replace(&mut more_providers[found], provider);
+            }
+            model = row.model.clone();
+            effort = match &row.reasoning_effort {
+                None => None,
+                Some(value) => Some(
+                    choice("reasoningEffort", value, &efforts)
+                        .map_err(|error| format!("{at}: {error}"))?,
+                ),
+            };
+        }
 
         // The global servers moved into the plugins file.
         if var("KARAKA_MCP_SERVERS").is_some() {

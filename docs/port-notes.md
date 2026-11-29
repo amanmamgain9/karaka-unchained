@@ -8004,3 +8004,54 @@ discovery (`index.ts:190-210`). pi-ai 1.1.0's catalog gives `anthropic`
 ### A live check
 
 Step 3's.
+
+## Model providers, step 3: the `agent-default-model` row
+
+### What dsh does
+
+`agent-default-model` (`core/agent-default-model/src/index.ts:51-55`)
+holds `provider` (a registered route) and `model`, both required, and an
+optional `reasoningEffort`; an agent uses it until a session selects
+another. Karaka's profile sets `deepseek-official`; Play This Life's file
+sets `anthropic` and `claude-haiku-5-5`.
+
+### What was ported
+
+- **The row** (`plugins.rs`): `agent-default-model` or
+  `@deepseek-ai/dsh-agent-default-model`, with the three keys, the two
+  required (`… needs "model"`), others refused, one row at most.
+- **The selection** (`config.rs`): the row's route must be one the
+  provider rows (or `KARAKA_PROVIDER`) register; otherwise the start
+  fails with the registry's own words, `no model is registered under the
+  route "x"; the routes are: …`, at the row. That route becomes the
+  loop's default and its provider moves to the front; the row's model
+  and effort replace `KARAKA_MODEL` and `KARAKA_EFFORT`, which are
+  refused beside it (`X is set, but <row> names the default model; unset
+  X`).
+- Without the row, everything is as in steps 1 and 2.
+
+### Tests
+
+- **The row, 1** (`plugins.rs`): dsh's three keys, a missing `model`, an
+  unknown key.
+- **The binary, 2** (`tests/cli.rs`): the row picking DeepSeek though the
+  Anthropic row comes first, with its model and effort; `KARAKA_MODEL`
+  and `KARAKA_EFFORT` refused beside it; a route no row registers
+  refused. And `serve` with both routes: a chat on the default answers,
+  a chat that selects `anthropic` through the application route
+  (`POST /v1/chats/<id>/model`) is refused there, its key unset, and the
+  DeepSeek chat answers again; DeepSeek gets exactly two requests.
+- The workspace: 1786 passed and 1 ignored.
+
+### A live check
+
+`scratchpad/live-two-routes.sh` (outside the repository) runs `karaka
+serve` with an `llm-deepseek` row, an `llm-pi-ai` `anthropic` route
+whose key is a deliberately invalid literal, and `agent-default-model`
+on `deepseek-official`, in a fresh scratch directory with `DSH_HOME`
+inside it. Over the application routes it creates two chats, prompts the
+DeepSeek one, selects `anthropic` for the other and prompts it, then
+prompts the DeepSeek one again, printing each answer and turn end. A
+rehearsal with dummy keys reached both providers: DeepSeek refused the
+dummy key, Anthropic answered `invalid x-api-key` for the Anthropic chat
+only.

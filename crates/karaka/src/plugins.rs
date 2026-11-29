@@ -77,6 +77,11 @@
 //!   and the binary's other routing variables are refused (`config.rs`);
 //! - `llm-pi-ai` (`@deepseek-ai/dsh-llm-pi-ai`): a route per `providers`
 //!   entry, beside the DeepSeek row's (`providers.rs`);
+//! - `agent-default-model` (`@deepseek-ai/dsh-agent-default-model`): the
+//!   route, model and effort a session uses when nothing picks another,
+//!   with dsh's `provider`, `model` and `reasoningEffort`. Its route must
+//!   be registered; with it, `KARAKA_MODEL` and `KARAKA_EFFORT` are
+//!   refused (`config.rs`);
 //! - `tool-todo` (`@deepseek-ai/dsh-tool-todo`): the model's task list,
 //!   with dsh's one key, `allowParallelInProgress`, which its config
 //!   requires. It is mounted without a row as dsh's base bundle mounts it,
@@ -149,6 +154,16 @@ impl Default for TodoRow {
     }
 }
 
+/// What an `agent-default-model` row selects. (dsh: `provider`, `model`
+/// and `reasoningEffort`, `core/agent-default-model/src/index.ts:51-55`.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultModelRow {
+    /// A registered route.
+    pub provider: String,
+    pub model: String,
+    pub reasoning_effort: Option<String>,
+}
+
 /// The global plugins a file asks for.
 #[derive(Debug, Default)]
 pub struct GlobalPlugins {
@@ -186,6 +201,8 @@ pub struct GlobalPlugins {
     pub todo: Row<TodoRow>,
     /// The model provider rows, in the file's order (`providers.rs`).
     pub providers: Vec<ProviderRow>,
+    /// The `agent-default-model` row's selection, and where the row is.
+    pub default_model: Option<(DefaultModelRow, String)>,
     /// The file, for errors that name it.
     pub at: String,
 }
@@ -432,6 +449,25 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 plugins.session_query = Row::Configured(config);
                 session_query_at = Some(place);
             }
+            "agent-default-model" | "@deepseek-ai/dsh-agent-default-model" => {
+                if let Some((_, earlier)) = &plugins.default_model {
+                    return Err(format!(
+                        "{place}: only one agent-default-model row may be given; {earlier} is one"
+                    ));
+                }
+                let map = object(config, &place, &["provider", "model", "reasoningEffort"])?;
+                let required = |key: &str| {
+                    string(map, key, &place)?
+                        .filter(|value| !value.trim().is_empty())
+                        .ok_or(format!("{place} needs \"{key}\""))
+                };
+                let row = DefaultModelRow {
+                    provider: required("provider")?,
+                    model: required("model")?,
+                    reasoning_effort: string(map, "reasoningEffort", &place)?,
+                };
+                plugins.default_model = Some((row, place));
+            }
             "llm-deepseek" | "@deepseek-ai/dsh-llm-deepseek-api-key" => {
                 let row = crate::providers::deepseek(config, &place)?;
                 add_provider(&mut plugins.providers, row)?;
@@ -471,7 +507,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek and llm-pi-ai"
+                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model"
                 ));
             }
         }
@@ -754,6 +790,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_default_model_row_takes_dshs_three_keys() {
+        let plugins = parse(
+            "- id: agent-default-model\n  name: '@deepseek-ai/dsh-agent-default-model'\n  config: { provider: anthropic, model: claude-haiku-5-5, reasoningEffort: medium }\n",
+            "plugins.yml",
+        )
+        .unwrap();
+        let (row, at) = plugins.default_model.unwrap();
+        assert_eq!(row.provider, "anthropic");
+        assert_eq!(row.model, "claude-haiku-5-5");
+        assert_eq!(row.reasoning_effort.as_deref(), Some("medium"));
+        assert_eq!(
+            at,
+            "plugins.yml: plugin 1 (@deepseek-ai/dsh-agent-default-model)"
+        );
+        assert_eq!(
+            refused("- id: agent-default-model\n  config: { provider: anthropic }\n"),
+            "plugins.yml: plugin 1 (agent-default-model) needs \"model\""
+        );
+        assert_eq!(
+            refused("- id: agent-default-model\n  config: { provider: a, model: b, colour: c }\n"),
+            "plugins.yml: plugin 1 (agent-default-model): unknown key \"colour\"; it may have provider, model, reasoningEffort"
+        );
+    }
+
     /// dsh's base bundle mounts tool-todo with `allowParallelInProgress:
     /// true`; Play This Life's row sets it false.
     #[test]
@@ -836,7 +897,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek and llm-pi-ai",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),
