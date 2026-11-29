@@ -1124,3 +1124,92 @@ async fn a_cancel_ends_the_summary_and_closes_the_bracket() {
     );
     assert_eq!(session.surface_nodes(), nodes);
 }
+
+// --- optional model-free tool-result pruning ---
+
+/// dsh: "does not prune a below-pressure session opportunistically"
+/// (`:948`).
+#[tokio::test]
+async fn a_session_below_pressure_isnt_pruned() {
+    let setup = with_pruner(service(
+        json!({ "auto": false, "thresholdRatio": 0.8, "retainTokens": 100 }),
+        Some(10_000),
+    ));
+    let session = oversized_tool_result_in(&setup.sessions, 3_000, false);
+    assert_eq!(
+        compact_if_needed(&setup, &session, CompactionTrigger::Pressure).await,
+        Ok(None)
+    );
+    assert!(setup.fake.calls().is_empty());
+    assert_eq!(session.surface_generation(), 0);
+}
+
+/// dsh: "skips LLM summarization when pruning alone clears pressure"
+/// (`:967`).
+#[tokio::test]
+async fn pruning_alone_can_clear_the_pressure() {
+    let setup = with_pruner(service(
+        json!({ "auto": false, "thresholdRatio": 0.5, "retainTokens": 50 }),
+        Some(1_000),
+    ));
+    let session = oversized_tool_result_in(&setup.sessions, 3_000, false);
+    assert!(setup.meter.measure(&session, None).unwrap().total_tokens >= 500);
+    assert_eq!(
+        compact_if_needed(&setup, &session, CompactionTrigger::Pressure).await,
+        Ok(None)
+    );
+    assert!(setup.meter.measure(&session, None).unwrap().total_tokens < 500);
+    assert!(setup.fake.calls().is_empty());
+    assert_eq!(session.surface_generation(), 1);
+}
+
+/// dsh: "summarizes the pruned surface when pruning is insufficient"
+/// (`:986`).
+#[tokio::test]
+async fn the_pruned_surface_is_summarized_when_pruning_isnt_enough() {
+    let setup = with_pruner(service(
+        json!({ "auto": false, "thresholdRatio": 0.5, "retainTokens": 50 }),
+        Some(2_000),
+    ));
+    let session = tool_conversation(&setup);
+    assert!(
+        compact_if_needed(&setup, &session, CompactionTrigger::Pressure)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let calls = setup.fake.calls();
+    assert_eq!(calls.len(), 1);
+    let replayed = summarized_text(&calls[0].0);
+    assert!(replayed.contains("tool result middle pruned"), "{replayed}");
+    assert!(!replayed.contains(&"result 1 ".repeat(300)));
+}
+
+/// dsh: "retains the original compaction-basic behavior without the
+/// optional plugin" (`:1004`).
+#[tokio::test]
+async fn without_a_pruner_results_stay_whole() {
+    let setup = service(
+        json!({ "auto": false, "thresholdRatio": 0.5, "retainTokens": 50 }),
+        Some(2_000),
+    );
+    let session = oversized_tool_result_in(&setup.sessions, 3_000, true);
+    assert!(
+        compact_if_needed(&setup, &session, CompactionTrigger::Pressure)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(setup.fake.calls().len(), 1);
+    let results: Vec<Value> = session
+        .events()
+        .iter()
+        .filter(|entry| entry.event.event_type() == "tool/result")
+        .map(|entry| serde_json::to_value(entry).unwrap())
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0]["data"]["message"]["content"][0],
+        json!({ "type": "text", "text": "X".repeat(3_000) })
+    );
+}

@@ -588,3 +588,112 @@ pub fn texts(history: &karaka_session::History) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+/// dsh's `oversizedToolResult`: one closed routed step whose tool result is
+/// `chars` long, after an older prompt with `with_prompt`, then an open
+/// turn.
+pub fn oversized_tool_result_in(
+    sessions: &SessionStore,
+    chars: usize,
+    with_prompt: bool,
+) -> Session {
+    let session = sessions
+        .create(SessionId::new(format!(
+            "oversized-tool-{chars}-{}",
+            sessions.list().len()
+        )))
+        .unwrap();
+    push(&session, "turn/start", json!({ "turn": 1 }), false);
+    if with_prompt {
+        push(
+            &session,
+            "user/message",
+            user_message(&"older history ".repeat(200)),
+            true,
+        );
+    }
+    push(
+        &session,
+        "step/start",
+        json!({ "turn": 1, "step": 1 }),
+        false,
+    );
+    push(
+        &session,
+        "request/header",
+        header(
+            json!({ "config": { "provider": MODEL, "model": MODEL } }),
+            "initial",
+        ),
+        false,
+    );
+    push(
+        &session,
+        "assistant/message",
+        assistant(
+            1,
+            json!([{ "type": "tool-call", "id": "oversized", "name": "bash", "arguments": "{}" }]),
+        ),
+        true,
+    );
+    push(
+        &session,
+        "tool/call",
+        json!({ "turn": 1, "step": 1, "callId": "oversized", "name": "bash", "arguments": "{}" }),
+        false,
+    );
+    push(
+        &session,
+        "tool/result",
+        json!({ "turn": 1, "step": 1, "meta": { "presentation": "preserved" },
+                "message": { "id": "r-oversized", "role": "tool",
+                "source": { "kind": "tool", "callId": "oversized" }, "toolCallId": "oversized",
+                "content": [{ "type": "text", "text": "X".repeat(chars) }] } }),
+        true,
+    );
+    push(&session, "step/end", json!({ "turn": 1, "step": 1 }), false);
+    push(
+        &session,
+        "turn/end",
+        json!({ "turn": 1, "reason": { "kind": "completed" } }),
+        false,
+    );
+    push(&session, "turn/start", json!({ "turn": 2 }), false);
+    session
+}
+
+/// dsh's prune config in compaction-basic's tests.
+pub fn prune_config() -> karaka_compaction_tool_result_pruner::ResolvedConfig {
+    karaka_compaction_tool_result_pruner::resolve_config(
+        &json!({ "thresholdChars": 100, "headChars": 20, "tailChars": 10 }),
+    )
+    .unwrap()
+}
+
+/// `setup` whose engine prunes first, with [`prune_config`].
+pub fn with_pruner(setup: Setup) -> Setup {
+    let pruner = Arc::new(karaka_compaction_tool_result_pruner::ToolResultPruner::new(
+        prune_config(),
+        Arc::clone(&setup.meter),
+    ));
+    Setup {
+        engine: setup.engine.with_tool_result_pruner(pruner),
+        ..setup
+    }
+}
+
+/// Every tool result's text on `input`'s history.
+pub fn summarized_text(input: &SummarizationInput) -> String {
+    input
+        .history
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .map(|block| match block {
+            Block::Text(text) => text.clone(),
+            Block::ToolResult(result) => format!("{:?}", result),
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}

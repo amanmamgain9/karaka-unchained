@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use karaka_agent::{PreStepHooks, RequestErrorHooks};
 use karaka_compaction::{CompactionEngine, SummaryErrorHooks};
+use karaka_compaction_tool_result_pruner::ToolResultPruner;
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
 use karaka_model::ModelRegistry;
 use karaka_session::SessionStore;
@@ -22,6 +23,7 @@ pub struct CompactionBasicPlugin {
     config: ResolvedConfig,
     log: Option<Log>,
     summarizer: Option<Arc<dyn Summarizer>>,
+    pruner: bool,
 }
 
 impl CompactionBasicPlugin {
@@ -31,7 +33,17 @@ impl CompactionBasicPlugin {
             config,
             log: None,
             summarizer: None,
+            pruner: false,
         }
+    }
+
+    /// Runs the [`ToolResultPruner`] port before every summary, which the
+    /// plugin then requires. dsh looks the pruner up and runs it when one is
+    /// mounted (`ctx.get('toolResultPruner')`); Karaka's kernel has no
+    /// optional ports, so whoever mounts both says so.
+    pub fn with_tool_result_pruner(mut self) -> Self {
+        self.pruner = true;
+        self
     }
 
     /// Summarizes with `summarizer` instead of a model call. (dsh: a
@@ -55,6 +67,7 @@ impl fmt::Debug for CompactionBasicPlugin {
             .field("config", &self.config)
             .field("log", &self.log.is_some())
             .field("summarizer", &self.summarizer.is_some())
+            .field("pruner", &self.pruner)
             .finish()
     }
 }
@@ -71,6 +84,9 @@ impl Plugin for CompactionBasicPlugin {
             PortId::of::<ModelRegistry>(),
             PortId::of::<SummaryErrorHooks>(),
         ];
+        if self.pruner {
+            ports.push(PortId::of::<ToolResultPruner>());
+        }
         if self.config.auto {
             ports.extend([
                 PortId::of::<PreStepHooks>(),
@@ -95,6 +111,9 @@ impl Plugin for CompactionBasicPlugin {
         );
         if let Some(summarizer) = &self.summarizer {
             engine = engine.with_summarizer(Arc::clone(summarizer));
+        }
+        if self.pruner {
+            engine = engine.with_tool_result_pruner(ctx.get::<ToolResultPruner>());
         }
         let engine = Arc::new(engine);
         if self.config.auto {

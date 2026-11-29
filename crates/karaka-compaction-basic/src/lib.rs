@@ -17,7 +17,9 @@
 //! - [`CompactionBasicPlugin`]'s automatic triggers (`auto`): pressure
 //!   before each step, and recovery from a context overflow.
 //!
-//! `compactNow` comes with `/compact`.
+//! With a [`ToolResultPruner`](karaka_compaction_tool_result_pruner::ToolResultPruner)
+//! (`with_tool_result_pruner`), oversized tool results are pruned before any
+//! summary. `compactNow` comes with `/compact`.
 
 mod auto;
 pub mod config;

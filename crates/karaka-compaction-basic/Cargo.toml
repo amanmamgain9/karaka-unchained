@@ -21,6 +21,8 @@ karaka-model.workspace = true
 karaka-session.workspace = true
 # Pressure, retention and the summary's price.
 karaka-token-meter.workspace = true
+# The model-free pass it runs first, when one is mounted.
+karaka-compaction-tool-result-pruner.workspace = true
 # The config is read as JSON, as dsh's row is.
 serde_json.workspace = true
 # `select!`, to stop waiting for a summary when the turn is cancelled;

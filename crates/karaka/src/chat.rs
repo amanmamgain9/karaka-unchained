@@ -21,9 +21,8 @@ use karaka_application_run_policy::RunPolicyPlugin;
 use karaka_assessment_events::AssessmentEventsPlugin;
 use karaka_browser_auth::BrowserAuthPlugin;
 use karaka_compaction::CompactionHooksPlugin;
-use karaka_compaction_basic::{
-    CompactionBasicPlugin, Level as CompactionLevel, ResolvedConfig as CompactionConfig,
-};
+use karaka_compaction_basic::{CompactionBasicPlugin, Level as CompactionLevel};
+use karaka_compaction_tool_result_pruner::ToolResultPrunerPlugin;
 use karaka_credentials::CredentialsPlugin;
 use karaka_fs_local::LocalFsPlugin;
 use karaka_identity::{
@@ -77,7 +76,7 @@ fn effort_name(effort: Effort) -> &'static str {
         Effort::Max => "max",
     }
 }
-use crate::plugins::{CompactionRow, GlobalPlugins};
+use crate::plugins::GlobalPlugins;
 use crate::questions::{Lines, TerminalAnswerer, TerminalApprover};
 
 /// The session a chat runs in, unless `KARAKA_SESSION` names another.
@@ -258,16 +257,23 @@ pub fn loop_plugins(
     // `KARAKA_PLUGINS` row's config, and off when that row is disabled. It
     // compacts before a step under pressure and on a context overflow, and
     // says so on stderr, with its warnings.
-    let compaction = match std::mem::take(&mut global.compaction) {
-        CompactionRow::Default => Some(CompactionConfig::default()),
-        CompactionRow::Configured(config) => Some(config),
-        CompactionRow::Disabled => None,
-    };
-    if let Some(config) = compaction {
+    // The model-free pruner it runs first, as the base bundle mounts
+    // `tool-result-pruner` beside it (`cordis.patch.yml:424-429`).
+    let pruner = std::mem::take(&mut global.pruner).mounted();
+    let pruned = pruner.is_some();
+    if let Some(config) = pruner {
+        plugins.push(Box::new(ToolResultPrunerPlugin::new(config)));
+    }
+    if let Some(config) = std::mem::take(&mut global.compaction).mounted() {
         plugins.push(Box::new(CompactionHooksPlugin));
-        plugins.push(Box::new(CompactionBasicPlugin::new(config).on_log(
-            Arc::new(|_level: CompactionLevel, line: &str| eprintln!("karaka: {line}")),
-        )));
+        let compaction = CompactionBasicPlugin::new(config).on_log(Arc::new(
+            |_level: CompactionLevel, line: &str| eprintln!("karaka: {line}"),
+        ));
+        plugins.push(Box::new(if pruned {
+            compaction.with_tool_result_pruner()
+        } else {
+            compaction
+        }));
     }
     if chat {
         plugins.push(Box::new(CurrentTimePlugin));

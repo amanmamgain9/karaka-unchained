@@ -7047,3 +7047,100 @@ fact asked for. The stored log then shows the bracket, the summary and the
 checkpoint replacing the span with the fact in it. The script ran
 against a local stand-in for DeepSeek before hand-back; it needs only
 `DEEPSEEK_API_KEY` to run for real.
+
+## Compaction, step E: the tool-result pruner
+
+This step ports `@deepseek-ai/dsh-compaction-tool-result-pruner`
+(`packages/compaction/compaction-tool-result-pruner`) as
+`karaka-compaction-tool-result-pruner`, wires it into compaction-basic as
+the model-free pass before any summary, and mounts it in the binary as
+dsh's base bundle does.
+
+### Where a compaction cuts
+
+The D2 live check cut between a prompt and its answer: the summary said
+the bridges essay was still to come, while the answer sat in the
+retained tail. dsh cuts the same way. `selectCompactableRange`
+(`compaction-basic/src/region.ts:117-151`) walks the tail back only
+while `toolPairingBalancedBefore` is false, and that balance counts
+tool calls and their results alone (`compaction/src/tool-pairing.ts`). A
+user message followed by a plain answer is a balanced cut. Karaka keeps
+it, as the standing rule says.
+
+### What was ported
+
+- **The config** (`config.rs`, from `config.ts`): `thresholdChars`
+  8,192, `headChars` 4,096 and `tailChars` 1,024 by default, in Unicode
+  code points; an unknown key, a value out of range, or a head, marker
+  and tail longer than the threshold are refused in dsh's words.
+- **The transform** (`ToolResultPruner::prune_content`, from
+  `pruneContent`): only text is measured; past the threshold, the head
+  and tail are kept, cut by code point, and the middle becomes the
+  marker `[... tool result middle pruned ...]`, once; other blocks keep
+  their places.
+- **The pass** (`prune_session`, from `pruneSession`): every tool result
+  on the surface, as it was when the pass began, that is over the
+  threshold is replaced by itself with pruned content: all its data is
+  kept, it cites the original, and right before it a `compaction/prune`
+  states the original's price by the meter's estimate (the shadow-price
+  protocol step A's projections read). The log alone replays it.
+- **The plugin:** `ToolResultPrunerPlugin` provides the pruner over the
+  token meter.
+- **compaction-basic runs it first** (`index.ts:289-299` and `321-327`):
+  on an overflow, before the range is chosen; on pressure, once the
+  threshold is reached, and if that is enough, no summary is made. A
+  prune that lands before a summary fails is still reason to retry an
+  overflow (D2's check of the surface's replacement count).
+- **The binary** mounts it with its defaults, as
+  `bundle/base/cordis.patch.yml:424-429` writes them, and runs it first;
+  a `tool-result-pruner` row (or
+  `@deepseek-ai/dsh-compaction-tool-result-pruner`) configures it, and
+  `disabled: true` turns it off.
+
+### Where it differs from dsh
+
+- **Wired, not looked up.** dsh's compaction-basic runs the pruner when
+  one happens to be mounted (`ctx.get('toolResultPruner')`). Karaka's
+  kernel has no optional ports, so the plugin is told:
+  `CompactionBasicPlugin::with_tool_result_pruner()` requires the
+  pruner's port, and the binary says so whenever it mounts both.
+- **The stored message, not the derived one.** dsh prunes the message as
+  the surface derives it, which keeps an image's `offloaded` mark; Karaka
+  reads the stored message. They differ only for an offloaded image, and
+  Karaka's tools return none.
+- **Both rows are on the host plane**, as compaction-basic's are (D2).
+
+### Tests
+
+- **The pruner, 10** (`tests/pruner.rs`, from `tool-result-pruner.spec.ts`
+  and `loader-composition.spec.ts`): defaults and overrides; dsh's
+  refusals; code points only measured; whole code points kept at both
+  ends; other blocks in their places; a zero head and tail; a pruned
+  result keeping all its data, citing the original, after its shadow
+  price, which the meter reads; every long result pruned once and the
+  pass converging; the log replaying the pruned history; the plugin.
+- **compaction-basic, 9:** from `compaction-basic.spec.ts:945-1023`, no
+  prune below pressure, pruning alone clearing it, the pruned surface
+  summarized, and results kept whole without a pruner; from
+  `:1849-1937`, a prune alone retrying an overflow, an overflow
+  summarizing the pruned surface, a landed prune retrying when the
+  summary fails, and a cancel winning over it; and, through the real
+  loop, an oversized result pruned before the next step with no summary.
+- **The binary, 1:** the row configures, disables and refuses a stale key
+  (`plugins.rs`).
+- Not ported: the offloaded-image case (`:79`), since no image comes back
+  from a Karaka tool; the frozen-object checks.
+- The workspace: 1696 passed and 1 ignored.
+
+### A live check
+
+A DeepSeek `ask` loads a skill whose body is about 18,000 characters,
+with a planted line in its head, its middle and its end, under a
+compaction threshold its result crosses. Before the step after the tool
+call, the pruner replaces the result (head and tail kept), and the
+pressure falls below the threshold with no summary. The model's answer
+quotes the head and end lines and doesn't see the middle. Run against a
+local stand-in before hand-back: one `compaction/prune` (4,348 tokens
+shadowed), the result from 17,360 to 5,159 characters, no
+`compaction/summary`, and the second request carrying 4719 and the end
+but not the middle's 8888.

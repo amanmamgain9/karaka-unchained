@@ -755,6 +755,7 @@ dependencies = [
  "karaka-browser-auth",
  "karaka-compaction",
  "karaka-compaction-basic",
+ "karaka-compaction-tool-result-pruner",
  "karaka-credentials",
  "karaka-fs-local",
  "karaka-identity",
@@ -950,6 +951,7 @@ dependencies = [
  "karaka-agent",
  "karaka-agent-loop",
  "karaka-compaction",
+ "karaka-compaction-tool-result-pruner",
  "karaka-fs-local",
  "karaka-kernel",
  "karaka-model",
@@ -960,6 +962,19 @@ dependencies = [
  "karaka-token-meter",
  "karaka-tools",
  "karaka-working-directory",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "karaka-compaction-tool-result-pruner"
+version = "0.1.0"
+dependencies = [
+ "karaka-compaction",
+ "karaka-kernel",
+ "karaka-session",
+ "karaka-session-projection",
+ "karaka-token-meter",
  "serde_json",
  "tokio",
 ]

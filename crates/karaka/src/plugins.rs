@@ -51,7 +51,11 @@
 //!   compaction, with its config (`thresholdRatio`, `retainTokens` and the
 //!   rest). It is mounted without a row, with dsh's defaults, as dsh's base
 //!   bundle mounts it; a row configures it, and `disabled: true` turns it
-//!   off.
+//!   off;
+//! - `tool-result-pruner` (`@deepseek-ai/dsh-compaction-tool-result-pruner`):
+//!   dsh's model-free pruning of oversized tool results, which compaction
+//!   runs first, with its config (`thresholdChars`, `headChars`,
+//!   `tailChars`); mounted without a row the same way.
 //!
 //! Anything else, an unknown key included, fails the start with a message
 //! that says where, and so do rows that don't fit together: an endpoint
@@ -64,6 +68,7 @@ use karaka_application_run_policy::RunPolicyConfig;
 use karaka_assessment_events::AssessmentEventsConfig;
 use karaka_browser_auth::{BrowserAuthConfig, BrowserAuthentication};
 use karaka_compaction_basic::ResolvedConfig as CompactionConfig;
+use karaka_compaction_tool_result_pruner::ResolvedConfig as PrunerConfig;
 use karaka_credentials::CredentialRef;
 use karaka_credentials::EnvCredentials;
 use karaka_mcp_application::{ApplicationCatalog, ApplicationConfig};
@@ -76,16 +81,27 @@ use yaml_rust2::YamlLoader;
 
 use crate::presets::{boolean, json, object, string, strings};
 
-/// Compaction, as the file has it.
+/// A plugin dsh's base bundle mounts, as the file has it.
 #[derive(Debug, Default)]
-pub enum CompactionRow {
+pub enum Row<T> {
     /// No row: dsh's defaults.
     #[default]
     Default,
     /// A row, with its checked config.
-    Configured(CompactionConfig),
+    Configured(T),
     /// A row with `disabled: true`.
     Disabled,
+}
+
+impl<T: Default> Row<T> {
+    /// The config to mount with, or `None` when the row turns it off.
+    pub fn mounted(self) -> Option<T> {
+        match self {
+            Self::Default => Some(T::default()),
+            Self::Configured(config) => Some(config),
+            Self::Disabled => None,
+        }
+    }
 }
 
 /// The global plugins a file asks for.
@@ -112,7 +128,9 @@ pub struct GlobalPlugins {
     /// The `session-postgres` row's store, and where the row is.
     pub postgres: Option<(PostgresConfig, String)>,
     /// What the `compaction-basic` row asks for.
-    pub compaction: CompactionRow,
+    pub compaction: Row<CompactionConfig>,
+    /// What the `tool-result-pruner` row asks for.
+    pub pruner: Row<PrunerConfig>,
     /// The file, for errors that name it.
     pub at: String,
 }
@@ -150,6 +168,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
     let mut catalog_at: Option<String> = None;
     let mut auth_at: Option<String> = None;
     let mut compaction_at: Option<String> = None;
+    let mut pruner_at: Option<String> = None;
     let mut endpoints_at: Vec<String> = Vec::new();
     let empty = Value::Object(Map::new());
     for (index, row) in rows.iter().enumerate() {
@@ -165,15 +184,27 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
             name.as_str(),
             "compaction-basic" | "@deepseek-ai/dsh-compaction-basic"
         );
+        let pruner = matches!(
+            name.as_str(),
+            "tool-result-pruner" | "@deepseek-ai/dsh-compaction-tool-result-pruner"
+        );
         if compaction && compaction_at.is_some() {
             return Err(format!(
                 "{place} ({name}): only one compaction-basic row may be given"
             ));
         }
+        if pruner && pruner_at.is_some() {
+            return Err(format!(
+                "{place} ({name}): only one tool-result-pruner row may be given"
+            ));
+        }
         if boolean(row, "disabled", &place)? == Some(true) {
             if compaction {
-                plugins.compaction = CompactionRow::Disabled;
+                plugins.compaction = Row::Disabled;
                 compaction_at = Some(place);
+            } else if pruner {
+                plugins.pruner = Row::Disabled;
+                pruner_at = Some(place);
             }
             continue;
         }
@@ -286,8 +317,14 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
             "compaction-basic" | "@deepseek-ai/dsh-compaction-basic" => {
                 let config = karaka_compaction_basic::resolve_config(config)
                     .map_err(|error| format!("{place}: {error}"))?;
-                plugins.compaction = CompactionRow::Configured(config);
+                plugins.compaction = Row::Configured(config);
                 compaction_at = Some(place);
+            }
+            "tool-result-pruner" | "@deepseek-ai/dsh-compaction-tool-result-pruner" => {
+                let config = karaka_compaction_tool_result_pruner::resolve_config(config)
+                    .map_err(|error| format!("{place}: {error}"))?;
+                plugins.pruner = Row::Configured(config);
+                pruner_at = Some(place);
             }
             "application-http" | "@karaka-ai/transport-http" => {
                 if transport_at.is_some() {
@@ -302,7 +339,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events, session-postgres and compaction-basic"
+                     application-run-policy, assessment-events, session-postgres, compaction-basic and tool-result-pruner"
                 ));
             }
         }
@@ -491,14 +528,14 @@ mod tests {
     fn the_compaction_row_configures_or_disables_it() {
         assert!(matches!(
             parse("", "plugins.yml").unwrap().compaction,
-            super::CompactionRow::Default
+            super::Row::Default
         ));
         let plugins = parse(
             "- name: compaction-basic\n  config: { thresholdRatio: 0.002, retainTokens: 400 }\n",
             "plugins.yml",
         )
         .unwrap();
-        let super::CompactionRow::Configured(config) = plugins.compaction else {
+        let super::Row::Configured(config) = plugins.compaction else {
             panic!("a configured row");
         };
         assert_eq!(config.threshold_ratio, 0.002);
@@ -506,7 +543,7 @@ mod tests {
             parse("- id: compaction-basic\n  disabled: true\n", "plugins.yml")
                 .unwrap()
                 .compaction,
-            super::CompactionRow::Disabled
+            super::Row::Disabled
         ));
         assert_eq!(
             parse(
@@ -524,6 +561,38 @@ mod tests {
             .unwrap_err(),
             "plugins.yml: plugin 2 (@deepseek-ai/dsh-compaction-basic): only one compaction-basic row may be given"
         );
+        // The pruner's row, the same way.
+        assert!(matches!(
+            parse("", "plugins.yml").unwrap().pruner,
+            super::Row::Default
+        ));
+        let super::Row::Configured(config) = parse(
+            "- id: tool-result-pruner\n  name: '@deepseek-ai/dsh-compaction-tool-result-pruner'\n  config: { thresholdChars: 100, headChars: 20, tailChars: 10 }\n",
+            "plugins.yml",
+        )
+        .unwrap()
+        .pruner
+        else {
+            panic!("a configured row");
+        };
+        assert_eq!(config.threshold_chars, 100);
+        assert!(matches!(
+            parse(
+                "- id: tool-result-pruner\n  disabled: true\n",
+                "plugins.yml"
+            )
+            .unwrap()
+            .pruner,
+            super::Row::Disabled
+        ));
+        assert_eq!(
+            parse(
+                "- name: tool-result-pruner\n  config: { maxChars: 100 }\n",
+                "plugins.yml"
+            )
+            .unwrap_err(),
+            "plugins.yml: plugin 1 (tool-result-pruner): ToolResultPruneConfig: unknown key \"maxChars\" (allowed: thresholdChars, headChars, tailChars)"
+        );
     }
 
     #[test]
@@ -533,7 +602,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres and compaction-basic",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic and tool-result-pruner",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),

@@ -9,6 +9,7 @@ use karaka_compaction::{
     CompactionEngine, CompactionError, CompactionFuture, CompactionResult, CompactionTrigger,
     SummaryErrorHooks,
 };
+use karaka_compaction_tool_result_pruner::ToolResultPruner;
 use karaka_model::ModelRegistry;
 use karaka_session::{Seq, Session, SessionStore};
 use karaka_token_meter::{TokenMeasurement, TokenMeter};
@@ -67,6 +68,7 @@ pub struct BasicCompactionEngine {
     models: Arc<ModelRegistry>,
     pub(crate) hooks: Arc<SummaryErrorHooks>,
     summarizer: Option<Arc<dyn Summarizer>>,
+    pruner: Option<Arc<ToolResultPruner>>,
 }
 
 impl BasicCompactionEngine {
@@ -84,6 +86,32 @@ impl BasicCompactionEngine {
             models,
             hooks,
             summarizer: None,
+            pruner: None,
+        }
+    }
+
+    /// Prunes oversized tool results, model-free, before any summary: on
+    /// pressure once it qualifies, and first on an overflow. (dsh: the
+    /// optional `ctx.toolResultPruner`, `index.ts:289-299` and `321-327`.)
+    pub fn with_tool_result_pruner(mut self, pruner: Arc<ToolResultPruner>) -> Self {
+        self.pruner = Some(pruner);
+        self
+    }
+
+    /// Runs the pruner, if there is one, and measures again.
+    fn prune(
+        &self,
+        session: &Session,
+        measurement: TokenMeasurement,
+    ) -> Result<TokenMeasurement, CompactionError> {
+        match &self.pruner {
+            Some(pruner) => {
+                pruner
+                    .prune_session(session)
+                    .map_err(CompactionError::Failed)?;
+                self.measure(session)
+            }
+            None => Ok(measurement),
         }
     }
 
@@ -136,6 +164,8 @@ impl BasicCompactionEngine {
         let mut measurement = self.measure(&session)?;
 
         if trigger == CompactionTrigger::ContextOverflow {
+            // An overflow always qualifies: the model-free pass first.
+            measurement = self.prune(&session, measurement)?;
             let Some((start, end)) = select_compactable_range(&session, &measurement, 0)
                 .map_err(CompactionError::Failed)?
             else {
@@ -171,6 +201,12 @@ impl BasicCompactionEngine {
             .unwrap_or(0);
         let spec = resolve_compact_spec(&policy, context_window, reserved)
             .map_err(EngineError::TargetPressure)?;
+        if measurement.total_tokens < spec.threshold_tokens {
+            return Ok(None);
+        }
+        // Once pressure qualifies, the model-free pass lands before a range
+        // is chosen, and may be enough.
+        measurement = self.prune(&session, measurement)?;
         if measurement.total_tokens < spec.threshold_tokens {
             return Ok(None);
         }
@@ -268,6 +304,7 @@ impl fmt::Debug for BasicCompactionEngine {
         f.debug_struct("BasicCompactionEngine")
             .field("config", &self.config)
             .field("summarizer", &self.summarizer.is_some())
+            .field("pruner", &self.pruner.is_some())
             .finish_non_exhaustive()
     }
 }

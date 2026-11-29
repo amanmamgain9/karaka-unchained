@@ -1,0 +1,24 @@
+[package]
+name = "karaka-compaction-tool-result-pruner"
+description = "dsh's model-free tool-result pruner: head and tail kept, the middle of an oversized result replaced, with the compaction/prune shadow price"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# For the plugin that provides the pruner.
+karaka-kernel.workspace = true
+# The `compaction/prune` shadow-price event.
+karaka-compaction.workspace = true
+# The surface it rewrites, and the tool results on it.
+karaka-session.workspace = true
+# The shadowed node's price.
+karaka-token-meter.workspace = true
+# The config is read as JSON, as dsh's row is; blocks are priced as v4 JSON.
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+karaka-session-projection.workspace = true

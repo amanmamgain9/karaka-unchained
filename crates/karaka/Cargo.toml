@@ -31,6 +31,7 @@ karaka-token-meter.workspace = true
 # seam's summary-error hooks, and the basic engine with its triggers.
 karaka-compaction.workspace = true
 karaka-compaction-basic.workspace = true
+karaka-compaction-tool-result-pruner.workspace = true
 # The host's files, behind the filesystem seam.
 karaka-fs-local.workspace = true
 # Each session's working directory, shown to the model.

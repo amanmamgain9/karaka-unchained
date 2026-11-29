@@ -23,6 +23,7 @@ use karaka_compaction::{
     CompactionHooksPlugin, tool_pairing_balanced_after, tool_pairing_balanced_before,
 };
 use karaka_compaction_basic::{CompactionBasicPlugin, Level, Summarizer, resolve_config};
+use karaka_compaction_tool_result_pruner::ToolResultPrunerPlugin;
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId, Runtime};
 use karaka_model::{ModelRegistry, ModelsPlugin, RetryPolicy};
 use karaka_session::{
@@ -81,6 +82,17 @@ impl Hooked {
 /// The plugin with `config`, [`MODEL`] routed to a model with `window`
 /// and `default_max_tokens`, and a fake summarizer.
 async fn hooked(config: Value, window: Option<u64>, default_max_tokens: Option<u32>) -> Hooked {
+    hooked_with(config, window, default_max_tokens, false).await
+}
+
+/// [`hooked`], with the tool-result pruner mounted, at [`prune_config`],
+/// when `pruning`.
+async fn hooked_with(
+    config: Value,
+    window: Option<u64>,
+    default_max_tokens: Option<u32>,
+    pruning: bool,
+) -> Hooked {
     let fake = Fake::new();
     let lines: Arc<Mutex<Vec<(Level, String)>>> = Arc::default();
     let heard = Arc::clone(&lines);
@@ -89,7 +101,16 @@ async fn hooked(config: Value, window: Option<u64>, default_max_tokens: Option<u
         .on_log(Arc::new(move |level, line: &str| {
             heard.lock().unwrap().push((level, line.to_owned()));
         }));
-    let runtime = Runtime::start(vec![
+    let plugin = if pruning {
+        plugin.with_tool_result_pruner()
+    } else {
+        plugin
+    };
+    let mut plugins: Vec<Box<dyn karaka_kernel::DynPlugin>> = Vec::new();
+    if pruning {
+        plugins.push(Box::new(ToolResultPrunerPlugin::new(prune_config())));
+    }
+    plugins.extend::<Vec<Box<dyn karaka_kernel::DynPlugin>>>(vec![
         Box::new(plugin),
         Box::new(HookPorts),
         Box::new(SessionsPlugin),
@@ -97,9 +118,8 @@ async fn hooked(config: Value, window: Option<u64>, default_max_tokens: Option<u
         Box::new(TokenMeterPlugin),
         Box::new(ModelsPlugin),
         Box::new(CompactionHooksPlugin),
-    ])
-    .await
-    .expect("the runtime starts");
+    ]);
+    let runtime = Runtime::start(plugins).await.expect("the runtime starts");
     let models = runtime.get::<ModelRegistry>();
     models
         .register(
@@ -662,4 +682,97 @@ async fn going_idle_starts_the_overflow_count_again() {
     );
     let third = recover(&hooked, &owner, &session, OVERFLOW, live()).await;
     assert_eq!(third, Ok(true), "{:?}", hooked.lines.lock().unwrap());
+}
+
+fn forced() -> Value {
+    json!({ "headroomTokens": 0, "maxTokens": 8192, "thresholdRatio": 1, "retainTokens": 900 })
+}
+
+fn tool_results(session: &Session) -> usize {
+    session
+        .events()
+        .iter()
+        .filter(|entry| entry.event.event_type() == "tool/result")
+        .count()
+}
+
+/// dsh: "authorizes overflow retry when pruning alone advances an
+/// indivisible surface" (`:1849`).
+#[tokio::test]
+async fn a_prune_alone_is_reason_enough_to_retry_an_overflow() {
+    let hooked = hooked_with(forced(), Some(10_000), None, true).await;
+    let session = oversized_tool_result_in(&hooked.sessions, 3_000, false);
+    assert_eq!(
+        recover(&hooked, &routed(&session), &session, OVERFLOW, live()).await,
+        Ok(true)
+    );
+    assert_eq!(session.surface_generation(), 1);
+    assert_eq!(summaries(&session), 0);
+    assert!(hooked.fake.calls().is_empty());
+}
+
+/// dsh: "continues overflow recovery with summarization on the pruned
+/// surface" (`:1870`).
+#[tokio::test]
+async fn an_overflow_summarizes_the_pruned_surface() {
+    let hooked = hooked_with(forced(), Some(10_000), None, true).await;
+    let session = tool_conversation_in(&hooked.sessions);
+    assert_eq!(
+        recover(&hooked, &routed(&session), &session, OVERFLOW, live()).await,
+        Ok(true)
+    );
+    assert_eq!(summaries(&session), 1);
+    let calls = hooked.fake.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(summarized_text(&calls[0].0).contains("tool result middle pruned"));
+}
+
+/// dsh: "retries from a durable prune when later overflow summarization
+/// throws" (`:1891`).
+#[tokio::test]
+async fn a_prune_that_landed_still_retries_when_the_summary_fails() {
+    let hooked = hooked_with(forced(), Some(10_000), None, true).await;
+    hooked.fake.fail("summary unavailable after prune");
+    let session = oversized_tool_result_in(&hooked.sessions, 3_000, true);
+    assert_eq!(
+        recover(&hooked, &routed(&session), &session, OVERFLOW, live()).await,
+        Ok(true)
+    );
+    assert_eq!(session.surface_generation(), 1);
+    assert_eq!(tool_results(&session), 2);
+    let end = session
+        .events()
+        .iter()
+        .rev()
+        .find(|entry| entry.event.event_type() == "compaction/end")
+        .map(|entry| serde_json::to_value(entry).unwrap()["data"]["error"].clone());
+    assert_eq!(end, Some(json!("summary unavailable after prune")));
+    assert!(
+        hooked
+            .warnings()
+            .iter()
+            .any(|line| line.contains("retrying from the replacement surface"))
+    );
+}
+
+/// dsh: "lets cancellation win when summary throws after a durable prune"
+/// (`:1917`).
+#[tokio::test]
+async fn a_cancel_wins_over_a_prune_that_landed() {
+    let hooked = hooked_with(forced(), Some(10_000), None, true).await;
+    hooked.fake.fail("summary cancelled after prune");
+    let session = oversized_tool_result_in(&hooked.sessions, 3_000, true);
+    let (switch, cancel) = cancellation();
+    let switch = Arc::new(Mutex::new(Some(switch)));
+    let flip = Arc::clone(&switch);
+    *hooked.fake.mutate.lock().unwrap() = Some(Box::new(move || {
+        if let Some(switch) = flip.lock().unwrap().as_ref() {
+            switch.cancel(CancelCause::User);
+        }
+    }));
+    assert_eq!(
+        recover(&hooked, &routed(&session), &session, OVERFLOW, cancel).await,
+        Ok(false)
+    );
+    assert_eq!(session.surface_generation(), 1);
 }

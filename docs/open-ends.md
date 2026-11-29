@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after compaction step D2, compacting on its own.
+Last updated 2026-11-29, after compaction step E, the tool-result pruner.
 
 ## Needs you
 
@@ -133,6 +133,11 @@ Last updated 2026-11-29, after compaction step D2, compacting on its own.
 
 ### The kernel
 
+- **No optional ports.** A plugin either requires a port or can't read
+  it. dsh's compaction-basic runs the tool-result pruner when one is
+  mounted (`ctx.get('toolResultPruner')`); here whoever mounts both wires
+  them (`CompactionBasicPlugin::with_tool_result_pruner`). (Compaction,
+  step E)
 - **No teardown.** Plugins never unload, and a failed start doesn't roll
   back the plugins that already started. Because of this:
   - `todo_write`, `working_directory` and the other built-in tools stay
@@ -447,24 +452,20 @@ Last updated 2026-11-29, after compaction step D2, compacting on its own.
   `fs/edit-intent` and `fs/observed` events. Until then nothing calls
   the skill provider's `observe_host_mutation`, which dsh calls on
   `fs/observed` after a model's write or edit. (Filesystem; Skills, step B)
-- **Compaction, step E.** The token meter (step A), the seam (step B),
-  model capacity (step C), and `karaka-compaction-basic` with its
-  automatic triggers and the binary's row (steps D1 and D2) are in. Still
-  to come: E, `compaction-tool-result-pruner`, which compaction-basic runs
-  first on pressure and on an overflow.
-
-  `/compact` (`command-compact`) waits on a commands layer and an agent's
+- **`/compact` and manual compaction.** `/compact` (`command-compact`) waits on a commands layer and an agent's
   `runMaintenance`, and so does the engine's `compactNow`, which the seam
   leaves out, and with it compaction-basic's manual transaction: a
   bracket of its own outside any turn, a selected-span stability check,
   and the durability flush. Image offload waits on image content, which
-  Karaka's providers don't carry. (Compaction, steps A, B and D1)
+  Karaka's providers don't carry; with it, the pruner should prune the
+  derived message, as dsh's does, so an offloaded mark survives, where it
+  reads the stored one. (Compaction, steps A, B, D1 and E)
 - **Compaction is mounted for the process, not per preset.** dsh's web-app
-  bundle turns the host's `compaction-basic` row off and mounts one per
-  preset (`bundle/web-app/presets/*.patch.yml`, the `compaction` group).
-  Karaka mounts one for every command, configured by the
-  `KARAKA_PLUGINS` row; a preset can't carry or configure its own yet.
-  (Compaction, step D2)
+  bundle turns the host's `compaction-basic` and `tool-result-pruner`
+  rows off and mounts both per preset (`bundle/web-app/presets/*.patch.yml`,
+  the `compaction` group). Karaka mounts them for every command,
+  configured by their `KARAKA_PLUGINS` rows; a preset can't carry or
+  configure its own yet. (Compaction, steps D2 and E)
 - **Compaction prices where the agent routes, not the latest header.**
   dsh takes the compaction target, the one its policy and window are
   looked up for, from the latest `request/header`, which names the route.

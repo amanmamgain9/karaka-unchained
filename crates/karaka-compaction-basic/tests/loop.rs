@@ -20,6 +20,9 @@ use karaka_compaction_basic::{
     CompactionBasicPlugin, SummarizationInput, Summarizer, SummaryCall, SummaryFuture,
     SummaryResult, resolve_config,
 };
+use karaka_compaction_tool_result_pruner::{
+    ToolResultPrunerPlugin, resolve_config as resolve_pruner,
+};
 use karaka_fs_local::LocalFsPlugin;
 use karaka_kernel::{DynPlugin, Runtime};
 use karaka_model::{
@@ -229,7 +232,28 @@ async fn looped(
     prompt: SystemPromptConfig,
     seed: Option<(&str, Vec<Entry>)>,
 ) -> Looped {
+    looped_pruning(config, model, summarizer, extra, prompt, seed, false).await
+}
+
+/// [`looped`], with the tool-result pruner mounted at dsh's test budgets
+/// and run first, as the binary composes them, when `pruning`.
+async fn looped_pruning(
+    config: Value,
+    model: Arc<Scripted>,
+    summarizer: Option<Arc<dyn Summarizer>>,
+    mut extra: Vec<Box<dyn DynPlugin>>,
+    prompt: SystemPromptConfig,
+    seed: Option<(&str, Vec<Entry>)>,
+    pruning: bool,
+) -> Looped {
     let mut compaction = CompactionBasicPlugin::new(resolve_config(&config).unwrap());
+    if pruning {
+        compaction = compaction.with_tool_result_pruner();
+        extra.push(Box::new(ToolResultPrunerPlugin::new(
+            resolve_pruner(&json!({ "thresholdChars": 100, "headChars": 20, "tailChars": 10 }))
+                .unwrap(),
+        )));
+    }
     if let Some(summarizer) = summarizer {
         compaction = compaction.with_summarizer(summarizer);
     }
@@ -689,5 +713,76 @@ async fn the_working_directory_is_shown_again_after_compaction_shadows_it() {
             .count(),
         1
     );
+    assert!(ended_completed(&session));
+}
+
+/// A tool that answers with 3,000 characters.
+struct Big;
+
+impl Tool for Big {
+    fn schema(&self) -> ToolSchema {
+        ToolSchema {
+            name: "big".into(),
+            description: "prints a lot".into(),
+            parameters: r#"{"type":"object"}"#.into(),
+        }
+    }
+
+    fn execute<'a>(&'a self, _: Value, _: ToolRun) -> ToolFuture<'a> {
+        Box::pin(async { ToolOutput::ok("X".repeat(3_000)) })
+    }
+}
+
+/// With the pruner mounted, pressure after an oversized result prunes it
+/// before the next step, and the pruned surface needs no summary: the
+/// model-free pass first, as compaction-basic runs it
+/// (`compaction-basic/src/index.ts:321-327`).
+#[tokio::test]
+async fn an_oversized_result_is_pruned_before_the_next_step() {
+    let model = Scripted::new(
+        1_000,
+        "unused",
+        Box::new(|_, number| {
+            if number == 0 {
+                Ok(answer(
+                    &[Block::ToolCall(ToolCall {
+                        id: "big-call".into(),
+                        name: "big".into(),
+                        arguments: "{}".into(),
+                    })],
+                    FinishReason::ToolCalls,
+                ))
+            } else {
+                Ok(answer(&[Block::Text("done".into())], FinishReason::Stop))
+            }
+        }),
+    );
+    let looped = looped_pruning(
+        json!({ "headroomTokens": 0, "maxTokens": 8192, "thresholdRatio": 0.5, "retainTokens": 50 }),
+        Arc::clone(&model),
+        None,
+        Vec::new(),
+        quiet(),
+        None,
+        true,
+    )
+    .await;
+    looped
+        .runtime
+        .get::<ToolRegistry>()
+        .register(Arc::new(Big))
+        .unwrap();
+    let session = looped.run("pruned", "run the big tool").await;
+
+    let events = session.events();
+    assert_eq!(of_type(&events, "compaction/prune").len(), 1);
+    assert!(of_type(&events, "compaction/summary").is_empty());
+    assert!(model.summaries.lock().unwrap().is_empty());
+    let conversation = model.conversation.lock().unwrap().clone();
+    assert_eq!(conversation.len(), 2);
+    assert!(!text_of(&conversation[0]).contains("tool result middle pruned"));
+    let second = text_of(&conversation[1]);
+    assert!(second.contains("tool result middle pruned"), "{second}");
+    assert!(!second.contains(&"X".repeat(3_000)));
     assert!(ended_completed(&session));
 }
