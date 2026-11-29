@@ -1,0 +1,36 @@
+[package]
+name = "karaka-compaction-basic"
+description = "dsh's basic compaction backend: pressure, retention, the summary model call and the surface replacement"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# For the plugin that provides the engine.
+karaka-kernel.workspace = true
+# The agent compacted for, where its requests go, and its turn's cancel.
+karaka-agent.workspace = true
+# The seam: the engine port, the events, the checkpoint source, balance,
+# and the summary-error hooks.
+karaka-compaction.workspace = true
+# The summary's model call, and each route's window.
+karaka-model.workspace = true
+# The log the compaction reads and appends to.
+karaka-session.workspace = true
+# Pressure, retention and the summary's price.
+karaka-token-meter.workspace = true
+# The config is read as JSON, as dsh's row is.
+serde_json.workspace = true
+# `select!`, to stop waiting for a summary when the turn is cancelled.
+tokio = { workspace = true, features = ["macros"] }
+# Random ids for a compaction and its checkpoint, as `ask`'s session ids
+# are made.
+ring = "0.17"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+futures-core.workspace = true
+# The plugin's test starts the ports it requires.
+karaka-session-projection.workspace = true

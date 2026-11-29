@@ -136,6 +136,19 @@ pub trait Agent: Send + Sync {
         None
     }
 
+    /// Where the agent's next request goes: the route and model, and the
+    /// effort asked for. dsh reads the route of the latest request from its
+    /// header (`routedTarget`, `compaction-basic/src/index.ts:49-57`);
+    /// Karaka's header names the provider, not the route, so the agent says
+    /// where it routes. The two agree unless the selection changed since
+    /// the last request.
+    ///
+    /// The default is the selection, for an agent with no default of its
+    /// own.
+    fn request_target(&self) -> Option<ModelSelection> {
+        self.model_selection()
+    }
+
     /// Resolves once the agent is idle: no driver is running its turns.
     /// (dsh: `whenIdle`.)
     ///

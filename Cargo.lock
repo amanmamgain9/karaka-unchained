@@ -941,6 +941,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "karaka-compaction-basic"
+version = "0.1.0"
+dependencies = [
+ "futures-core",
+ "karaka-agent",
+ "karaka-compaction",
+ "karaka-kernel",
+ "karaka-model",
+ "karaka-session",
+ "karaka-session-projection",
+ "karaka-token-meter",
+ "ring",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "karaka-credentials"
 version = "0.1.0"
 dependencies = [

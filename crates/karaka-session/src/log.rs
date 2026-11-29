@@ -191,6 +191,16 @@ impl SessionLog {
         derive::history(&self.entries, self.surface.nodes())
     }
 
+    /// The history of the surface nodes `nodes` alone, in their order, by
+    /// the same rules: what a compaction's summarizer replays of the span
+    /// it condenses, after the system prompt at node 0. (dsh: the
+    /// `deriveEventMessage` of each node, in `buildSummarizationInput`,
+    /// `compaction-basic/src/region.ts:544-563`.) Each must be a surface
+    /// node, or the seq of a surface event.
+    pub fn history_of(&self, nodes: &[Seq]) -> History {
+        derive::history(&self.entries, nodes)
+    }
+
     /// Just the conversation part of [`history`](Self::history).
     pub fn messages(&self) -> Vec<Message> {
         self.history().messages

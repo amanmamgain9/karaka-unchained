@@ -6774,3 +6774,155 @@ D=$(mktemp -d) && KARAKA_PROVIDER=deepseek KARAKA_SESSIONS="$D" \
 
 The `request/context` line should read `"contextWindow":1000000`, and the
 header `"maxTokens":256000` with `"adapterDefaults":{"maxTokens":true}`.
+
+## Compaction, step D1: the basic engine
+
+dsh's `@deepseek-ai/dsh-compaction-basic` (`packages/compaction/compaction-basic`)
+is too much for one commit, so it comes in two. This one, D1, is the
+engine as `karaka-compaction-basic`: its config, which range to compact,
+the transaction that compacts it, the summary's model call, and the
+engine's `compact_region` and `compact_if_needed`, behind the seam's
+`dyn CompactionEngine` port. D2 adds what calls it on its own, between
+steps and on a context overflow, and the binary's row.
+
+### What was ported
+
+- **The config** (`config.rs`, from `config.ts` and `types.ts`):
+  - `resolve_config` reads the row's camelCase keys, with dsh's
+    defaults: pressure at 0.8 of the window, 65,536 tokens of headroom,
+    0.16 of the message budget kept verbatim, the summary capped at the
+    headroom, one retry, one overflow retry, `auto` on. Every value is
+    checked in dsh's words, unknown keys included.
+  - `modelPolicies` override a route and model exactly; the summarizer's
+    route and model are set as a pair, and an empty pair clears an
+    inherited one.
+  - `resolve_target_policy` merges one target's override;
+    `resolve_compact_spec` scales it to the window: the threshold is the
+    window's fraction, capped by what the request's output reservation
+    and the headroom leave, and retention scales the window less the
+    reservation. A policy that can't fit is `TargetPressureConfigError`,
+    keyed by its target, in dsh's words.
+- **The range** (`select_compactable_range`, from `region.ts:117-151`):
+  from the first node after a system prompt at node 0, up to a recent
+  tail of at least the retained tokens, rounded head-ward so no tool call
+  is cut from its result; none when nothing before the tail can go.
+- **The transaction** (`region.rs`, from `compactSurfaceRegion`,
+  `region.ts:173-273`), in the open turn:
+  - the span checked (on the surface, in order, balanced at both ends),
+    then the lock: an open `compaction/start` is `busy`, unless a later
+    `session/end-seed` shows it is an earlier life's; no open turn is
+    refused;
+  - `compaction/start`, then the span priced by the token meter, the
+    summary made, and checked: the framed checkpoint must price below the
+    span, and nothing on the surface may have changed meanwhile;
+  - a failed summary asks the seam's `compaction/summary-error` hooks; a
+    listener that recovers has the span priced again and the summary
+    tried again;
+  - the body: `compaction/summary`, then the checkpoint, a user message
+    whose source is the `compact-checkpoint` source and which replaces
+    the span, citing the start, the summary and every node it shadows;
+  - `compaction/end`, with the failure's text on any failure after the
+    start.
+- **The summarizer** (`summarizer.rs`, from `summarizer.ts`): one call to
+  the configured route and model, else to where the agent routes,
+  replaying the system prompt at node 0, the header's tools and the
+  span, then dsh's instruction as the last user message, word for word.
+  The checkpoint's preamble and tags are dsh's too. A failed call keeps
+  the model's code; an answer cut off by its limit is `MAX_TOKENS`; one
+  with no text is refused; only text goes into the summary, and the
+  whole output is kept as `rawOutput`, with `llmStreamCall: true`.
+  `Summarizer` is dsh's subclass hook: a summarizer of one's own in place
+  of the call.
+- **The engine** (`engine.rs`, from `BasicCompactionEngine`,
+  `index.ts:113-452`):
+  - `compact_if_needed` does nothing before a request has been routed.
+    For pressure it resolves the target's window and default limit
+    through the model registry (step C), reserves the header's limit or
+    else the route's default, compacts when the latest request's pressure
+    reaches the threshold, and tries again up to `compactionRetries` more
+    times, then fails in dsh's words. An overflow skips the window, the
+    threshold and the retention, to force one balanced reduction.
+  - `compact_region` runs the transaction on a given span.
+  - `compact_for` is the same as `compact_if_needed`, but tells a
+    `TargetPressureConfigError` apart, for D2's warn-once.
+- **The plugin:** `CompactionBasicPlugin` provides the engine as `dyn
+  CompactionEngine`, over the session store, the token meter, the model
+  registry and the summary-error hooks. Nothing mounts it yet.
+- **Two seam additions:** `Session::history_of(nodes)`, the history of
+  chosen nodes by the usual rules, for the summarizer's replay; and
+  `Agent::request_target()`, where the agent's next request goes, which
+  the loop answers with its selection or its own route and model.
+
+### Where it differs from dsh
+
+- **The target is the agent's route.** dsh looks the policy and the
+  window up for the latest `request/header`'s provider and model, which
+  is the route. Karaka's header names the provider, not the route (step
+  two of the agent loop), so the engine asks the agent where it routes.
+  The header still decides whether a request has been routed, and its
+  `maxTokens` is the reservation. The two agree unless the selection
+  changed since the last request.
+- **The summary records the route.** `compaction/summary`'s `provider` is
+  the route the summary went to, as dsh's is. That differs from Karaka's
+  header and answers, which name the provider.
+- **The summary call carries less.** Karaka's `Request` has no
+  `sessionId`, `toolHistory` or `purpose`. Its system prompt is the
+  request's `system`, where dsh sends the system message first in the
+  messages; the providers lift it the same way.
+- **The model-info lookup is synchronous**, as step C made it, so there is
+  no cancel to forward to it.
+- **The engine stops waiting for a summary on a cancel**, any summarizer's,
+  and the bracket closes with `summarization aborted`, dsh's code
+  `ABORTED`. dsh forwards the signal and lets the summarizer throw.
+- **No manual transaction.** dsh's `compactNow` form, a bracket outside
+  any turn with a selected-span stability check and a durability flush,
+  comes with `/compact`.
+- **No tool-result pruning** before a summary: that is step E.
+- **Images:** Karaka's models write none, so dsh's refusal of image
+  output has nothing to refuse.
+
+### Tests
+
+- **Config, 11**, from "compact configuration and defaults" (`:309-576`):
+  defaults, the summary cap from the headroom, a zero cap refused,
+  threshold and retention overrides, model policies scaled per model,
+  the headroom reserved in five windows, headroom and retention that
+  exhaust the budget, a reservation that leaves none, the summarizer pair,
+  and 37 invalid configs, each with dsh's exact message.
+- **Engine, 33:**
+  - pressure and retention (`:578-943`): no routed request, an unlisted
+    model with a window, a route switch, the header's reservation, the
+    route's default limit, a window needed only for pressure, an overflow
+    declined over one tool pair, below and above the threshold, a system
+    prompt kept at node 0, only a system prompt before the tail, the
+    header's tools priced, nothing to compact under heavy tools, bounded
+    retries, a cut rounded to keep tool pairs, a stale measurement
+    refused, the only tool pair kept;
+  - the transaction (`:1025-1322`): a framed, replayable checkpoint with
+    its exact sources, price and summary event; the system prompt and
+    tools replayed; no system prompt for an empty one or none; the
+    session refusing a range over the system prompt; missing, reversed
+    and unbalanced ends; an open turn and no open bracket required; a
+    failed summary recorded; a recovering summary-error listener; a
+    log-only change tolerated and a surface change refused; a summary no
+    smaller than its span refused; a summarizer of one's own with no
+    conversation model; and an open bracket before a later end-seed
+    (`manual-compaction.spec.ts:448-478`);
+  - the summarizer (`:1386-1673`): the prefix replayed with the
+    instruction last, for no, an empty and a real system prompt; the
+    configured target and cap, only text kept; the routed model's policy;
+    the agent's target, or a clear failure; a failed, cut-off or textless
+    answer; a cancel that ends the summary and closes the bracket.
+- **Plugin, 1:** the runtime provides the engine port.
+- Not ported, each for a reason given in the test file: the cancel
+  forwarded to the model-info lookup; the header over the agent's
+  options; the meter and `compactRegion` spies; non-`Error` failures,
+  frozen messages, the `llm/stream` re-route and image output; the
+  pruner's cases (step E); and everything automatic, for D2.
+- The workspace: 1654 passed and 1 ignored.
+
+### A live check
+
+None for D1: nothing calls the engine on its own yet. D2's check is a
+real DeepSeek chat that crosses a deliberately low threshold, compacts,
+and still recalls an early fact through the summary.

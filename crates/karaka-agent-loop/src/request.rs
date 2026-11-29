@@ -203,7 +203,7 @@ impl Inner {
 
 /// dsh's name for an effort level, as its adapters write `reasoningEffort`:
 /// `low`, `medium`, `high`, `xhigh` and `max`.
-fn effort_name(effort: Effort) -> &'static str {
+pub(crate) fn effort_name(effort: Effort) -> &'static str {
     match effort {
         Effort::Low => "low",
         Effort::Medium => "medium",

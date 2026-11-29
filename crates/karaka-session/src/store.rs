@@ -256,6 +256,11 @@ impl Session {
         self.lock().history()
     }
 
+    /// See [`SessionLog::history_of`].
+    pub fn history_of(&self, nodes: &[Seq]) -> History {
+        self.lock().history_of(nodes)
+    }
+
     /// See [`SessionLog::messages`].
     pub fn messages(&self) -> Vec<Message> {
         self.lock().messages()

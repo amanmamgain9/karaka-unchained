@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after compaction step C, model capacity.
+Last updated 2026-11-29, after compaction step D1, the basic engine.
 
 ## Needs you
 
@@ -118,6 +118,16 @@ Last updated 2026-11-29, after compaction step C, model capacity.
   nothing ends that line. In a terminal, the Enter key does. The terminal
   answerer should end the line itself when stdin isn't a terminal. (The
   ask_user_question tool)
+
+### Tests
+
+- **`serve_listens_until_sigterm` failed once.** In one full workspace
+  run during model capacity it failed at the SIGTERM shutdown's checks
+  (`karaka/tests/cli.rs`, the child's status or its last stderr line);
+  it passed alone, in three runs of the CLI tests, and in every full run
+  since, here and in the coordinator's. Likely timing under load; if it
+  recurs, capture the child's stderr in the assertion message.
+  (Compaction, step C)
 
 ## Waiting on missing infrastructure
 
@@ -434,19 +444,33 @@ Last updated 2026-11-29, after compaction step C, model capacity.
   `fs/edit-intent` and `fs/observed` events. Until then nothing calls
   the skill provider's `observe_host_mutation`, which dsh calls on
   `fs/observed` after a model's write or edit. (Filesystem; Skills, step B)
-- **Compaction, steps D and E.** The token meter (step A), the
-  `karaka-compaction` seam (step B) and model capacity (step C) are in.
-  Still to come:
-  - D, `karaka-compaction-basic`: its config, region selection, the
-    summarizer, automatic compaction on pre-step and on a context
-    overflow, and its row, which also mounts the seam's
-    `CompactionHooksPlugin`;
-  - E, `compaction-tool-result-pruner`.
+- **Compaction, steps D2 and E.** The token meter (step A), the
+  `karaka-compaction` seam (step B), model capacity (step C) and
+  `karaka-compaction-basic`'s engine (step D1: config, region selection,
+  the summarizer, `compact_region` and `compact_if_needed`) are in. Still
+  to come:
+  - D2, the automatic triggers: pressure on `agent/pre-step`, overflow
+    recovery on the request-error hook with its retry count reset on
+    `assistant/message` and on idle, dsh's warnings, and the binary's
+    row, mounting `CompactionHooksPlugin` and compaction-basic with a
+    `KARAKA_PLUGINS` config; then the live check;
+  - E, `compaction-tool-result-pruner`, which compaction-basic runs first
+    on pressure and on an overflow.
 
   `/compact` (`command-compact`) waits on a commands layer and an agent's
   `runMaintenance`, and so does the engine's `compactNow`, which the seam
-  leaves out. Image offload waits on image content, which Karaka's
-  providers don't carry. (Compaction, steps A and B)
+  leaves out, and with it compaction-basic's manual transaction: a
+  bracket of its own outside any turn, a selected-span stability check,
+  and the durability flush. Image offload waits on image content, which
+  Karaka's providers don't carry. (Compaction, steps A, B and D1)
+- **Compaction prices where the agent routes, not the latest header.**
+  dsh takes the compaction target, the one its policy and window are
+  looked up for, from the latest `request/header`, which names the route.
+  Karaka's header names the provider, so compaction asks the agent
+  (`Agent::request_target`). The two differ only when the selection
+  changed since the last request. The summary call also carries none of
+  dsh's `sessionId`, `toolHistory` or `purpose: compaction`, which
+  Karaka's `Request` has no field for. (Compaction, step D1)
 - **Model info is two numbers.** A route states a model's context window
   and default output limit. dsh's model info also names the model and
   carries its input modalities, its reasoning levels and default effort,

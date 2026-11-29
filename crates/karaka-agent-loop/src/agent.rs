@@ -216,6 +216,16 @@ impl Agent for LoopAgent {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(selection);
     }
 
+    /// The selection, or the loop's own route and model.
+    fn request_target(&self) -> Option<karaka_agent::ModelSelection> {
+        let (provider, model, effort) = self.inner.selected();
+        Some(karaka_agent::ModelSelection {
+            provider,
+            model,
+            reasoning_effort: effort.map(|effort| crate::request::effort_name(effort).to_owned()),
+        })
+    }
+
     fn model_selection(&self) -> Option<karaka_agent::ModelSelection> {
         self.inner
             .selection
