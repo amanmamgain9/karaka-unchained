@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures_core::Stream;
 
-use crate::{Block, BlockAssembler, Message, RetryPolicy};
+use crate::{Block, BlockAssembler, Message, ModelInfo, ModelInfoError, RetryPolicy};
 
 /// What a model provider implements.
 ///
@@ -54,6 +54,23 @@ pub trait Model: Send + Sync {
     /// config sets no policy gets dsh's default, which this method returns.
     fn retry_policy(&self) -> RetryPolicy {
         RetryPolicy::default()
+    }
+
+    /// What this provider knows about `model`: its context window, and the
+    /// output limit it sends when a request names none. (dsh: each
+    /// adapter's `resolveModel`.)
+    ///
+    /// A provider that knows nothing says nothing, as dsh's base adapter
+    /// does: that is the default. Callers check the answer with
+    /// [`resolve_model_info`](crate::resolve_model_info).
+    ///
+    /// # Errors
+    ///
+    /// A provider that serves only the models it knows refuses the rest,
+    /// as pi-ai's routes do with [`UNKNOWN_MODEL`](crate::UNKNOWN_MODEL).
+    fn model_info(&self, model: &str) -> Result<ModelInfo, ModelInfoError> {
+        let _ = model;
+        Ok(ModelInfo::default())
     }
 }
 

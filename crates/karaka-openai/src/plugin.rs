@@ -5,7 +5,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
-use karaka_model::{Effort, ModelRegistry, RetryPolicyConfig};
+use karaka_model::{
+    Effort, ModelEntry, ModelRegistry, RegistryError, RetryPolicyConfig, RouteModels,
+};
 use serde::Deserialize;
 
 use crate::{MaxTokensField, OpenAiModel};
@@ -48,6 +50,19 @@ pub struct OpenAiConfig {
     /// five retries of transient failures.
     #[serde(default)]
     pub retry_policy: Option<RetryPolicyConfig>,
+    /// The models the server serves, each with its window and output limit
+    /// if pi-ai's catalog has them wrong or not at all. Unset serves pi-ai's
+    /// catalog for a route named `openai`, `anthropic` or `deepseek`; a
+    /// route of another name must list its models. A model the route
+    /// doesn't serve is refused, as dsh's `llm-pi-ai` refuses it
+    /// (`catalog.ts:857-986`).
+    #[serde(default)]
+    pub models: Vec<ModelEntry>,
+    /// The window for a listed model that the catalog doesn't size: 262,144
+    /// unless set, pi-ai's guess. (dsh: `defaultContextWindow`,
+    /// `llm-pi-ai/src/config.ts:128-133`.)
+    #[serde(default)]
+    pub default_context_window: Option<u64>,
 }
 
 /// Leaves out the API key, so a config can be logged safely.
@@ -61,6 +76,8 @@ impl fmt::Debug for OpenAiConfig {
             .field("thinking", &self.thinking)
             .field("max_tokens_field", &self.max_tokens_field)
             .field("retry_policy", &self.retry_policy)
+            .field("models", &self.models)
+            .field("default_context_window", &self.default_context_window)
             .field(
                 "system_messages_in_history",
                 &self.system_messages_in_history,
@@ -101,8 +118,18 @@ impl Plugin for OpenAiPlugin {
         if self.config.base_url.trim().is_empty() {
             return Err("the OpenAI-compatible base URL is empty".into());
         }
+        // The registry would refuse it too, but the route also picks the
+        // catalog, which would refuse it first, in words about models.
+        if self.config.route.trim().is_empty() {
+            return Err(RegistryError::EmptyRoute.into());
+        }
 
-        let mut model = OpenAiModel::new(self.config.base_url.clone());
+        let models = RouteModels::resolve(
+            &self.config.route,
+            &self.config.models,
+            self.config.default_context_window,
+        )?;
+        let mut model = OpenAiModel::new(self.config.base_url.clone()).with_route_models(models);
         if let Some(key) = &self.config.api_key {
             model = model.with_api_key(key.clone());
         }
@@ -194,6 +221,8 @@ mod tests {
             max_tokens_field: MaxTokensField::MaxTokens,
             system_messages_in_history: false,
             retry_policy: None,
+            models: Vec::new(),
+            default_context_window: None,
         };
         assert!(!format!("{config:?}").contains("sk-secret"));
     }

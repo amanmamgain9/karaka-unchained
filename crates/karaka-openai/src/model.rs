@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::stream::unfold;
 use karaka_model::{
-    Effort, ErrorKind, Event, EventStream, Model, ModelError, Request, RetryPolicy,
-    parse_retry_after,
+    Effort, ErrorKind, Event, EventStream, Model, ModelError, ModelInfo, ModelInfoError, Request,
+    RetryPolicy, RouteModels, parse_retry_after,
 };
 use karaka_sse::Sse;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
@@ -46,6 +46,9 @@ pub struct OpenAiModel {
     /// `None` for a local server that needs no key.
     api_key: Option<String>,
     settings: Settings,
+    /// The models the server's route serves, with their windows. `None`
+    /// says nothing about any model, as dsh's base adapter says nothing.
+    models: Option<RouteModels>,
     /// dsh's default unless set.
     retry_policy: RetryPolicy,
 }
@@ -68,8 +71,17 @@ impl OpenAiModel {
             endpoint: endpoint(&base_url.into()),
             api_key: None,
             settings: Settings::default(),
+            models: None,
             retry_policy: RetryPolicy::default(),
         }
+    }
+
+    /// Serves only the models `models` lists, with the windows and output
+    /// limits it gives them, as a dsh `llm-pi-ai` route does. Without it
+    /// the model says nothing about its models and serves any of them.
+    pub fn with_route_models(mut self, models: RouteModels) -> Self {
+        self.models = Some(models);
+        self
     }
 
     /// Sets how failed requests should be retried. dsh's default unless
@@ -167,7 +179,27 @@ impl Model for OpenAiModel {
         self.retry_policy.clone()
     }
 
-    fn stream(&self, request: Request) -> EventStream {
+    /// What the route's models say about `model`. (dsh: `llm-pi-ai`'s
+    /// `modelInfo`, `adapter.ts:325-341`.)
+    ///
+    /// # Errors
+    ///
+    /// A model the route doesn't serve (`UNKNOWN_MODEL`).
+    fn model_info(&self, model: &str) -> Result<ModelInfo, ModelInfoError> {
+        match &self.models {
+            Some(models) => models.model_info(model),
+            None => Ok(ModelInfo::default()),
+        }
+    }
+
+    fn stream(&self, mut request: Request) -> EventStream {
+        // A listed model's own limit, for a request that names none.
+        if request.max_tokens.is_none() {
+            request.max_tokens = self
+                .models
+                .as_ref()
+                .and_then(|models| models.max_tokens(&request.model));
+        }
         // The body is written out now, while `request` is still here to
         // borrow. The stream then owns plain bytes, so it can be `'static`.
         // A request builder only describes the request; nothing goes out

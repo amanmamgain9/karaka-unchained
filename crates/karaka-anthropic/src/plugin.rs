@@ -5,10 +5,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
-use karaka_model::{Effort, ModelRegistry, RetryPolicyConfig};
+use karaka_model::{
+    Effort, ModelEntry, ModelRegistry, RegistryError, RetryPolicyConfig, RouteModels,
+};
 use serde::Deserialize;
 
-use crate::{AnthropicModel, CacheMode, DeepSeekThinking, Profile, ThinkingDisplay, deepseek};
+use crate::{
+    AnthropicModel, CacheMode, DeepSeekModels, DeepSeekThinking, Profile, ThinkingDisplay, deepseek,
+};
 
 /// How the plugin reaches Anthropic, or DeepSeek.
 ///
@@ -68,6 +72,22 @@ pub struct AnthropicConfig {
     /// five retries of transient failures.
     #[serde(default)]
     pub retry_policy: Option<RetryPolicyConfig>,
+    /// The models the route serves, each with its window and output limit
+    /// if the catalog's are wrong or missing.
+    ///
+    /// Anthropic: unset serves pi-ai's catalog for a route named
+    /// `anthropic`, and a route of another name must list its models; a
+    /// model the route doesn't serve is refused, as dsh's `llm-pi-ai` does
+    /// (`catalog.ts:857-986`). DeepSeek: unset keeps dsh's catalog, and a
+    /// model it doesn't list is still served, at the default window
+    /// (`llm-deepseek/src/config.ts:123-190`).
+    #[serde(default)]
+    pub models: Option<Vec<ModelEntry>>,
+    /// The window for a model that nothing else sizes: 262,144 for
+    /// Anthropic, as pi-ai's routes have, and 1,000,000 for DeepSeek.
+    /// (dsh: each adapter's `defaultContextWindow`.)
+    #[serde(default)]
+    pub default_context_window: Option<u64>,
 }
 
 /// The route when the config doesn't name one.
@@ -88,6 +108,8 @@ impl fmt::Debug for AnthropicConfig {
             .field("profile", &self.profile)
             .field("thinking", &self.thinking)
             .field("retry_policy", &self.retry_policy)
+            .field("models", &self.models)
+            .field("default_context_window", &self.default_context_window)
             .finish_non_exhaustive()
     }
 }
@@ -124,7 +146,12 @@ impl AnthropicPlugin {
             );
         }
 
-        let mut model = AnthropicModel::new(config.api_key.clone());
+        let models = RouteModels::resolve(
+            &config.route,
+            config.models.as_deref().unwrap_or_default(),
+            config.default_context_window,
+        )?;
+        let mut model = AnthropicModel::new(config.api_key.clone()).with_route_models(models);
         if let Some(url) = &config.base_url {
             model = model.with_base_url(url.clone());
         }
@@ -173,7 +200,10 @@ impl AnthropicPlugin {
             }
         }
 
-        let mut model = AnthropicModel::deepseek(config.api_key.clone());
+        let models =
+            DeepSeekModels::resolve(config.models.as_deref(), config.default_context_window)?;
+        let mut model =
+            AnthropicModel::deepseek(config.api_key.clone()).with_deepseek_models(models);
         if let Some(url) = &config.base_url {
             check_base_url(url)?;
             model = model.with_base_url(url.clone());
@@ -219,6 +249,11 @@ impl Plugin for AnthropicPlugin {
     }
 
     async fn setup(&self, ctx: &mut PluginContext<'_>) -> Result<(), BoxError> {
+        // The registry would refuse it too, but the route also picks the
+        // catalog, which would refuse it first, in words about models.
+        if self.config.route.trim().is_empty() {
+            return Err(RegistryError::EmptyRoute.into());
+        }
         let model = match self.config.profile {
             Profile::Anthropic => self.anthropic()?,
             Profile::DeepSeek => self.deepseek()?,
@@ -306,6 +341,8 @@ mod tests {
             profile: Profile::Anthropic,
             thinking: None,
             retry_policy: None,
+            models: None,
+            default_context_window: None,
         };
         assert!(!format!("{config:?}").contains("sk-secret"));
     }

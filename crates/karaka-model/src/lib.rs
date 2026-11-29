@@ -6,6 +6,8 @@
 //! Nothing outside a provider crate ever sees that format.
 
 mod assembler;
+mod catalog;
+mod info;
 mod message;
 mod model;
 mod plugin;
@@ -15,6 +17,11 @@ mod retry_after;
 mod wording;
 
 pub use assembler::BlockAssembler;
+pub use catalog::{DEFAULT_CONTEXT_WINDOW, ModelEntry, RouteModels, installed_catalog};
+pub use info::{
+    INVALID_MODEL_CONTEXT, INVALID_MODEL_MAX_TOKENS, ModelInfo, ModelInfoError, NO_ADAPTER,
+    UNKNOWN_MODEL, resolve_model_info,
+};
 pub use message::{Block, Message, Origin, Replay, Role, ToolCall, ToolResult};
 pub use model::{
     BlockType, Effort, ErrorKind, Event, EventStream, FinishReason, Model, ModelError, Refusal,

@@ -194,10 +194,21 @@ impl RequestHeader {
     /// The canonical header for a request with `config` and `tools`, as the
     /// loop logs it. Fails only if a tool's parameters aren't JSON.
     pub fn new(config: CallConfig, tools: &[ToolSchema]) -> Result<Self, serde_json::Error> {
+        Self::prepared(config, AdapterDefaults::default(), tools)
+    }
+
+    /// As [`new`](Self::new), with `defaults` marking the fields the route
+    /// filled in, as dsh's header carries a prepared call's
+    /// `adapterDefaults` (`agent.ts:625-630`).
+    pub fn prepared(
+        config: CallConfig,
+        defaults: AdapterDefaults,
+        tools: &[ToolSchema],
+    ) -> Result<Self, serde_json::Error> {
         let tools = tools.iter().map(tool_json).collect::<Result<Vec<_>, _>>()?;
         Ok(canonical_header(&Self {
             config,
-            adapter_defaults: None,
+            adapter_defaults: Some(defaults),
             tools: Some(tools),
             extra: Extra::new(),
         }))

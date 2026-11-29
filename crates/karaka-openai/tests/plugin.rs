@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use karaka_kernel::{BoxError, DynPlugin, Plugin, PluginContext, PortId, Runtime, StartError};
 use karaka_model::{
-    Effort, Message, Model, ModelRegistry, ModelsPlugin, Request, RetryPolicy, RetryPolicyConfig,
-    complete,
+    DEFAULT_CONTEXT_WINDOW, Effort, Message, Model, ModelEntry, ModelInfo, ModelRegistry,
+    ModelsPlugin, Request, RetryPolicy, RetryPolicyConfig, UNKNOWN_MODEL, complete,
 };
 use karaka_openai::{MaxTokensField, OpenAiConfig, OpenAiModel, OpenAiPlugin};
 use serde_json::Value;
@@ -93,7 +93,8 @@ fn answer_of(text: &str) -> String {
     ])
 }
 
-/// A config for `route` at `base_url`, with nothing else set.
+/// A config for `route` at `base_url`, serving `llama`, with nothing else
+/// set.
 fn config(route: &str, base_url: String) -> OpenAiConfig {
     OpenAiConfig {
         route: route.into(),
@@ -104,6 +105,8 @@ fn config(route: &str, base_url: String) -> OpenAiConfig {
         max_tokens_field: MaxTokensField::MaxTokens,
         system_messages_in_history: false,
         retry_policy: None,
+        models: vec![ModelEntry::new("llama")],
+        default_context_window: None,
     }
 }
 
@@ -139,6 +142,8 @@ async fn the_plugin_registers_a_model_that_answers() {
         max_tokens_field: MaxTokensField::MaxCompletionTokens,
         system_messages_in_history: false,
         retry_policy: None,
+        models: Vec::new(),
+        default_context_window: None,
     });
 
     let runtime = Runtime::start(with_registry(vec![plugin]))
@@ -203,6 +208,8 @@ async fn a_default_effort_with_thinking_off_stops_the_runtime_from_starting() {
         max_tokens_field: MaxTokensField::MaxTokens,
         system_messages_in_history: false,
         retry_policy: None,
+        models: Vec::new(),
+        default_context_window: None,
     });
 
     let Err(StartError::Failed { source, .. }) = Runtime::start(with_registry(vec![plugin])).await
@@ -347,4 +354,85 @@ async fn the_retry_policy_comes_from_the_config() {
         registry.get("local").unwrap().retry_policy(),
         RetryPolicy::default()
     );
+}
+
+/// A route with no catalog of pi-ai's lists its models, or doesn't start,
+/// as a dsh `llm-pi-ai` route (`catalog.ts:900-903`).
+#[tokio::test]
+async fn a_route_without_a_catalog_must_list_its_models() {
+    let mut unlisted = config("ollama", "http://127.0.0.1:1/v1".into());
+    unlisted.models.clear();
+    let Err(StartError::Failed { source, .. }) =
+        Runtime::start(with_registry(vec![OpenAiPlugin::new(unlisted)])).await
+    else {
+        panic!("expected the plugin to fail");
+    };
+    assert_eq!(
+        source.to_string(),
+        "llm-pi-ai: provider \"ollama\" resolves no models; the installed catalog does not describe this route, so its models must be listed in configuration"
+    );
+
+    // pi-ai's own route serves its catalog.
+    let mut openai = config("openai", "http://127.0.0.1:1/v1".into());
+    openai.models.clear();
+    let runtime = Runtime::start(with_registry(vec![OpenAiPlugin::new(openai)]))
+        .await
+        .expect("the runtime starts");
+    let registry = runtime.get::<ModelRegistry>();
+    assert_eq!(
+        registry.resolve_model_info("openai", "gpt-5").unwrap(),
+        ModelInfo {
+            context_window: Some(400_000),
+            default_max_tokens: None,
+        }
+    );
+    let unknown = registry.resolve_model_info("openai", "llama").unwrap_err();
+    assert_eq!(
+        unknown.message,
+        "pi-ai provider \"openai\" has no configured model \"llama\""
+    );
+    assert_eq!(unknown.code, UNKNOWN_MODEL);
+}
+
+/// A listed model's window and output limit, and the limit sent for a
+/// request that names none (`configuredMaxTokens`, `catalog.ts:940`).
+#[tokio::test]
+async fn a_listed_models_limit_goes_out_when_a_request_names_none() {
+    let (address, server) = serve_once(answer_of("hi")).await;
+    let mut listed = config("ollama", format!("http://{address}/v1"));
+    listed.models = vec![
+        ModelEntry {
+            id: "llama".into(),
+            context_window: None,
+            max_tokens: Some(77),
+        },
+        ModelEntry {
+            id: "qwen".into(),
+            context_window: Some(32_768),
+            max_tokens: None,
+        },
+    ];
+    let runtime = Runtime::start(with_registry(vec![OpenAiPlugin::new(listed)]))
+        .await
+        .expect("the runtime starts");
+    let registry = runtime.get::<ModelRegistry>();
+    assert_eq!(
+        registry.resolve_model_info("ollama", "llama").unwrap(),
+        ModelInfo {
+            context_window: Some(DEFAULT_CONTEXT_WINDOW),
+            default_max_tokens: Some(77),
+        }
+    );
+    assert_eq!(
+        registry.resolve_model_info("ollama", "qwen").unwrap(),
+        ModelInfo {
+            context_window: Some(32_768),
+            default_max_tokens: None,
+        }
+    );
+    assert_eq!(ask(&registry, "ollama", "llama").await, "hi");
+    let sent = server.await.expect("the server ran");
+    let (_, body) = sent.split_once("\r\n\r\n").expect("headers, then a body");
+    let body: Value = serde_json::from_str(body).expect("the body is JSON");
+    assert_eq!(body["max_tokens"], 77);
 }

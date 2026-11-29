@@ -6613,3 +6613,164 @@ row does.
 
 None this step. The seam has no engine and makes no model call; the
 check comes with step D.
+
+## Compaction, step C: model capacity
+
+compaction-basic sizes everything by the route's context window and
+reserves the route's output limit (`compaction-basic/src/index.ts:304`,
+through `llm.resolveModelInfo`). Karaka's routes stated neither, and the
+loop logged `request/context` with no window. This step ports where dsh's
+adapters get the two numbers, what they say about a model they don't
+know, and how the loop records both.
+
+### What was ported
+
+- **The seam** (`karaka-model`, `info.rs`, from `LlmResolvedModelInfo`,
+  `llm/src/types.ts:428-439`, and `normalizeModelInfo`,
+  `llm/src/index.ts:774-836`):
+  - `ModelInfo { context_window, default_max_tokens }`, each `None` when
+    the route doesn't say;
+  - `Model::model_info(model)`, which says nothing unless a provider
+    overrides it, as dsh's base adapter says nothing;
+  - `resolve_model_info`, which refuses a window or limit of 0 in dsh's
+    words (`INVALID_MODEL_CONTEXT`, `INVALID_MODEL_MAX_TOKENS`);
+  - `ModelRegistry::resolve_model_info(route, model)`, dsh's
+    `resolveModelInfo`, with `no adapter registered for provider "x"`
+    (`NO_ADAPTER`) for an empty route. compaction-basic will call it.
+- **pi-ai's routes** (`karaka-model`, `catalog.rs`, from
+  `resolveRouteModels`, `llm-pi-ai/src/catalog.ts:857-986`, and `modelOf`
+  and `modelInfo`, `adapter.ts:272-341`). Karaka's Anthropic profile and
+  its OpenAI-compatible provider play pi-ai's part, so both use
+  `RouteModels`:
+  - a route serves the models its config lists, or, when it lists none,
+    the catalog pi-ai installs under the route's name;
+  - a listed model's window is its own, else the installed catalog's for
+    that id, else the route's default (262,144 unless set, pi-ai's guess,
+    `config.ts:65`);
+  - only a `max_tokens` a listed model sets is a request default
+    (`configuredMaxTokens`); the catalog's limit stays out of requests;
+  - a route with no models is refused at setup, and a model it doesn't
+    serve is refused when asked: `pi-ai provider "x" has no configured
+    model "y"` (`UNKNOWN_MODEL`). The setup errors keep dsh's words.
+  - The installed catalog is pi-ai 1.1.0's, the version dsh v4 locks
+    (`pnpm-workspace.yaml:67`, with its patch, `pnpm-lock.yaml:13`),
+    copied for three routes: `anthropic` (17 chat models), `openai` (44)
+    and `deepseek` (2). Only the window is kept.
+- **DeepSeek's profile** (`karaka-anthropic`, `deepseek_models.rs`, from
+  `llm-deepseek`'s `models.ts`, `model-info.ts:61-100` and the checks in
+  `config.ts:123-190`): dsh's catalog, `deepseek-flash` and
+  `deepseek-v4-pro` at 1,000,000. Any model is served; one the catalog
+  doesn't list gets the default window, 1,000,000 unless set. Every
+  model has a default limit: its listed one, else the profile's, 256,000
+  unless set. A `models` list replaces the catalog, as dsh's does.
+- **The provider configs.** `AnthropicConfig` gains `models` and
+  `default_context_window` for both profiles; `OpenAiConfig` gains the
+  same. Each provider sends a listed model's own limit when a request
+  names none.
+- **The loop** (`request.rs` and `turn.rs`, from `prepareRequest` and
+  `buildRequest`, `agent.ts:564-684`, and `resolveCallWithInfo`,
+  `llm/src/index.ts:906-944`):
+  - Each attempt asks the route about its model first, before the step's
+    input is admitted. A model the route refuses ends the turn with its
+    message and code, and nothing else is logged, as dsh's
+    `prepareRequest` throws before admission (`agent.ts:410`).
+  - With no output limit in the loop's config, the route's default is
+    sent, and the header records it with `adapterDefaults: { maxTokens:
+    true }`. A configured limit is sent as it is, unmarked.
+  - `request/context` carries the route's window, and is logged again
+    when it changes, including to none.
+- **Model selection** (`resolve_call_config`, `karaka-agent-default-model`)
+  now checks the exact model through the registry before the effort, as
+  dsh's `resolveCallConfig` does (`llm/src/index.ts:894-905`). A model
+  the route doesn't serve is refused with the route's message and code.
+- **The token meter's `contextPressure`** reads the window from
+  `request/context`, as before; it now has one.
+- **The env setup.** `KARAKA_PROVIDER=openai` lists `KARAKA_MODEL` as its
+  route's one model, since that setup names the one model the server
+  runs. pi-ai's catalog sizes it when it knows the id; otherwise it gets
+  262,144.
+
+### Where it differs from dsh
+
+- **Two numbers only.** dsh's model info also names the model and
+  carries its input modalities, reasoning levels and default effort, and
+  how it takes a changed system prompt or tool list. Karaka reads the
+  window and the default limit. So the default effort isn't recorded:
+  DeepSeek's profile sends `high` and the header says nothing, where
+  dsh's header says `reasoningEffort: "high"` with `adapterDefaults:
+  { reasoningEffort: true }`. `systemPromptUpdate` stays `in-history` for
+  every model, where dsh writes it only for a model that declares it
+  (`deepseek-flash` does, `deepseek-v4-pro` doesn't). (Open ends.)
+- **Three of pi-ai's catalogs.** A route named after another pi-ai
+  provider, such as `groq`, has to list its models here, where dsh would
+  serve pi-ai's catalog for it. Of a model entry, only `id`,
+  `context_window` and `max_tokens` are read: not `name`, `api`,
+  `baseURL`, `input`, reasoning or `compat`, and not `modelOverrides`.
+- **Anthropic's `default_max_tokens` counts as the route's default.**
+  pi-ai has no route-level request cap, only per-model ones. Karaka's
+  Anthropic profile has one, and sends it, so the loop records it as the
+  route's when it is set. Unset, the profile's own fallback (64,000) is
+  sent, as before, and the header names none, as pi-ai's sizing of a
+  request stays out of dsh's.
+- **A behaviour change on renamed Anthropic routes.** An Anthropic route
+  not named `anthropic` now has to list its models, and a model outside
+  pi-ai 1.1.0's catalog is refused; both are dsh's rules. The DeepSeek
+  profile serves any model under any route name, as `llm-deepseek` does.
+- **Synchronous, with no cancel.** dsh's `resolveModel` is async and takes
+  a signal, because DeepSeek's adapter may connect first. Karaka's facts
+  are fixed at setup, so asking is a lookup.
+- **No one-registration binding.** dsh's `prepareCall` keeps the model
+  facts and the dispatch on one adapter registration, so a reload can't
+  mix two. Karaka's routes never change once registered.
+- **A route with no model** still fails after the step's input, with no
+  header or context, as before. dsh's `prepareRequest` lets `NO_ADAPTER`
+  through too, but logs both before dispatch fails (step two's
+  departure).
+
+### Tests
+
+- **karaka-model, 3 unit:** a route with no list serves its installed
+  catalog and refuses other models; a listed model is sized by its entry,
+  then the catalog, then the route, and a list replaces the catalog; a
+  route that can't serve is refused in dsh's words.
+- **karaka-anthropic, 3 unit and 2 integration:** DeepSeek's catalog
+  sizes every model and states every limit, a listed catalog replaces
+  dsh's, a bad catalog is refused in dsh's words; the Anthropic profile
+  serves pi-ai's catalog (the configured limit as the default, none when
+  unset, another route refused without a list); the DeepSeek profile
+  states every model's window and limit through the plugin. The route-name
+  test now lists its model.
+- **karaka-openai, 2 integration:** a route without a catalog must list
+  its models while `openai` serves pi-ai's; a listed model's window and
+  limit, and the limit sent on the wire. The test helper lists one model.
+- **karaka-agent-loop, 7**, from `request-reconstruction.spec.ts`:
+  - an adapter-owned limit is logged before dispatch, in v4's JSON (268);
+  - the default is materialized again after a model switch (286);
+  - an explicit cap is kept across a switch, unmarked (319);
+  - the window is recorded once while the route is unchanged, log-only
+    (922);
+  - a new window, or none, is recorded when the model changes (941, 974);
+  - a model the route refuses ends the turn before its input;
+  - a window of 0 is refused.
+- **karaka-agent-default-model, 1:** a model the route doesn't serve is
+  refused before its effort is looked at.
+- **karaka CLI, 1:** a stored DeepSeek `ask` records the window and the
+  marked default limit, and sends the limit.
+- Not ported: the HMR and blocked-lookup cases (`:350`, `:401`), and the
+  `llm/stream` short-circuit (`:469`), which have no Karaka counterpart.
+- The workspace: 1609 passed and 1 ignored.
+
+### A live check
+
+A real DeepSeek `ask`, stored, then its request records read back. It
+needs `DEEPSEEK_API_KEY` in the environment:
+
+```sh
+D=$(mktemp -d) && KARAKA_PROVIDER=deepseek KARAKA_SESSIONS="$D" \
+  cargo run -q -p karaka -- ask "Say hi in three words." && \
+  find "$D" -name session.v4.jsonl.zstd -exec zstd -dcq {} \; \
+  | grep -E '"type":"request/(header|context)"' | cut -c1-300
+```
+
+The `request/context` line should read `"contextWindow":1000000`, and the
+header `"maxTokens":256000` with `"adapterDefaults":{"maxTokens":true}`.

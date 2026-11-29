@@ -11,7 +11,7 @@ use karaka_anthropic::{
 };
 use karaka_identity::{ApplicationId, ApplicationOwner, TenantId, UserId};
 use karaka_kernel::DynPlugin;
-use karaka_model::{Effort, ModelsPlugin, RetryPolicyConfig};
+use karaka_model::{Effort, ModelEntry, ModelsPlugin, RetryPolicyConfig};
 use karaka_openai::{OpenAiConfig, OpenAiPlugin};
 use karaka_webserver::WebServerConfig;
 
@@ -158,6 +158,8 @@ impl Config {
                     profile: Profile::Anthropic,
                     thinking: None,
                     retry_policy: retry_policy.clone(),
+                    models: None,
+                    default_context_window: None,
                 };
                 let model = model.unwrap_or_else(|| DEFAULT_ANTHROPIC_MODEL.to_owned());
                 (Provider::Anthropic(config), model)
@@ -193,6 +195,8 @@ impl Config {
                     profile: Profile::DeepSeek,
                     thinking,
                     retry_policy: retry_policy.clone(),
+                    models: None,
+                    default_context_window: None,
                 };
                 let model = model.unwrap_or_else(|| DEFAULT_DEEPSEEK_MODEL.to_owned());
                 (Provider::DeepSeek(config), model)
@@ -204,6 +208,11 @@ impl Config {
                      DeepSeek: https://api.deepseek.com\n  \
                      Ollama:   http://localhost:11434/v1",
                 )?;
+                // Each OpenAI-compatible server has its own models, so there
+                // is no default that would work everywhere.
+                let model = model.ok_or(
+                    "KARAKA_MODEL is not set. The openai provider has no default model, so name the one the server should run.",
+                )?;
                 let config = OpenAiConfig {
                     route,
                     base_url,
@@ -213,12 +222,13 @@ impl Config {
                     max_tokens_field: Default::default(),
                     system_messages_in_history: false,
                     retry_policy: retry_policy.clone(),
+                    // The one model this setup names is the one the route
+                    // serves, as a dsh route lists its models. pi-ai's
+                    // catalog still sizes it when it knows it; otherwise it
+                    // gets pi-ai's guess, 262,144.
+                    models: vec![ModelEntry::new(model.clone())],
+                    default_context_window: None,
                 };
-                // Each OpenAI-compatible server has its own models, so there
-                // is no default that would work everywhere.
-                let model = model.ok_or(
-                    "KARAKA_MODEL is not set. The openai provider has no default model, so name the one the server should run.",
-                )?;
                 (Provider::OpenAi(config), model)
             }
             other => {

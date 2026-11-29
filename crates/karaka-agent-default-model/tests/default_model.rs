@@ -11,7 +11,7 @@ use karaka_agent_default_model::{
     AgentDefaultModel, AgentDefaultModelPlugin, list_providers, resolve_call_config,
 };
 use karaka_kernel::Runtime;
-use karaka_model::{Model, ModelRegistry};
+use karaka_model::{Model, ModelInfo, ModelInfoError, ModelRegistry, UNKNOWN_MODEL};
 
 fn selection(provider: &str, model: &str, effort: Option<&str>) -> ModelSelection {
     ModelSelection {
@@ -74,6 +74,49 @@ fn a_call_config_needs_a_registered_provider_and_a_known_effort() {
         (
             "provider \"mock\" model \"chat\" does not support reasoning effort \"off\"",
             "UNSUPPORTED_REASONING_EFFORT"
+        )
+    );
+}
+
+/// A route that serves only the models it knows.
+struct Known;
+
+impl Model for Known {
+    fn provider(&self) -> &str {
+        "known"
+    }
+
+    fn model_info(&self, model: &str) -> Result<ModelInfo, ModelInfoError> {
+        if model == "chat" {
+            Ok(ModelInfo::default())
+        } else {
+            Err(ModelInfoError::new(
+                format!("pi-ai provider \"known\" has no configured model \"{model}\""),
+                UNKNOWN_MODEL,
+            ))
+        }
+    }
+
+    fn stream(&self, _: karaka_model::Request) -> karaka_model::EventStream {
+        unimplemented!("never called")
+    }
+}
+
+/// dsh's `resolveCallConfig` resolves the exact model first
+/// (`llm/src/index.ts:894-905`), so a model the route doesn't serve is
+/// refused, before its effort is looked at.
+#[test]
+fn a_call_config_needs_a_model_the_route_serves() {
+    let registry = ModelRegistry::new();
+    registry.register("known", Arc::new(Known)).unwrap();
+    assert!(resolve_call_config(&registry, selection("known", "chat", None)).is_ok());
+    let unknown =
+        resolve_call_config(&registry, selection("known", "other", Some("off"))).unwrap_err();
+    assert_eq!(
+        (unknown.message.as_str(), unknown.code),
+        (
+            "pi-ai provider \"known\" has no configured model \"other\"",
+            UNKNOWN_MODEL
         )
     );
 }

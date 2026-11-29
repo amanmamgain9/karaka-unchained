@@ -22,16 +22,17 @@ use karaka_agent_loop::{AgentLoopPlugin, LoopConfig};
 use karaka_kernel::Runtime;
 use karaka_model::{
     Block, BlockAssembler, Effort, ErrorKind, Event, EventStream, FinishReason, Message, Model,
-    ModelError, ModelRegistry, ModelsPlugin, Origin, Replay, Request, RetryPolicy, Role, ToolCall,
-    ToolResult, ToolSchema, Usage, stream_of,
+    ModelError, ModelInfo, ModelInfoError, ModelRegistry, ModelsPlugin, Origin, Replay, Request,
+    RetryPolicy, Role, ToolCall, ToolResult, ToolSchema, UNKNOWN_MODEL, Usage, stream_of,
 };
 use karaka_scope::{ScopeChain, ScopeKey};
 use karaka_session::{
-    CallConfig, CancelCause, ContentBlock, Entry, Extra, Failure, IN_HISTORY, InboxSplice,
-    InboxTarget, RequestContext, RequestHeader, RequestHeaderData, RequestHeaderReason, Seq,
-    SessionEvent, SessionId, SessionStore, SessionsPlugin, SpliceOutcome, SurfaceIntent, SurfaceOp,
-    TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN, Time, TimedChunk, TokenUsage, TurnEndReason,
-    UserMessage, UserSource, check_assistant_streams, chunk_event, chunk_json, expand_stream,
+    AdapterDefaults, CallConfig, CancelCause, ContentBlock, Entry, Extra, Failure, IN_HISTORY,
+    InboxSplice, InboxTarget, RequestContext, RequestHeader, RequestHeaderData,
+    RequestHeaderReason, Seq, SessionEvent, SessionId, SessionStore, SessionsPlugin, SpliceOutcome,
+    SurfaceIntent, SurfaceOp, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN, Time, TimedChunk, TokenUsage,
+    TurnEndReason, UserMessage, UserSource, check_assistant_streams, chunk_event, chunk_json,
+    expand_stream,
 };
 use karaka_session_projection::{SessionProjections, SessionProjectionsPlugin};
 use karaka_system_prompt::{
@@ -69,6 +70,9 @@ enum Reply {
 struct Scripted {
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<Request>>,
+    /// What `model_info` answers, by model; nothing for a model not here,
+    /// as dsh's mock adapter states nothing.
+    infos: Mutex<Vec<(String, Result<ModelInfo, ModelInfoError>)>>,
 }
 
 impl Scripted {
@@ -76,7 +80,15 @@ impl Scripted {
         Self {
             replies: Mutex::new(replies.into()),
             requests: Mutex::new(Vec::new()),
+            infos: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Answers `model_info` for `model` with `info` from now on.
+    fn describe(&self, model: &str, info: Result<ModelInfo, ModelInfoError>) {
+        let mut infos = self.infos.lock().unwrap();
+        infos.retain(|(known, _)| known != model);
+        infos.push((model.to_owned(), info));
     }
 
     fn requests(&self) -> Vec<Request> {
@@ -87,6 +99,15 @@ impl Scripted {
 impl Model for Scripted {
     fn provider(&self) -> &str {
         PROVIDER
+    }
+
+    fn model_info(&self, model: &str) -> Result<ModelInfo, ModelInfoError> {
+        self.infos
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(known, _)| known == model)
+            .map_or(Ok(ModelInfo::default()), |(_, info)| info.clone())
     }
 
     fn stream(&self, request: Request) -> EventStream {
@@ -3660,4 +3681,251 @@ async fn a_removed_tool_leaves_the_next_request() {
     assert!(!names(1).contains(&"gone".to_owned()));
     let requests = harness.model.requests();
     assert!(!requests[1].tools.iter().any(|tool| tool.name == "gone"));
+}
+
+/// Model capacity: the route's window and default output limit, from dsh's
+/// `request-reconstruction.spec.ts`.
+mod capacity {
+    use super::*;
+
+    /// The route's facts about `model`: a window and a default limit.
+    fn facts(context_window: Option<u64>, default_max_tokens: Option<u32>) -> ModelInfo {
+        ModelInfo {
+            context_window,
+            default_max_tokens,
+        }
+    }
+
+    fn select(harness: &Harness, model: &str) {
+        harness.agent().select_model(karaka_agent::ModelSelection {
+            provider: ROUTE.into(),
+            model: model.into(),
+            reasoning_effort: None,
+        });
+    }
+
+    fn limits(harness: &Harness) -> Vec<Option<u64>> {
+        harness
+            .headers()
+            .iter()
+            .map(|data| data.header.config.max_tokens)
+            .collect()
+    }
+
+    fn defaults(harness: &Harness) -> Vec<Option<AdapterDefaults>> {
+        harness
+            .headers()
+            .iter()
+            .map(|data| data.header.adapter_defaults)
+            .collect()
+    }
+
+    fn sent(harness: &Harness) -> Vec<Option<u32>> {
+        harness
+            .model
+            .requests()
+            .iter()
+            .map(|request| request.max_tokens)
+            .collect()
+    }
+
+    const MARKED: Option<AdapterDefaults> = Some(AdapterDefaults {
+        reasoning_effort: false,
+        max_tokens: true,
+    });
+
+    /// dsh: "logs an adapter-owned maxTokens default before dispatch"
+    /// (`request-reconstruction.spec.ts:268`).
+    #[tokio::test]
+    async fn an_adapter_owned_max_tokens_default_is_logged_before_dispatch() {
+        let harness = Harness::new(vec![text("bounded")]).await;
+        harness
+            .model
+            .describe(MODEL, Ok(facts(None, Some(256_000))));
+        harness.say("use the adapter output limit").await;
+
+        assert_eq!(sent(&harness), [Some(256_000)]);
+        assert_eq!(limits(&harness), [Some(256_000)]);
+        assert_eq!(defaults(&harness), [MARKED]);
+        let header = harness
+            .events()
+            .into_iter()
+            .find(|entry| matches!(entry.event, SessionEvent::RequestHeader(_)))
+            .unwrap();
+        let json = serde_json::to_value(&header).unwrap();
+        assert_eq!(json["data"]["header"]["config"]["maxTokens"], 256_000);
+        assert_eq!(
+            json["data"]["header"]["adapterDefaults"],
+            json!({ "maxTokens": true })
+        );
+    }
+
+    /// dsh: "rematerializes the selected adapter maxTokens default after a
+    /// provider switch" (`request-reconstruction.spec.ts:286`). Here the
+    /// switch is to another model on the route, whose default differs.
+    #[tokio::test]
+    async fn the_default_is_materialized_again_after_a_switch() {
+        let harness = Harness::new(vec![text("first"), text("second")]).await;
+        harness
+            .model
+            .describe(MODEL, Ok(facts(None, Some(256_000))));
+        harness
+            .model
+            .describe("other-model", Ok(facts(None, Some(8_192))));
+        harness.say("first").await;
+        select(&harness, "other-model");
+        harness.say("second").await;
+
+        assert_eq!(sent(&harness), [Some(256_000), Some(8_192)]);
+        assert_eq!(limits(&harness), [Some(256_000), Some(8_192)]);
+        assert_eq!(defaults(&harness), [MARKED, MARKED]);
+    }
+
+    /// dsh: "preserves an explicit agent maxTokens cap across a provider
+    /// switch" (`request-reconstruction.spec.ts:319`).
+    #[tokio::test]
+    async fn an_explicit_cap_is_kept_across_a_switch() {
+        let mut capped = LoopConfig::new(ROUTE, MODEL);
+        capped.max_tokens = Some(4_096);
+        let harness = Harness::with(vec![text("first"), text("second")], capped, Vec::new()).await;
+        harness
+            .model
+            .describe(MODEL, Ok(facts(None, Some(256_000))));
+        harness
+            .model
+            .describe("other-model", Ok(facts(None, Some(8_192))));
+        harness.say("first").await;
+        select(&harness, "other-model");
+        harness.say("second").await;
+
+        assert_eq!(sent(&harness), [Some(4_096), Some(4_096)]);
+        assert_eq!(limits(&harness), [Some(4_096), Some(4_096)]);
+        assert_eq!(defaults(&harness), [None, None]);
+    }
+
+    fn windows(harness: &Harness) -> Vec<RequestContext> {
+        harness.contexts()
+    }
+
+    fn sized(model: &str, window: Option<u64>) -> RequestContext {
+        RequestContext {
+            context_window: window,
+            ..context(model)
+        }
+    }
+
+    /// dsh: "records capacity once and skips it while the route is
+    /// unchanged" (`request-reconstruction.spec.ts:922`).
+    #[tokio::test]
+    async fn the_window_is_recorded_once_while_the_route_is_unchanged() {
+        let harness = Harness::new(vec![text("a"), text("b")]).await;
+        harness
+            .model
+            .describe(MODEL, Ok(facts(Some(128_000), None)));
+        harness.say("first").await;
+        harness.say("second").await;
+
+        assert_eq!(windows(&harness), [sized(MODEL, Some(128_000))]);
+        let record = harness
+            .events()
+            .into_iter()
+            .find(|entry| matches!(entry.event, SessionEvent::RequestContext(_)))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&record).unwrap()["data"],
+            json!({
+                "provider": PROVIDER,
+                "model": MODEL,
+                "contextWindow": 128_000,
+                "systemPromptUpdate": "in-history",
+            })
+        );
+        // Log-only: never on the surface, so never in a request.
+        let session = harness.sessions.get(&id()).unwrap();
+        assert!(!session.surface_nodes().contains(&record.seq));
+    }
+
+    /// dsh: "records a second capacity when the route changes mid-session"
+    /// and "clears a previous capacity when the next route advertises
+    /// none" (`request-reconstruction.spec.ts:941` and `974`).
+    #[tokio::test]
+    async fn a_new_window_or_none_is_recorded_when_the_model_changes() {
+        let harness = Harness::with(
+            vec![text("a"), text("b"), text("c")],
+            LoopConfig::new(ROUTE, "small"),
+            Vec::new(),
+        )
+        .await;
+        harness
+            .model
+            .describe("small", Ok(facts(Some(64_000), None)));
+        harness
+            .model
+            .describe("large", Ok(facts(Some(256_000), None)));
+        harness.say("first").await;
+        select(&harness, "large");
+        harness.say("second").await;
+        select(&harness, "unsized");
+        harness.say("third").await;
+
+        assert_eq!(
+            windows(&harness),
+            [
+                sized("small", Some(64_000)),
+                sized("large", Some(256_000)),
+                sized("unsized", None),
+            ]
+        );
+    }
+
+    /// A model the route refuses ends the turn before the step admits its
+    /// input, as dsh's `prepareRequest` throws before admission
+    /// (`agent.ts:410`): no prompt, no message, no header, no call.
+    #[tokio::test]
+    async fn a_model_the_route_refuses_ends_the_turn_before_its_input() {
+        let harness = Harness::new(Vec::new()).await;
+        harness.model.describe(
+            MODEL,
+            Err(ModelInfoError::new(
+                format!("pi-ai provider \"{ROUTE}\" has no configured model \"{MODEL}\""),
+                UNKNOWN_MODEL,
+            )),
+        );
+        harness.say("hi").await;
+
+        let endings = harness.endings();
+        let [TurnEndReason::Error(failure)] = endings.as_slice() else {
+            panic!("expected one failed turn, got {endings:?}");
+        };
+        assert_eq!(failure.code, UNKNOWN_MODEL);
+        assert_eq!(
+            failure.message,
+            format!("pi-ai provider \"{ROUTE}\" has no configured model \"{MODEL}\"")
+        );
+        assert!(harness.model.requests().is_empty());
+        assert_eq!(
+            harness.types(),
+            ["turn/start", "step/start", "step/end", "turn/end"]
+        );
+    }
+
+    /// A window of 0 is refused in dsh's words (`llm/src/index.ts:794-799`).
+    #[tokio::test]
+    async fn a_window_of_zero_is_refused() {
+        let harness = Harness::new(Vec::new()).await;
+        harness.model.describe(MODEL, Ok(facts(Some(0), None)));
+        harness.say("hi").await;
+
+        let endings = harness.endings();
+        let [TurnEndReason::Error(failure)] = endings.as_slice() else {
+            panic!("expected one failed turn, got {endings:?}");
+        };
+        assert_eq!(failure.code, "INVALID_MODEL_CONTEXT");
+        assert_eq!(
+            failure.message,
+            format!(
+                "adapter returned invalid context metadata for provider \"{ROUTE}\" model \"{MODEL}\""
+            )
+        );
+    }
 }

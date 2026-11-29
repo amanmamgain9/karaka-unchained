@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after compaction step B, the seam.
+Last updated 2026-11-29, after compaction step C, model capacity.
 
 ## Needs you
 
@@ -369,15 +369,14 @@ Last updated 2026-11-29, after compaction step B, the seam.
 - **Images in application prompts.** A prompt with an image part is
   refused (`Image attachments are unavailable`, 400), as Karaka's
   controller refuses one without an attachment store. Admitting them
-  waits on attachments, and on the model's input modalities
-  (`resolveModelInfo`), which Karaka's models don't publish. (HTTP
-  ingress, step 3)
-- **Model selection checks only what Karaka knows.** `selectModel`'s
-  `resolveCallConfig` checks that the provider is a registered route and
-  that the effort is one Karaka sends. dsh also checks the exact model,
-  rejects an effort that model lacks, and fills in its default effort;
-  Karaka's models publish no catalog to check against. (HTTP ingress,
-  step 3)
+  waits on attachments, and on the model's input modalities, which
+  Karaka's `model_info` doesn't state yet. (HTTP ingress, step 3;
+  Compaction, step C)
+- **Model selection doesn't check efforts per model.** `selectModel`'s
+  `resolveCallConfig` checks the route, the exact model, and that the
+  effort is one Karaka sends. dsh also rejects an effort that model
+  lacks, and fills in its default effort; Karaka's routes state no
+  reasoning levels. (HTTP ingress, step 3; Compaction, step C)
 - **A chat's last-used model is matched by provider name.** Karaka's
   loop writes the provider's name in `request/header`, where dsh writes
   the route, so a chat's restored `lastUsed` selection is used only when
@@ -435,12 +434,9 @@ Last updated 2026-11-29, after compaction step B, the seam.
   `fs/edit-intent` and `fs/observed` events. Until then nothing calls
   the skill provider's `observe_host_mutation`, which dsh calls on
   `fs/observed` after a model's write or edit. (Filesystem; Skills, step B)
-- **Compaction, steps C to E.** The token meter (step A) and the
-  `karaka-compaction` seam (step B) are in. Still to come:
-  - C, model capacity: each route's context window and default output
-    limit, which the loop doesn't know yet. It logs `request/context`
-    with no window. compaction-basic resolves both through dsh's
-    `llm.resolveModelInfo`;
+- **Compaction, steps D and E.** The token meter (step A), the
+  `karaka-compaction` seam (step B) and model capacity (step C) are in.
+  Still to come:
   - D, `karaka-compaction-basic`: its config, region selection, the
     summarizer, automatic compaction on pre-step and on a context
     overflow, and its row, which also mounts the seam's
@@ -451,6 +447,28 @@ Last updated 2026-11-29, after compaction step B, the seam.
   `runMaintenance`, and so does the engine's `compactNow`, which the seam
   leaves out. Image offload waits on image content, which Karaka's
   providers don't carry. (Compaction, steps A and B)
+- **Model info is two numbers.** A route states a model's context window
+  and default output limit. dsh's model info also names the model and
+  carries its input modalities, its reasoning levels and default effort,
+  and its `systemPromptUpdate` and `toolUpdate` modes. So the header
+  never records a default effort (DeepSeek's profile sends `high`
+  unrecorded, where dsh marks `adapterDefaults.reasoningEffort`), and
+  `request/context` says `in-history` for every model, where dsh says it
+  only for a model that declares it. (Compaction, step C)
+- **Three of pi-ai's catalogs.** Only the `anthropic`, `openai` and
+  `deepseek` routes' chat models from pi-ai 1.1.0 are copied, with their
+  windows. A route named after another pi-ai provider has to list its
+  models, and a listed model reads only `id`, `context_window` and
+  `max_tokens`: not pi-ai's `name`, `api`, `baseURL`, `input`, reasoning,
+  `compat` or `modelOverrides`. DeepSeek's catalog entries likewise read
+  none of dsh's names, modalities, image limits or update modes.
+  (Compaction, step C)
+- **The env setup can't list models.** `KARAKA_PROVIDER=openai` serves
+  `KARAKA_MODEL` alone, sized by pi-ai's catalog or its 262,144 guess, and
+  no variable sets a window; an `anthropic` setup whose model is outside
+  pi-ai 1.1.0's catalog is refused (`UNKNOWN_MODEL`). The provider
+  configs' `models` and `default_context_window` wait on the YAML
+  config. (Compaction, step C)
 - **The token meter prices with the heuristic alone.** dsh prices a
   route's images at its declared visual tokens and files as their handle
   text, through `llm.imageRequestPricing` and `fileRequestText`; Karaka's

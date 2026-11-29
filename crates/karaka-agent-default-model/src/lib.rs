@@ -88,31 +88,31 @@ impl std::error::Error for LlmError {}
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// Checks a selection against the registry, as dsh's `resolveCallConfig`
-/// checks it against its adapters: the provider must have a model
-/// registered, and an explicit effort must be one Karaka can send.
+/// checks it against its adapters (`llm/src/index.ts:894-944`): the
+/// provider must have a model registered, the route must serve the model,
+/// and an explicit effort must be one Karaka can send.
 ///
-/// Karaka's models publish no catalog, so the model id isn't checked and
-/// no default effort is filled in: dsh materializes the adapter's default
-/// effort into the result, and rejects an effort the exact model lacks.
+/// Karaka's routes state no reasoning levels, so no default effort is
+/// filled in: dsh materializes the adapter's default effort into the
+/// result, and rejects an effort the exact model lacks. The route's
+/// default output limit isn't filled in either; a selection carries none.
 ///
 /// # Errors
 ///
 /// In dsh's words: `no adapter registered for provider "x"` (`NO_ADAPTER`),
-/// or `provider "x" model "y" does not support reasoning effort "z"`
-/// (`UNSUPPORTED_REASONING_EFFORT`).
+/// what the route says of a model it doesn't serve, such as pi-ai's
+/// `UNKNOWN_MODEL`, or `provider "x" model "y" does not support reasoning
+/// effort "z"` (`UNSUPPORTED_REASONING_EFFORT`).
 pub fn resolve_call_config(
     registry: &ModelRegistry,
     selection: ModelSelection,
 ) -> Result<ModelSelection, LlmError> {
-    if registry.get(&selection.provider).is_none() {
-        return Err(LlmError {
-            message: format!(
-                "no adapter registered for provider \"{}\"",
-                selection.provider
-            ),
-            code: "NO_ADAPTER",
-        });
-    }
+    registry
+        .resolve_model_info(&selection.provider, &selection.model)
+        .map_err(|error| LlmError {
+            message: error.message,
+            code: error.code,
+        })?;
     if let Some(effort) = &selection.reasoning_effort
         && !EFFORTS.contains(&effort.as_str())
     {

@@ -4,7 +4,7 @@
 
 use std::error::Error;
 
-use karaka_model::ModelError;
+use karaka_model::{ModelError, ModelInfoError};
 use karaka_session::Failure;
 
 /// dsh's code for a failure that isn't a model call's (`agent.ts:381`).
@@ -47,6 +47,13 @@ pub(crate) fn no_model(route: &str) -> Failure {
         format!("no model is registered under the route \"{route}\""),
         NO_ADAPTER,
     )
+}
+
+/// The route refused to describe the model, as dsh's `prepareCall` throws
+/// an `LlmError` before the request: its message under its code, such as
+/// `UNKNOWN_MODEL`.
+pub(crate) fn model_info_failure(error: &ModelInfoError) -> Failure {
+    plain(error.message.clone(), error.code)
 }
 
 /// A request-error handler panicked. Like any other failure outside a

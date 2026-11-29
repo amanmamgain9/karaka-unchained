@@ -18,12 +18,16 @@
 
 mod decoder;
 mod deepseek;
+mod deepseek_models;
 mod model;
 mod plugin;
 mod profile;
 mod request;
 
 pub use deepseek::DeepSeekThinking;
+pub use deepseek_models::{
+    DEFAULT_CONTEXT_WINDOW as DEEPSEEK_DEFAULT_CONTEXT_WINDOW, DeepSeekModels,
+};
 pub use model::AnthropicModel;
 pub use plugin::{AnthropicConfig, AnthropicPlugin};
 pub use profile::Profile;

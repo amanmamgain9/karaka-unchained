@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
@@ -2708,6 +2708,81 @@ fn ask_stores_each_run_and_a_session_id_carries_one_on() {
     for dir in [root, work, elsewhere] {
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// The events of the session `id` stored under `root`, as v4 JSON.
+fn stored_events(root: &Path, id: &str) -> Vec<Value> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let persistence = JsonlPersistence::new(JsonlConfig::new(root)).unwrap();
+            let handle = persistence
+                .open(&karaka_session::SessionId::new(id), SessionAccess::Read)
+                .await
+                .unwrap();
+            let events = handle.read(0, None).await.unwrap();
+            handle.close().await.unwrap();
+            events
+                .iter()
+                .map(|entry| serde_json::to_value(entry).unwrap())
+                .collect()
+        })
+}
+
+// A stored DeepSeek run records the route's window in `request/context`,
+// and its default output limit in `request/header`, marked as the route's,
+// as dsh's loop logs a prepared call (`agent.ts:616-684`); the limit goes
+// out with the request.
+#[test]
+fn a_stored_deepseek_ask_records_the_routes_window_and_default_limit() {
+    let root = scratch("ask-capacity");
+    let (address, server) = serve_once(streamed(DEEPSEEK_HELLO));
+    let output = karaka(
+        &["ask", "say", "hello"],
+        &[
+            ("KARAKA_PROVIDER", "deepseek".into()),
+            ("DEEPSEEK_API_KEY", "test-key".into()),
+            ("DEEPSEEK_BASE_URL", format!("http://{address}/anthropic")),
+            ("KARAKA_SESSIONS", root.display().to_string()),
+        ],
+        "",
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let sent = server.join().expect("the server ran");
+    let (_, sent_body) = sent.split_once("\r\n\r\n").expect("headers, then a body");
+    let sent_body: Value = serde_json::from_str(sent_body).expect("the body is JSON");
+    assert_eq!(sent_body["max_tokens"], 256_000);
+
+    let ids = stored_ids(&root);
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let events = stored_events(&root, &ids[0]);
+    let of_type = |kind: &str| -> Vec<&Value> {
+        events
+            .iter()
+            .filter(|event| event["type"] == kind)
+            .collect()
+    };
+    let contexts = of_type("request/context");
+    assert_eq!(contexts.len(), 1);
+    assert_eq!(
+        contexts[0]["data"],
+        json!({
+            "provider": "deepseek",
+            "model": "deepseek-flash",
+            "contextWindow": 1_000_000,
+            "systemPromptUpdate": "in-history",
+        })
+    );
+    let headers = of_type("request/header");
+    assert_eq!(headers.len(), 1);
+    assert_eq!(headers[0]["data"]["header"]["config"]["maxTokens"], 256_000);
+    assert_eq!(
+        headers[0]["data"]["header"]["adapterDefaults"],
+        json!({ "maxTokens": true })
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 // dsh headless's other refusals, each before the model is asked.

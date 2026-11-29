@@ -2,7 +2,7 @@ use std::error::Error;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
-use crate::Model;
+use crate::{Model, ModelInfo, ModelInfoError, NO_ADAPTER, resolve_model_info};
 
 /// Every model provider in a runtime, each under its own route.
 /// (dsh: the `llm` service, with `registerAdapter` and `listProviders`.)
@@ -73,6 +73,28 @@ impl ModelRegistry {
             .iter()
             .find(|(name, _)| name == route)
             .map(|(_, model)| Arc::clone(model))
+    }
+
+    /// What the model under `route` knows about `model`, checked.
+    /// (dsh: `resolveModelInfo`, `llm/src/index.ts:756-772`.)
+    ///
+    /// # Errors
+    ///
+    /// `no adapter registered for provider "<route>"` ([`NO_ADAPTER`]) when
+    /// nothing is registered under `route`, in dsh's words; otherwise what
+    /// [`resolve_model_info`] refuses.
+    pub fn resolve_model_info(
+        &self,
+        route: &str,
+        model: &str,
+    ) -> Result<ModelInfo, ModelInfoError> {
+        let registered = self.get(route).ok_or_else(|| {
+            ModelInfoError::new(
+                format!("no adapter registered for provider \"{route}\""),
+                NO_ADAPTER,
+            )
+        })?;
+        resolve_model_info(registered.as_ref(), route, model)
     }
 
     /// Every route, in the order they were registered. (dsh: `listProviders`.)

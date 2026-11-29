@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::stream::unfold;
 use karaka_model::{
-    Effort, ErrorKind, Event, EventStream, Model, ModelError, Request, RetryPolicy,
-    parse_retry_after,
+    Effort, ErrorKind, Event, EventStream, Model, ModelError, ModelInfo, ModelInfoError, Request,
+    RetryPolicy, RouteModels, parse_retry_after,
 };
 use karaka_sse::Sse;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 use crate::decoder::{Decoder, WireError, classify};
 use crate::request::{CacheMode, Settings, ThinkingDisplay, body};
-use crate::{DeepSeekThinking, Profile, deepseek};
+use crate::{DeepSeekModels, DeepSeekThinking, Profile, deepseek};
 
 const BASE_URL: &str = "https://api.anthropic.com";
 
@@ -43,8 +43,23 @@ pub struct AnthropicModel {
     endpoint: String,
     api_key: String,
     settings: ProfileSettings,
+    /// The models the profile knows, with their windows.
+    models: Models,
+    /// The `max_tokens` a deployment set for requests that name none, as
+    /// against the profile's own fallback. Only a limit someone chose is a
+    /// request default the loop records (`ModelInfo::default_max_tokens`).
+    configured_max_tokens: Option<u32>,
     /// dsh's default unless set.
     retry_policy: RetryPolicy,
+}
+
+/// Where a profile's models come from: pi-ai's catalog for Anthropic, as
+/// dsh's `llm-pi-ai` serves an `anthropic` route, and `llm-deepseek`'s own
+/// for DeepSeek.
+#[derive(Debug)]
+enum Models {
+    PiAi(RouteModels),
+    DeepSeek(DeepSeekModels),
 }
 
 /// The settings for the profile in use. Each profile writes its own body
@@ -77,6 +92,11 @@ impl AnthropicModel {
                 thinking_display: None,
                 cache: CacheMode::default(),
             }),
+            models: Models::PiAi(
+                RouteModels::resolve(crate::request::PROVIDER, &[], None)
+                    .expect("pi-ai's catalog has models for the anthropic route"),
+            ),
+            configured_max_tokens: None,
             retry_policy: RetryPolicy::default(),
         }
     }
@@ -99,8 +119,28 @@ impl AnthropicModel {
             endpoint: deepseek::endpoint(deepseek::BASE_URL),
             api_key: api_key.into(),
             settings: ProfileSettings::DeepSeek(deepseek::Settings::default()),
+            models: Models::DeepSeek(DeepSeekModels::default()),
+            configured_max_tokens: None,
             retry_policy: RetryPolicy::default(),
         }
+    }
+
+    /// Serves the models `models` lists, with the windows it gives them.
+    /// The Anthropic profile serves pi-ai's catalog for the `anthropic`
+    /// route unless set; the DeepSeek profile ignores this.
+    pub fn with_route_models(mut self, models: RouteModels) -> Self {
+        if let Models::PiAi(current) = &mut self.models {
+            *current = models;
+        }
+        self
+    }
+
+    /// Replaces dsh's DeepSeek catalog. The Anthropic profile ignores this.
+    pub fn with_deepseek_models(mut self, models: DeepSeekModels) -> Self {
+        if let Models::DeepSeek(current) = &mut self.models {
+            *current = models;
+        }
+        self
     }
 
     /// Sets how failed requests should be retried. dsh's default unless
@@ -132,6 +172,7 @@ impl AnthropicModel {
 
     /// Changes the `max_tokens` used when a request doesn't set its own.
     pub fn with_default_max_tokens(mut self, max_tokens: u32) -> Self {
+        self.configured_max_tokens = Some(max_tokens);
         match &mut self.settings {
             ProfileSettings::Anthropic(settings) => settings.default_max_tokens = max_tokens,
             ProfileSettings::DeepSeek(settings) => settings.default_max_tokens = max_tokens,
@@ -274,7 +315,42 @@ impl Model for AnthropicModel {
         self.retry_policy.clone()
     }
 
-    fn stream(&self, request: Request) -> EventStream {
+    /// What the profile's catalog says about `model`. (dsh: `llm-pi-ai`'s
+    /// `modelInfo`, `adapter.ts:325-341`, for Anthropic; `llm-deepseek`'s,
+    /// `model-info.ts`, for DeepSeek.)
+    ///
+    /// An Anthropic model's default output limit is the one its catalog
+    /// entry lists, else the one the config set; none if neither did, and
+    /// the profile's own fallback goes unrecorded. A DeepSeek model always
+    /// has one, as in dsh.
+    ///
+    /// # Errors
+    ///
+    /// The Anthropic profile refuses a model its catalog doesn't list
+    /// (`UNKNOWN_MODEL`).
+    fn model_info(&self, model: &str) -> Result<ModelInfo, ModelInfoError> {
+        match &self.models {
+            Models::DeepSeek(models) => Ok(models.model_info(
+                model,
+                self.configured_max_tokens
+                    .unwrap_or(deepseek::DEFAULT_MAX_TOKENS),
+            )),
+            Models::PiAi(models) => {
+                let mut info = models.model_info(model)?;
+                info.default_max_tokens = info.default_max_tokens.or(self.configured_max_tokens);
+                Ok(info)
+            }
+        }
+    }
+
+    fn stream(&self, mut request: Request) -> EventStream {
+        // A listed model's own limit comes before the profile's default.
+        if request.max_tokens.is_none() {
+            request.max_tokens = match &self.models {
+                Models::PiAi(models) => models.max_tokens(&request.model),
+                Models::DeepSeek(models) => models.max_tokens(&request.model),
+            };
+        }
         // The body is written out now, while `request` is still here to
         // borrow. The stream then owns plain bytes, so it can be `'static`.
         // A request builder only describes the request; nothing goes out

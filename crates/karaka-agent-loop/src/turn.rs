@@ -71,8 +71,8 @@ use karaka_tools::ToolOutput;
 use serde_json::Value;
 
 use karaka_model::{
-    Block, BlockAssembler, ErrorKind, FinishReason, Message, Model, ModelError, Request, Response,
-    Role, ToolCall, Usage,
+    Block, BlockAssembler, ErrorKind, FinishReason, Message, Model, ModelError, ModelInfo, Request,
+    Response, Role, ToolCall, Usage, resolve_model_info,
 };
 use karaka_session::{
     AssistantAttemptData, AssistantMessage, AssistantMessageData, CancelCause, CloseCause,
@@ -85,7 +85,9 @@ use karaka_system_prompt::{
 };
 
 use crate::agent::{Cancel, Inner};
-use crate::failure::{handler_panicked, model_failure, no_model, other_failure, panicked};
+use crate::failure::{
+    handler_panicked, model_failure, model_info_failure, no_model, other_failure, panicked,
+};
 use crate::live::LiveAttempt;
 
 /// Why a step stopped before it finished.
@@ -367,6 +369,22 @@ impl Inner {
     ) -> Result<Response, Stop> {
         let tools = &assembly.tools;
         loop {
+            // The route's model, and what it says about the model, come
+            // first, before the step's input is admitted, as dsh's
+            // `prepareRequest` binds the call first (`agent.ts:410`, `564-614`):
+            // a model the route refuses ends the turn with nothing logged. A
+            // route with no model fails later, after the input, as dsh's
+            // `NO_ADAPTER` does at dispatch.
+            let (route, model_id, _) = self.selected();
+            let model = self.shared.models.get(&route);
+            let info = match &model {
+                Some(model) => resolve_model_info(model.as_ref(), &route, &model_id)
+                    .map_err(|error| Stop::Failed(model_info_failure(&error)))?,
+                None => ModelInfo::default(),
+            };
+            if let Some(cause) = cancel.cause() {
+                return Err(Stop::Aborted(cause));
+            }
             // The runtime context, read again for this attempt; the rest of
             // the assembly stays as the step accepted it (`agent.ts:411`).
             let current = self
@@ -400,21 +418,17 @@ impl Inner {
                 self.session.append(SessionEvent::user(snapshot))?;
             }
 
-            let config = &self.shared.config;
-            let (route, model_id, _) = self.selected();
-            let model = self
-                .shared
-                .models
-                .get(&route)
-                .ok_or_else(|| Stop::Failed(no_model(&route)))?;
-            let (call, effort) = self.call_config(model.provider());
+            let model = model.ok_or_else(|| Stop::Failed(no_model(&route)))?;
+            let prepared = self.call_config(model.provider(), &info);
             let History { system, messages } = self.session.history();
             let mut request = Request::new(model_id.clone(), messages);
             request.system = system;
             request.tools = tools.to_vec();
-            request.max_tokens = config.max_tokens;
-            request.effort = effort;
-            self.log_request(call, &request.tools)?;
+            // The limit the header records, the route's default included,
+            // is the one sent, as dsh sends the prepared config.
+            request.max_tokens = prepared.max_tokens;
+            request.effort = prepared.effort;
+            self.log_request(prepared, info.context_window, &request.tools)?;
             // A cancel that came before the call started leaves no attempt,
             // as in dsh, where `buildRequest` checks the signal before the
             // stream starts (`agent.ts:684`).

@@ -13,8 +13,8 @@ use karaka_anthropic::{
 };
 use karaka_kernel::{DynPlugin, Runtime, StartError};
 use karaka_model::{
-    Backoff, Effort, Message, Model, ModelRegistry, ModelsPlugin, Request, RetryPolicy,
-    RetryPolicyConfig, complete,
+    Backoff, Effort, Message, Model, ModelEntry, ModelInfo, ModelRegistry, ModelsPlugin, Request,
+    RetryPolicy, RetryPolicyConfig, UNKNOWN_MODEL, complete,
 };
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -91,7 +91,12 @@ const HELLO: &[&str] = &[
 ];
 
 fn plugin(route: &str, api_key: &str, address: SocketAddr) -> AnthropicPlugin {
-    AnthropicPlugin::new(AnthropicConfig {
+    AnthropicPlugin::new(config(route, api_key, address))
+}
+
+/// The Anthropic profile's config for `route`, with a default output limit.
+fn config(route: &str, api_key: &str, address: SocketAddr) -> AnthropicConfig {
+    AnthropicConfig {
         route: route.into(),
         api_key: api_key.into(),
         base_url: Some(format!("http://{address}")),
@@ -102,7 +107,9 @@ fn plugin(route: &str, api_key: &str, address: SocketAddr) -> AnthropicPlugin {
         profile: Profile::Anthropic,
         thinking: None,
         retry_policy: None,
-    })
+        models: None,
+        default_context_window: None,
+    }
 }
 
 /// The registry's plugin, then `provider`.
@@ -164,7 +171,12 @@ async fn an_empty_api_key_stops_the_runtime_from_starting() {
 async fn the_plugin_is_named_after_its_route() {
     let address = SocketAddr::from(([127, 0, 0, 1], 1));
 
-    let runtime = Runtime::start(with_registry(plugin("anthropic-team", "k", address)))
+    // A route pi-ai has no catalog for lists its models.
+    let team = AnthropicPlugin::new(AnthropicConfig {
+        models: Some(vec![ModelEntry::new("claude-opus-5-5")]),
+        ..config("anthropic-team", "k", address)
+    });
+    let runtime = Runtime::start(with_registry(team))
         .await
         .expect("the runtime starts");
     assert_eq!(runtime.plugins(), ["models", "anthropic-team"]);
@@ -202,6 +214,8 @@ fn deepseek_config(address: SocketAddr) -> AnthropicConfig {
         profile: Profile::DeepSeek,
         thinking: Some(DeepSeekThinking::Enabled),
         retry_policy: None,
+        models: None,
+        default_context_window: None,
     }
 }
 
@@ -363,5 +377,122 @@ async fn the_retry_policy_comes_from_the_config() {
     assert_eq!(
         deepseek_start_error(refused).await,
         "deepseek.retry_policy.retryable_codes must not be empty"
+    );
+}
+
+/// Anthropic's models are pi-ai's, sized by its catalog; a model it doesn't
+/// list is refused, and the configured limit is the route's default
+/// (`llm-pi-ai/src/adapter.ts:272-341`).
+#[tokio::test]
+async fn the_anthropic_profile_serves_pi_ais_catalog() {
+    let address = SocketAddr::from(([127, 0, 0, 1], 1));
+    let runtime = Runtime::start(with_registry(plugin("anthropic", "k", address)))
+        .await
+        .expect("the runtime starts");
+    let registry = runtime.get::<ModelRegistry>();
+    assert_eq!(
+        registry
+            .resolve_model_info("anthropic", "claude-haiku-4-5")
+            .unwrap(),
+        ModelInfo {
+            context_window: Some(200_000),
+            default_max_tokens: Some(100),
+        }
+    );
+    let unknown = registry
+        .resolve_model_info("anthropic", "claude-next")
+        .unwrap_err();
+    assert_eq!(
+        unknown.message,
+        "pi-ai provider \"anthropic\" has no configured model \"claude-next\""
+    );
+    assert_eq!(unknown.code, UNKNOWN_MODEL);
+
+    // With no limit configured, the profile's own fallback isn't a default
+    // anyone chose, so none is stated.
+    let unset = AnthropicPlugin::new(AnthropicConfig {
+        default_max_tokens: None,
+        ..config("anthropic", "k", address)
+    });
+    let runtime = Runtime::start(with_registry(unset))
+        .await
+        .expect("the runtime starts");
+    let info = runtime
+        .get::<ModelRegistry>()
+        .resolve_model_info("anthropic", "claude-opus-5-5")
+        .unwrap();
+    assert_eq!(info.default_max_tokens, None);
+
+    // Another route lists its models, or doesn't start.
+    let Err(StartError::Failed { source, .. }) =
+        Runtime::start(with_registry(plugin("anthropic-team", "k", address))).await
+    else {
+        panic!("expected the plugin to fail");
+    };
+    assert_eq!(
+        source.to_string(),
+        "llm-pi-ai: provider \"anthropic-team\" resolves no models; the installed catalog does not describe this route, so its models must be listed in configuration"
+    );
+}
+
+/// DeepSeek serves any model, at its window, with its output limit always
+/// stated (`llm-deepseek/src/model-info.ts:61-81`).
+#[tokio::test]
+async fn the_deepseek_profile_states_every_models_window_and_limit() {
+    let address = SocketAddr::from(([127, 0, 0, 1], 1));
+    let runtime = Runtime::start(with_registry(AnthropicPlugin::new(deepseek_config(
+        address,
+    ))))
+    .await
+    .expect("the runtime starts");
+    let registry = runtime.get::<ModelRegistry>();
+    for model in ["deepseek-flash", "deepseek-chat"] {
+        assert_eq!(
+            registry.resolve_model_info("deepseek", model).unwrap(),
+            ModelInfo {
+                context_window: Some(1_000_000),
+                default_max_tokens: Some(393_216),
+            },
+            "{model}"
+        );
+    }
+
+    let listed = AnthropicConfig {
+        models: Some(vec![ModelEntry {
+            id: "deepseek-small".into(),
+            context_window: Some(64_000),
+            max_tokens: Some(8_000),
+        }]),
+        default_context_window: Some(128_000),
+        ..deepseek_config(address)
+    };
+    let runtime = Runtime::start(with_registry(AnthropicPlugin::new(listed)))
+        .await
+        .expect("the runtime starts");
+    let registry = runtime.get::<ModelRegistry>();
+    assert_eq!(
+        registry
+            .resolve_model_info("deepseek", "deepseek-small")
+            .unwrap(),
+        ModelInfo {
+            context_window: Some(64_000),
+            default_max_tokens: Some(8_000),
+        }
+    );
+    assert_eq!(
+        registry
+            .resolve_model_info("deepseek", "deepseek-flash")
+            .unwrap()
+            .context_window,
+        Some(128_000)
+    );
+
+    let repeated = AnthropicConfig {
+        models: Some(vec![ModelEntry::new("a"), ModelEntry::new("a")]),
+        ..deepseek_config(address)
+    };
+    assert_eq!(
+        deepseek_start_error(repeated).await,
+        "llm-deepseek: duplicate catalog model \"a\""
     );
 }
