@@ -45,6 +45,7 @@ use karaka_skill::SkillsPlugin;
 use karaka_skill_filesystem::{SkillFilesystemConfig, SkillFilesystemPlugin};
 use karaka_startup::KarakaStartupPlugin;
 use karaka_system_prompt::{SystemPromptConfig, SystemPromptPlugin};
+use karaka_token_meter::TokenMeterPlugin;
 use karaka_tool_ask_user::{AskUserConfig, AskUserPlugin};
 use karaka_tool_skill::ToolSkillPlugin;
 use karaka_tool_todo::{TodoConfig, TodoToolPlugin};
@@ -184,6 +185,11 @@ pub fn loop_plugins(
     plugins.push(Box::new(ToolsPlugin));
     plugins.push(Box::new(SessionsPlugin));
     plugins.push(Box::new(SessionProjectionsPlugin));
+    // The token meter, on the host plane for every command, as dsh's base
+    // bundle mounts it (`bundle/base/cordis.patch.yml`): its three units
+    // serve every session's usage and context pressure, and compaction
+    // reads its measurements.
+    plugins.push(Box::new(TokenMeterPlugin));
     // A chat's sessions kept as JSONL files under `KARAKA_SESSIONS`, or in
     // Postgres. Early in the list, so what requires the persistence port,
     // the authority among them, starts in its place, and the application

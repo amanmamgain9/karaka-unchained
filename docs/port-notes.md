@@ -6323,3 +6323,170 @@ needed three things in the seams first.
   audience refused, and an events credential's stream with its headers
   and `: open`. Plus two row mistakes in the plugins parse test.
 - The workspace: 1562 passed and 1 ignored.
+
+## Compaction, step A: the token meter
+
+Compaction, toward Play This Life, which runs dsh's base bundle and so
+gets `token-meter`, `compaction-basic`, `command-compact`,
+`tool-result-pruner` and `image-offload` (`bundle/base/cordis.patch.yml`,
+lines 348-435). This step ports `@deepseek-ai/dsh-token-meter`
+(`packages/llm/token-meter`) as `karaka-token-meter`.
+
+### The plan, one commit a step
+
+The order follows what each piece needs: compaction-basic prices
+pressure, retention and summary convergence through the meter; the
+pruner and `/compact` sit on the compaction seam.
+
+| Step | Crate | Ports | Defers |
+| --- | --- | --- | --- |
+| A | `karaka-token-meter` | the heuristic, `measure`, and the `tokenUsage`, `contextPressure` and `contextBreakdown` units | route image and file pricing, `deriveTurnTokenUsage` |
+| B | `karaka-compaction` | `CompactionEngine` (`compactIfNeeded`, `compactNow`, `compactRegion`), the `compaction/start`, `summary`, `end` and `prune` events, the `compact-checkpoint` source, tool-pairing balance, `ManualCompactionError`, the `compaction/summary-error` waterfall | nothing it doesn't need |
+| C | the model seam and the loop | each route's context window and default output limit (dsh's `llm.resolveModelInfo`), and `request/context` logged with the window | a model catalog beyond what each provider row states |
+| D | `karaka-compaction-basic` | config (thresholds, retention, model policies, `auto`), range selection and the surface replace, the summarizer, automatic compaction on pre-step (pressure) and on request error (context overflow, its retry count reset on `assistant/message` and on idle), the row | `/compact` |
+| E | `karaka-compaction-tool-result-pruner` | model-free pruning of old tool results, which D calls first | — |
+
+Not planned now:
+- **`command-compact`** (`/compact`) needs a commands layer and an
+  agent's `runMaintenance`, neither of which Karaka has.
+- **`compaction-image-offload`** answers an image-capable route's
+  `IMAGE_OFFLOAD_REQUIRED` by offloading old images. Karaka's providers
+  send no image content (an MCP image result is a text diagnostic), and
+  neither raises that failure, so it would never run.
+
+What Karaka has already, checked against what D needs:
+- `SurfaceOp::Replace`, with `sourceEventSeqs` required to cover the
+  range;
+- `canonical_header` and `header_equals`;
+- the context-overflow failure;
+- the pre-step hook (its `Reject`, the turn's cancel switch);
+- the request-error hook (`retry`).
+
+What it lacks, and step C adds: the route's context window, which the
+loop logs as absent in `request/context` today, and its default output
+limit. D also needs an idle signal to reset its overflow count, where dsh
+listens to `agent/status`; that is checked in D.
+
+### What was ported
+
+- **The heuristic** (`estimate.rs`, from `estimate.ts`):
+  - four characters a token, plus 4 for each block's framing and 4 for a
+    role;
+  - text and reasoning by their text, a tool call by its name and
+    arguments;
+  - any other block by its JSON, an image without its `offloaded` mark;
+  - a system prompt by its text with a role's framing and no block
+    overhead, 0 when empty;
+  - an envelope's tools by their JSON.
+
+  Characters are UTF-16 code units, as JavaScript's `length`, and blocks
+  are read as their v4 JSON, so a price is the one dsh computes from
+  `JSON.stringify`.
+- **A surface event's message** (`surface.rs`, from `deriveEventMessage`
+  and `isSurfaceEvent`): `user/message`'s data, the message of a system,
+  developer or assistant event unless its content is empty, a
+  `tool/result`'s message; only for those five types with a `surfaceOp`.
+- **The positional fold**, plan then commit: an append adds a node; a
+  replacement takes the place of the range it names. A range that isn't
+  on the surface is `token surface: replace at seq N has invalid current
+  range S-E`.
+- **`TokenMeter::measure(session, request_header)`** (`meter.rs`, from
+  `index.ts`):
+  - one replay state per session, caught up through the log's tail at
+    each call;
+  - `request/header` sets the canonical envelope;
+  - step boundaries are checked, with dsh's three messages;
+  - each `assistant/message` sets the anchor: the surface just before
+    it, and, with usage under a known header, the provider's output
+    priced from its exact stream, assembled again; without usage, the
+    durable message's price;
+  - a measurement anchors on provider usage only for a matching envelope
+    and a usage total no lower than the anchor's whole heuristic price;
+    otherwise it estimates, with a signed surface delta against the
+    anchor;
+  - `total_tokens` is never below 0;
+  - a header override prices the envelope, never the node set.
+
+  A malformed event fails before the state changes, so it fails the same
+  way again. A session the store started again from fewer events is
+  replayed afresh.
+- **The three units** (`projection.rs`), with dsh's keys, state shapes and
+  versions:
+  - `tokenUsage` (v2): disjoint buckets over the whole log. A final
+    sample replaces its attempt's streaming one; `llm/retry-started`
+    ends that, so a retried attempt adds its own. Reasoning is never
+    added twice.
+  - `contextPressure` (v5): the newest sample's prompt side, its
+    surface stamp, the running surface total, and the newest
+    `request/context` window; the view's `projectedTokens` is the
+    sample plus the surface's movement since, never below 0.
+  - `contextBreakdown` (v6): the surviving system prompts, one running
+    total, and the newest envelope's tools; the last nonempty system
+    prompt is `systemTokens`.
+
+  Both running totals take the shadow-price protocol: the
+  `compaction/summary` or `compaction/prune` right before a replacement
+  states the replaced range's price; a replacement with no claim folds at
+  zero.
+- **The plugin:** `TokenMeterPlugin` provides `TokenMeter`, requires
+  `SessionProjections`, and registers the three units. The binary mounts
+  it for every command, as dsh's base bundle does, and as dsh's web app
+  keeps it on the host plane (`bundle/web-app/cordis.patch.yml:532`).
+
+### Where it differs from dsh
+
+- **Heuristic pricing only.** dsh's `priceSurface` prices a route's
+  images at the adapter's declared visual tokens, and files as their
+  handle text. Karaka's providers have neither, so a node's `tokens` is
+  its `heuristicTokens`, and `image/offload` changes nothing (open ends).
+- **No eager fold.** dsh also folds each session as its events land, for
+  read latency; here a measurement catches up itself. The results are
+  the same.
+- **A broken shadow-price contract folds at zero.** A replacement whose
+  armed claim names another range, or a system message put in a metered
+  range's place, makes dsh's units throw. A Karaka unit can't fail, and a
+  panic there would land inside the append, so it folds at zero.
+- **`deriveTurnTokenUsage`** is the browser's per-turn fold, and isn't
+  ported (open ends).
+- **No checkpoint restore.** The units' states serialize in dsh's shapes,
+  but there is no projection cache yet to restore them from.
+- **A measurement is an owned value.** dsh's is a frozen snapshot.
+
+### Tests
+
+- **Unit, 2:** UTF-16 pricing of every block shape, and the system
+  prompt's framing.
+- **Integration, 12**, ported from `token-meter.spec.ts`,
+  `token-usage-projection.spec.ts` and `context-breakdown-projection.spec.ts`
+  over v4 logs restored into a session:
+  - an empty session;
+  - tools, the system node and the surface estimated, a system
+    replacement in place, and an override kept off the surface;
+  - provider usage anchoring with a signed rewrite (34 tokens, reasoning
+    not added);
+  - usage below the heuristic's scale giving way to an estimate, and a
+    shrinking replacement;
+  - an estimated anchor and later growth as a delta;
+  - only the latest envelope reusing usage;
+  - an empty answer priced at zero;
+  - a bad step failing the same way twice, and a late step end;
+  - `tokenUsage`: one count per attempt, a failed attempt's streamed
+    usage kept, and a retry adding its own;
+  - `contextPressure`: prompt side only, growth, a metered compaction, an
+    unclaimed replacement at zero, and a capacity removed;
+  - `contextBreakdown`: system, tools and messages, a system rewrite, a
+    metered compaction, and agreement with `measure`;
+  - the plugin: the meter provided and all three units registered.
+- Not ported:
+  - `route-pricing.spec.ts` and `turn-usage.spec.ts`;
+  - the frozen-snapshot, eager-observation and reload cases;
+  - the checkpoint and version cases;
+  - logs with a corrupt range, which a Karaka session refuses at restore.
+- The workspace: 1576 passed and 1 ignored.
+
+### A live check
+
+None this step. The meter makes no model call, and its projections reach
+no client yet. A check that means something comes with step D: a real
+chat that crosses a deliberately low threshold, then still remembers an
+early fact through the summary.

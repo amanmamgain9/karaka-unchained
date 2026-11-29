@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-28, after the assessment events.
+Last updated 2026-11-29, after compaction step A, the token meter.
 
 ## Needs you
 
@@ -431,8 +431,33 @@ Last updated 2026-11-28, after the assessment events.
   `fs/edit-intent` and `fs/observed` events. Until then nothing calls
   the skill provider's `observe_host_mutation`, which dsh calls on
   `fs/observed` after a model's write or edit. (Filesystem; Skills, step B)
-- **Compaction.** It needs the context-overflow error, which exists now.
-  (Agent loop, step one)
+- **Compaction, steps B to E.** The token meter is in (step A). Still to
+  come:
+  - B, the `karaka-compaction` seam: the engine, the `compaction/*` events,
+    the checkpoint source, tool-pairing balance, `ManualCompactionError`
+    and the `compaction/summary-error` waterfall;
+  - C, model capacity: each route's context window and default output
+    limit, which the loop doesn't know yet. It logs `request/context`
+    with no window. compaction-basic resolves both through dsh's
+    `llm.resolveModelInfo`;
+  - D, `karaka-compaction-basic`: its config, region selection, the
+    summarizer, automatic compaction on pre-step and on a context
+    overflow, and its row;
+  - E, `compaction-tool-result-pruner`.
+
+  `/compact` (`command-compact`) waits on a commands layer and an agent's
+  `runMaintenance`. Image offload waits on image content, which Karaka's
+  providers don't carry. (Compaction, step A)
+- **The token meter prices with the heuristic alone.** dsh prices a
+  route's images at its declared visual tokens and files as their handle
+  text, through `llm.imageRequestPricing` and `fileRequestText`; Karaka's
+  providers have neither images nor files, so every node is priced as
+  text. `deriveTurnTokenUsage`, the browser's per-turn fold, isn't ported
+  either. (Compaction, step A)
+- **Projections aren't served to clients.** The browser follow's snapshot
+  sends `projections` with no values, so the meter's `tokenUsage`,
+  `contextPressure` and `contextBreakdown`, and every other unit, are
+  folded but never shown. (Compaction, step A; HTTP ingress, step 4)
 - **System-prompt sections** from other plugins: plan mode, per-tool
   guidance, MCP servers and the rest. (System prompt)
 
@@ -455,9 +480,8 @@ From Play This Life's plugin list:
   Life's own file can't be read as it is: it names its plugins by path
   and computes values with `!!js` tags.
 
-Karaka's own: `token-meter`, `compaction-basic`,
-`compaction-tool-result-pruner`, `session-checkpoint-policy`,
-`timeout-policy`.
+Karaka's own: `compaction-basic`, `compaction-tool-result-pruner`,
+`session-checkpoint-policy`, `timeout-policy`.
 
 ## Decided, not to do
 

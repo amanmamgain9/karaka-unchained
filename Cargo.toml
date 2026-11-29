@@ -83,6 +83,7 @@ karaka-agent-default-model = { path = "crates/karaka-agent-default-model" }
 karaka-session-query = { path = "crates/karaka-session-query" }
 karaka-transport-http = { path = "crates/karaka-transport-http" }
 karaka-browser-auth = { path = "crates/karaka-browser-auth" }
+karaka-token-meter = { path = "crates/karaka-token-meter" }
 karaka-application-run-policy = { path = "crates/karaka-application-run-policy" }
 karaka-assessment-events = { path = "crates/karaka-assessment-events" }
 # Implementations. Only the `karaka` binary names these.

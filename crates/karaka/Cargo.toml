@@ -25,6 +25,8 @@ karaka-retry.workspace = true
 karaka-system-prompt.workspace = true
 # The state domains project from each session's log.
 karaka-session-projection.workspace = true
+# Each session's token accounting, and the measurements compaction reads.
+karaka-token-meter.workspace = true
 # The host's files, behind the filesystem seam.
 karaka-fs-local.workspace = true
 # Each session's working directory, shown to the model.

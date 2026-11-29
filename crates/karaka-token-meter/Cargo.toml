@@ -1,0 +1,24 @@
+[package]
+name = "karaka-token-meter"
+description = "Replay-aware token measurement: a session's request and surface pressure, and its usage projections"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# For the plugin that provides the meter.
+karaka-kernel.workspace = true
+# The log it replays, and the request header it prices.
+karaka-session.workspace = true
+# Its three projection units.
+karaka-session-projection.workspace = true
+# The provider output of an anchored call, assembled from its stream.
+karaka-model.workspace = true
+# Events are priced from their v4 JSON, as dsh prices `JSON.stringify`.
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

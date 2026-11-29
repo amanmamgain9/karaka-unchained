@@ -774,6 +774,7 @@ dependencies = [
  "karaka-skill-filesystem",
  "karaka-startup",
  "karaka-system-prompt",
+ "karaka-token-meter",
  "karaka-tool-ask-user",
  "karaka-tool-policy",
  "karaka-tool-skill",
@@ -1203,6 +1204,19 @@ dependencies = [
  "karaka-model",
  "karaka-scope",
  "karaka-session",
+ "tokio",
+]
+
+[[package]]
+name = "karaka-token-meter"
+version = "0.1.0"
+dependencies = [
+ "karaka-kernel",
+ "karaka-model",
+ "karaka-session",
+ "karaka-session-projection",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
