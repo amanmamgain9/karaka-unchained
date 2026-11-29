@@ -24,6 +24,7 @@ use karaka_compaction::CompactionHooksPlugin;
 use karaka_compaction_basic::{CompactionBasicPlugin, Level as CompactionLevel};
 use karaka_compaction_tool_result_pruner::ToolResultPrunerPlugin;
 use karaka_credentials::CredentialsPlugin;
+use karaka_deepseek_llm_api_extensions::DeepSeekLlmApiExtensionsPlugin;
 use karaka_fs_local::LocalFsPlugin;
 use karaka_identity::{
     ApplicationOwner, IdentityError, KarakaIdentity, KarakaIdentityPlugin, Reservation,
@@ -40,6 +41,7 @@ use karaka_session::{
     UserSource,
 };
 use karaka_session_jsonl::{JsonlConfig, JsonlPlugin};
+use karaka_session_log_deepseek::SessionLogDeepSeekPlugin;
 use karaka_session_persistence::{DurableSessions, DurableSessionsPlugin};
 use karaka_session_postgres::{PostgresSessionPersistence, PostgresSessionsPlugin};
 use karaka_session_projection::SessionProjectionsPlugin;
@@ -183,7 +185,28 @@ pub fn loop_plugins(
         persona_prefix: config.system.unwrap_or_default(),
         ..SystemPromptConfig::default()
     };
-    let mut plugins: Vec<Box<dyn DynPlugin>> = config.provider.plugins();
+    // DeepSeek's request extensions, as dsh's base bundle mounts
+    // `deepseek-llm-api-extensions` and `session-log-deepseek`
+    // (`bundle/base/cordis.patch.yml:37-44`): the registry, which the
+    // DeepSeek profile sends with every request, and the session log's
+    // upload, which needs it.
+    let extensions = std::mem::take(&mut global.deepseek_extensions)
+        .mounted()
+        .is_some();
+    let session_log = std::mem::take(&mut global.session_log).mounted();
+    let mut plugins: Vec<Box<dyn DynPlugin>> = config.provider.plugins(extensions);
+    if extensions {
+        plugins.push(Box::new(
+            DeepSeekLlmApiExtensionsPlugin::new()
+                .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
+        ));
+        if let Some(log) = session_log {
+            plugins.push(Box::new(
+                SessionLogDeepSeekPlugin::new(log)
+                    .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
+            ));
+        }
+    }
     plugins.push(Box::new(SystemPromptPlugin::new(prompt)));
     plugins.push(Box::new(ToolsPlugin));
     plugins.push(Box::new(SessionsPlugin));

@@ -32,6 +32,10 @@ karaka-token-meter.workspace = true
 karaka-compaction.workspace = true
 karaka-compaction-basic.workspace = true
 karaka-compaction-tool-result-pruner.workspace = true
+# DeepSeek's request extensions, and the session log's upload through them,
+# as dsh's base bundle mounts them.
+karaka-deepseek-llm-api-extensions.workspace = true
+karaka-session-log-deepseek.workspace = true
 # The host's files, behind the filesystem seam.
 karaka-fs-local.workspace = true
 # Each session's working directory, shown to the model.

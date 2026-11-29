@@ -1,0 +1,22 @@
+[package]
+name = "karaka-session-log-deepseek"
+description = "dsh's incremental session-log upload on official DeepSeek requests, with accepted-seq watermarks kept in the session's own log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# For the plugin that registers the field.
+karaka-kernel.workspace = true
+# The registry the field is registered in.
+karaka-deepseek-llm-api-extensions.workspace = true
+# The sessions whose logs are uploaded, and where the watermarks go.
+karaka-session.workspace = true
+# The field is v4 JSON, keys in dsh's order.
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+karaka-model.workspace = true

@@ -13,7 +13,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use karaka_agent::{Agent, Cancellation};
-use karaka_model::{FinishReason, Message, ModelRegistry, Request, ToolSchema, complete};
+use karaka_model::{
+    FinishReason, Message, ModelRegistry, Request, RequestPurpose, ToolSchema, complete,
+};
 use karaka_session::{AssistantMessage, ContentBlock, History, Session, TokenUsage};
 use serde_json::Value;
 
@@ -206,6 +208,9 @@ pub async fn summarize_with_model(
         .filter_map(tool_schema)
         .collect();
     request.max_tokens = Some(u32::try_from(max_tokens).unwrap_or(u32::MAX));
+    // The session, and what the call is for (`summarizer.ts:159-160`).
+    request.session_id = Some(agent.id().as_str().to_owned());
+    request.purpose = Some(RequestPurpose::Compaction);
 
     let response = complete(model.as_ref(), request)
         .await

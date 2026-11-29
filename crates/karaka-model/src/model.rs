@@ -93,6 +93,33 @@ pub struct Request {
     /// default in the provider's config, and if that is unset too, the
     /// provider's own default.
     pub effort: Option<Effort>,
+    /// The session the request is for, when there is one. (dsh:
+    /// `GenerateOptions.sessionId`.) A provider may send what it knows of
+    /// the session with the request, as DeepSeek's request extensions do.
+    pub session_id: Option<String>,
+    /// What an auxiliary request is for; `None` for a conversation's own.
+    /// (dsh: `GenerateOptions.purpose`.)
+    pub purpose: Option<RequestPurpose>,
+}
+
+/// What an auxiliary model request is for. (dsh: `GenerateOptions.purpose`,
+/// `'compaction' | 'session-title'`.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestPurpose {
+    /// Summarizing history for compaction.
+    Compaction,
+    /// Naming a session.
+    SessionTitle,
+}
+
+impl RequestPurpose {
+    /// dsh's name for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Compaction => "compaction",
+            Self::SessionTitle => "session-title",
+        }
+    }
 }
 
 impl Request {
@@ -106,6 +133,8 @@ impl Request {
             tools: Vec::new(),
             max_tokens: None,
             effort: None,
+            session_id: None,
+            purpose: None,
         }
     }
 }

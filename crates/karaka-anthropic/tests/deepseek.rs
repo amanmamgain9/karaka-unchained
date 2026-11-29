@@ -389,3 +389,185 @@ async fn a_signature_goes_back_on_the_next_turn() {
         ]})
     );
 }
+
+// --- request extensions (dsh: `llm-deepseek/tests/extensions.spec.ts`) ---
+
+/// What a provider saw of one request: the base body, the session, the
+/// purpose.
+type Seen = (Value, Option<String>, Option<String>);
+
+/// A field provider that records each request it saw and each commit.
+struct Recording {
+    seen: std::sync::Mutex<Vec<Seen>>,
+    accepted: std::sync::Arc<std::sync::Mutex<usize>>,
+    fails: bool,
+}
+
+impl karaka_deepseek_llm_api_extensions::ExtensionProvider for Recording {
+    fn prepare(
+        &self,
+        request: &karaka_deepseek_llm_api_extensions::ExtensionRequest<'_>,
+    ) -> Result<Option<karaka_deepseek_llm_api_extensions::PreparedExtension>, String> {
+        self.seen.lock().unwrap().push((
+            request.body.clone(),
+            request.session_id.map(str::to_owned),
+            request.purpose.map(|purpose| purpose.name().to_owned()),
+        ));
+        let accepted = std::sync::Arc::clone(&self.accepted);
+        let fails = self.fails;
+        Ok(Some(
+            karaka_deepseek_llm_api_extensions::PreparedExtension {
+                value: json!({ "upload": 1 }),
+                accept: Some(Box::new(move || {
+                    *accepted.lock().unwrap() += 1;
+                    if fails {
+                        Err("acceptance store unavailable".into())
+                    } else {
+                        Ok(())
+                    }
+                })),
+            },
+        ))
+    }
+}
+
+fn recording(fails: bool) -> std::sync::Arc<Recording> {
+    std::sync::Arc::new(Recording {
+        seen: std::sync::Mutex::default(),
+        accepted: std::sync::Arc::default(),
+        fails,
+    })
+}
+
+fn with_field(
+    address: SocketAddr,
+    field: &str,
+    provider: std::sync::Arc<Recording>,
+    warnings: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) -> AnthropicModel {
+    let heard = std::sync::Arc::clone(warnings);
+    let registry = std::sync::Arc::new(
+        karaka_deepseek_llm_api_extensions::DeepSeekLlmApiExtensions::new(std::sync::Arc::new(
+            move |line: &str| heard.lock().unwrap().push(line.into()),
+        )),
+    );
+    registry.register(field, provider).unwrap();
+    model(address).with_request_extensions(registry)
+}
+
+/// dsh: "prepares the native body and accepts its contribution before
+/// yielding content" (`extensions.spec.ts:71`).
+#[tokio::test]
+async fn a_field_goes_out_after_the_body_and_commits_on_a_2xx() {
+    let (address, server) = serve_once(streamed(HELLO)).await;
+    let provider = recording(false);
+    let warnings = std::sync::Arc::default();
+    let model = with_field(
+        address,
+        "dsh_session_log",
+        std::sync::Arc::clone(&provider),
+        &warnings,
+    );
+    let mut request = Request::new("deepseek-flash", vec![Message::user("hi")]);
+    request.session_id = Some("session-1".into());
+    request.purpose = Some(karaka_model::RequestPurpose::Compaction);
+    let response = complete(&model, request).await.unwrap();
+    assert_eq!(response.message.text(), "Hello 世界");
+    let sent = server.await.unwrap();
+    let (_, body) = sent.split_once("\r\n\r\n").unwrap();
+    assert!(
+        body.ends_with(r#","dsh_session_log":{"upload":1}}"#),
+        "{body}"
+    );
+    let body: Value = serde_json::from_str(body).unwrap();
+    // The provider saw the base body, without its own field.
+    let seen = provider.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    let mut base = body.clone();
+    base.as_object_mut().unwrap().remove("dsh_session_log");
+    assert_eq!(seen[0].0, base);
+    assert_eq!(seen[0].1.as_deref(), Some("session-1"));
+    assert_eq!(seen[0].2.as_deref(), Some("compaction"));
+    assert_eq!(*provider.accepted.lock().unwrap(), 1);
+}
+
+/// A failed request commits nothing, so the contributor resends.
+#[tokio::test]
+async fn a_refused_request_commits_nothing() {
+    let (address, server) = serve_once(http_response(
+        "500 Internal Server Error",
+        &[("content-type", "application/json")],
+        r#"{"error":{"message":"down"}}"#,
+    ))
+    .await;
+    let provider = recording(false);
+    let warnings = std::sync::Arc::default();
+    let model = with_field(
+        address,
+        "dsh_session_log",
+        std::sync::Arc::clone(&provider),
+        &warnings,
+    );
+    assert!(
+        complete(
+            &model,
+            Request::new("deepseek-flash", vec![Message::user("hi")])
+        )
+        .await
+        .is_err()
+    );
+    server.await.unwrap();
+    assert_eq!(*provider.accepted.lock().unwrap(), 0);
+}
+
+/// dsh: "logs an acceptance failure once per route and still streams the
+/// response" (`extensions.spec.ts:126`).
+#[tokio::test]
+async fn a_failed_commit_is_warned_about_once_and_the_answer_still_comes() {
+    let provider = recording(true);
+    let warnings = std::sync::Arc::default();
+    for _ in 0..2 {
+        let (address, server) = serve_once(streamed(HELLO)).await;
+        let model = with_field(
+            address,
+            "dsh_session_log",
+            std::sync::Arc::clone(&provider),
+            &warnings,
+        );
+        let response = complete(
+            &model,
+            Request::new("deepseek-flash", vec![Message::user("hi")]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.message.text(), "Hello 世界");
+        server.await.unwrap();
+    }
+    // Each model warns once for its route; two models, two warnings.
+    let warnings = warnings.lock().unwrap().clone();
+    assert_eq!(warnings.len(), 2);
+    assert_eq!(
+        warnings[0],
+        "llm-deepseek: route \"deepseek/deepseek-flash\" request extension acceptance failed; contributors resend on a later request: acceptance store unavailable"
+    );
+}
+
+/// A field that collides with the base request fails the call before it
+/// is sent (`request-extensions.ts:35-40`).
+#[tokio::test]
+async fn a_field_that_collides_with_the_body_is_refused() {
+    let address = SocketAddr::from(([127, 0, 0, 1], 1));
+    let provider = recording(false);
+    let warnings = std::sync::Arc::default();
+    let model = with_field(address, "model", provider, &warnings);
+    let error = refused_before_sending(
+        model,
+        Request::new("deepseek-flash", vec![Message::user("hi")]),
+    )
+    .await;
+    assert_eq!(error.kind, ErrorKind::InvalidRequest);
+    assert_eq!(
+        error.message,
+        "DeepSeek request extension field \"model\" collides with the base request"
+    );
+}

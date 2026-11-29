@@ -1,9 +1,10 @@
 //! [`AnthropicModel`], which sends requests to Anthropic over HTTP and reads
 //! back the streamed answer.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::error::Error;
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures_util::stream::unfold;
@@ -20,6 +21,9 @@ use serde::Deserialize;
 use crate::decoder::{Decoder, WireError, classify};
 use crate::request::{CacheMode, Settings, ThinkingDisplay, body};
 use crate::{DeepSeekModels, DeepSeekThinking, Profile, deepseek};
+use karaka_deepseek_llm_api_extensions::{
+    DeepSeekLlmApiExtensions, ExtensionRequest, PreparedExtensions, merge,
+};
 
 const BASE_URL: &str = "https://api.anthropic.com";
 
@@ -51,6 +55,42 @@ pub struct AnthropicModel {
     configured_max_tokens: Option<u32>,
     /// dsh's default unless set.
     retry_policy: RetryPolicy,
+    /// The DeepSeek request-extension registry, whose fields go out with
+    /// every DeepSeek request. The Anthropic profile has none.
+    extensions: Option<Arc<DeepSeekLlmApiExtensions>>,
+    /// The routes whose acceptance failure was already warned about.
+    unaccepted: Arc<Mutex<HashSet<String>>>,
+}
+
+/// A request's prepared extension fields, committed once the provider
+/// answers 2xx. (dsh: `prepareRequestExtensions`'s `accept`,
+/// `llm-deepseek/src/request-extensions.ts:52-61`.)
+struct Commit {
+    prepared: PreparedExtensions,
+    registry: Arc<DeepSeekLlmApiExtensions>,
+    unaccepted: Arc<Mutex<HashSet<String>>>,
+    route: String,
+}
+
+impl Commit {
+    /// Commits, and warns once per route about a failure, which leaves the
+    /// request standing (`llm-deepseek/src/host.ts:42-47`).
+    fn accept(self) {
+        if let Err(failures) = self.prepared.accept() {
+            let first = self
+                .unaccepted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(self.route.clone());
+            if first {
+                self.registry.warn(&format!(
+                    "llm-deepseek: route \"{}\" request extension acceptance failed; contributors resend on a later request: {}",
+                    self.route,
+                    failures.join("; ")
+                ));
+            }
+        }
+    }
 }
 
 /// Where a profile's models come from: pi-ai's catalog for Anthropic, as
@@ -98,6 +138,8 @@ impl AnthropicModel {
             ),
             configured_max_tokens: None,
             retry_policy: RetryPolicy::default(),
+            extensions: None,
+            unaccepted: Arc::default(),
         }
     }
 
@@ -122,6 +164,8 @@ impl AnthropicModel {
             models: Models::DeepSeek(DeepSeekModels::default()),
             configured_max_tokens: None,
             retry_policy: RetryPolicy::default(),
+            extensions: None,
+            unaccepted: Arc::default(),
         }
     }
 
@@ -131,6 +175,17 @@ impl AnthropicModel {
     pub fn with_route_models(mut self, models: RouteModels) -> Self {
         if let Models::PiAi(current) = &mut self.models {
             *current = models;
+        }
+        self
+    }
+
+    /// Sends the fields `extensions` holds with every DeepSeek request, and
+    /// commits them once DeepSeek answers 2xx, as dsh's official DeepSeek
+    /// adapter does (`llm-deepseek/src/adapter.ts:122-163`). The Anthropic
+    /// profile ignores this: dsh's other adapters send no such fields.
+    pub fn with_request_extensions(mut self, extensions: Arc<DeepSeekLlmApiExtensions>) -> Self {
+        if let Models::DeepSeek(_) = &self.models {
+            self.extensions = Some(extensions);
         }
         self
     }
@@ -228,8 +283,10 @@ impl AnthropicModel {
         self
     }
 
-    /// Everything about the HTTP request except sending it.
-    fn prepare(&self, request: &Request) -> Result<RequestBuilder, ModelError> {
+    /// Everything about the HTTP request except sending it, and the
+    /// extension fields to commit once it is accepted.
+    fn prepare(&self, request: &Request) -> Result<(RequestBuilder, Option<Commit>), ModelError> {
+        let mut commit = None;
         // The body, and the headers that go with it, differ by profile.
         let (json, version, beta) = match &self.settings {
             ProfileSettings::Anthropic(settings) => {
@@ -240,7 +297,28 @@ impl AnthropicModel {
             // one only for files and for tool changes (`adapter.ts:132-137`).
             ProfileSettings::DeepSeek(settings) => {
                 let body = deepseek::body(request, settings)?;
-                (to_json(&body)?, deepseek::API_VERSION, None)
+                let mut json = to_json(&body)?;
+                if let Some(registry) = &self.extensions {
+                    let base: serde_json::Value =
+                        serde_json::from_slice(&json).map_err(|error| {
+                            ModelError::new(ErrorKind::InvalidRequest, error.to_string())
+                        })?;
+                    let prepared = registry.prepare(&ExtensionRequest {
+                        body: &base,
+                        session_id: request.session_id.as_deref(),
+                        purpose: request.purpose,
+                    });
+                    // dsh refuses a collision as `REQUEST_EXTENSION`.
+                    json = merge(&json, &prepared.fields)
+                        .map_err(|error| ModelError::new(ErrorKind::InvalidRequest, error))?;
+                    commit = Some(Commit {
+                        prepared,
+                        registry: Arc::clone(registry),
+                        unaccepted: Arc::clone(&self.unaccepted),
+                        route: format!("{}/{}", deepseek::PROVIDER, request.model),
+                    });
+                }
+                (json, deepseek::API_VERSION, None)
             }
         };
         let mut api_key = HeaderValue::from_str(&self.api_key).map_err(|_| {
@@ -267,7 +345,7 @@ impl AnthropicModel {
         if let Some(beta) = beta {
             builder = builder.header("anthropic-beta", beta);
         }
-        Ok(builder.body(json))
+        Ok((builder.body(json), commit))
     }
 
     /// A decoder for the answer to `request`.
@@ -356,7 +434,7 @@ impl Model for AnthropicModel {
         // A request builder only describes the request; nothing goes out
         // until it is sent, on the stream's first poll.
         let start = match self.prepare(&request) {
-            Ok(builder) => State::Send(builder, self.decoder(&request)),
+            Ok((builder, commit)) => State::Send(builder, self.decoder(&request), commit),
             Err(error) => State::Failed(error),
         };
         // `unfold` turns one async step into a stream: each poll runs `step`
@@ -370,8 +448,9 @@ impl Model for AnthropicModel {
 enum State {
     /// The call failed before it was sent. The error is the only item.
     Failed(ModelError),
-    /// Ready to send, with the decoder for the answer.
-    Send(RequestBuilder, Decoder),
+    /// Ready to send, with the decoder for the answer, and the extension
+    /// fields to commit once the provider accepts the request.
+    Send(RequestBuilder, Decoder, Option<Commit>),
     /// The answer is streaming in.
     Reading(Reading),
     /// Nothing more to yield.
@@ -395,7 +474,7 @@ type Step = Option<(Result<Event, ModelError>, State)>;
 async fn step(state: State) -> Step {
     match state {
         State::Failed(error) => Some((Err(error), State::Finished)),
-        State::Send(builder, decoder) => {
+        State::Send(builder, decoder, commit) => {
             let response = match builder.send().await {
                 Ok(response) => response,
                 Err(error) => return Some((Err(transport(&error)), State::Finished)),
@@ -403,6 +482,11 @@ async fn step(state: State) -> Step {
             if !response.status().is_success() {
                 let error = http_error(response, decoder.profile()).await;
                 return Some((Err(error), State::Finished));
+            }
+            // Accepted: the extension fields commit before the answer is
+            // read (`adapter.ts:163`).
+            if let Some(commit) = commit {
+                commit.accept();
             }
             read(Reading {
                 response,

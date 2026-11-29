@@ -1,0 +1,19 @@
+[package]
+name = "karaka-deepseek-llm-api-extensions"
+description = "dsh's DeepSeek request-extension registry: top-level request fields owned by plugins, prepared and accepted with each official DeepSeek request"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# For the plugin that provides the registry.
+karaka-kernel.workspace = true
+# What a request is for.
+karaka-model.workspace = true
+# Field values are JSON.
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

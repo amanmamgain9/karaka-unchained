@@ -4,6 +4,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use karaka_deepseek_llm_api_extensions::DeepSeekLlmApiExtensions;
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
 use karaka_model::{
     Effort, ModelEntry, ModelRegistry, RegistryError, RetryPolicyConfig, RouteModels,
@@ -124,11 +125,26 @@ impl fmt::Debug for AnthropicConfig {
 #[derive(Debug)]
 pub struct AnthropicPlugin {
     config: AnthropicConfig,
+    extensions: bool,
 }
 
 impl AnthropicPlugin {
     pub fn new(config: AnthropicConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            extensions: false,
+        }
+    }
+
+    /// Sends the DeepSeek request-extension registry's fields with every
+    /// DeepSeek request, as dsh's official DeepSeek adapter does with
+    /// `ctx.deepseekLlmApiExtensions` when it is mounted
+    /// (`llm-deepseek/src/host.ts:52-53`). The plugin then requires the
+    /// registry. Karaka's kernel has no optional ports, so whoever mounts
+    /// both says so. The Anthropic profile sends no such fields.
+    pub fn with_request_extensions(mut self) -> Self {
+        self.extensions = true;
+        self
     }
 
     /// The model for the Anthropic profile.
@@ -245,7 +261,11 @@ impl Plugin for AnthropicPlugin {
     }
 
     fn requires(&self) -> Vec<PortId> {
-        vec![PortId::of::<ModelRegistry>()]
+        let mut ports = vec![PortId::of::<ModelRegistry>()];
+        if self.extensions {
+            ports.push(PortId::of::<DeepSeekLlmApiExtensions>());
+        }
+        ports
     }
 
     async fn setup(&self, ctx: &mut PluginContext<'_>) -> Result<(), BoxError> {
@@ -256,6 +276,9 @@ impl Plugin for AnthropicPlugin {
         }
         let model = match self.config.profile {
             Profile::Anthropic => self.anthropic()?,
+            Profile::DeepSeek if self.extensions => self
+                .deepseek()?
+                .with_request_extensions(ctx.get::<DeepSeekLlmApiExtensions>()),
             Profile::DeepSeek => self.deepseek()?,
         };
         let model = match &self.config.retry_policy {

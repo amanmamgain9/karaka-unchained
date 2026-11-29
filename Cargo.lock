@@ -757,6 +757,7 @@ dependencies = [
  "karaka-compaction-basic",
  "karaka-compaction-tool-result-pruner",
  "karaka-credentials",
+ "karaka-deepseek-llm-api-extensions",
  "karaka-fs-local",
  "karaka-identity",
  "karaka-kernel",
@@ -769,6 +770,7 @@ dependencies = [
  "karaka-server-auth",
  "karaka-session",
  "karaka-session-jsonl",
+ "karaka-session-log-deepseek",
  "karaka-session-persistence",
  "karaka-session-postgres",
  "karaka-session-projection",
@@ -861,6 +863,7 @@ name = "karaka-anthropic"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "karaka-deepseek-llm-api-extensions",
  "karaka-kernel",
  "karaka-model",
  "karaka-sse",
@@ -984,6 +987,16 @@ name = "karaka-credentials"
 version = "0.1.0"
 dependencies = [
  "karaka-kernel",
+ "tokio",
+]
+
+[[package]]
+name = "karaka-deepseek-llm-api-extensions"
+version = "0.1.0"
+dependencies = [
+ "karaka-kernel",
+ "karaka-model",
+ "serde_json",
  "tokio",
 ]
 
@@ -1157,6 +1170,18 @@ dependencies = [
  "serde_json",
  "tokio",
  "zstd",
+]
+
+[[package]]
+name = "karaka-session-log-deepseek"
+version = "0.1.0"
+dependencies = [
+ "karaka-deepseek-llm-api-extensions",
+ "karaka-kernel",
+ "karaka-model",
+ "karaka-session",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

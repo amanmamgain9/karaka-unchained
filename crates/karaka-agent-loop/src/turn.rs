@@ -429,6 +429,9 @@ impl Inner {
             // is the one sent, as dsh sends the prepared config.
             request.max_tokens = prepared.max_tokens;
             request.effort = prepared.effort;
+            // The session the request is for, as dsh's `buildRequest` sets
+            // `sessionId` (`agent.ts:700`).
+            request.session_id = Some(self.session.id().as_str().to_owned());
             self.log_request(prepared, info.context_window, &request.tools)?;
             // A cancel that came before the call started leaves no attempt,
             // as in dsh, where `buildRequest` checks the signal before the

@@ -7144,3 +7144,125 @@ local stand-in before hand-back: one `compaction/prune` (4,348 tokens
 shadowed), the result from 17,360 to 5,159 characters, no
 `compaction/summary`, and the second request carrying 4719 and the end
 but not the middle's 8888.
+
+## DeepSeek request extensions and the session-log upload
+
+From Karaka's TypeScript profile (`aug-finalizations/karaka/packages/karaka/
+agent/cordis.patch.yml`), the base Play This Life runs on, this step ports
+the DeepSeek pair: `@deepseek-ai/dsh-deepseek-llm-api-extensions`
+(`packages/llm/deepseek-llm-api-extensions`) as
+`karaka-deepseek-llm-api-extensions`, and `@deepseek-ai/dsh-session-log-deepseek`
+(`packages/session/session-log-deepseek`) as `karaka-session-log-deepseek`,
+with what dsh's official DeepSeek adapter does with them, so Karaka's
+DeepSeek profile sends the requests dsh sends. One commit: the registry has
+no use without its one contributor.
+
+### How dsh v4 uses them
+
+- `llm-deepseek` prepares the registry's fields for every request from the
+  serialized body, the request's `sessionId` and `purpose`
+  (`adapter.ts:122-130`), merges them after the body, refusing a collision
+  (`request-extensions.ts:20-62`), sends it, and on a 2xx, before reading
+  the answer, accepts them (`adapter.ts:163`). A failed acceptance is
+  warned about once per route, and the request stands (`host.ts:42-47`).
+  The registry is optional: without it there are no fields (`host.ts:52-53`).
+- `session-log-deepseek` owns `dsh_session_log`: the session's canonical
+  events after the last accepted delivery, up to `maxBytes`, and on
+  acceptance a `session-log-deepseek/delivery-accepted` watermark in the
+  log itself (`index.ts:184-247`).
+- dsh's base bundle mounts both with no config
+  (`bundle/base/cordis.patch.yml:37-44`); Karaka's TypeScript profile
+  mounts `session-log-deepseek` with `enabled: false`.
+
+### What was ported
+
+- **The model seam:** `Request` gains `session_id` and `purpose`
+  (`RequestPurpose::{Compaction, SessionTitle}`), dsh's
+  `GenerateOptions.sessionId` and `purpose`. The loop sets the session
+  (`agent.ts:700`); compaction's summary sets both
+  (`summarizer.ts:159-160`).
+- **The registry** (`karaka-deepseek-llm-api-extensions`): fields
+  registered once each, in dsh's words for a blank or repeated name;
+  `prepare` gives each field's value, leaves out a failing one and warns
+  once per field; `PreparedExtensions::accept` runs every commit before
+  reporting failures; `merge` writes the fields after the base body's
+  bytes, refusing a collision in dsh's words.
+- **The DeepSeek profile** (`karaka-anthropic`): with
+  `with_request_extensions`, every DeepSeek request carries the fields,
+  and they commit once DeepSeek answers 2xx, before the answer is read; a
+  failed commit is warned about once per route. The Anthropic profile
+  sends none, as dsh's pi-ai adapter sends none.
+- **The session-log upload** (`karaka-session-log-deepseek`):
+  - the field `{ version: 1, sessionFormatVersion, session, afterSeq,
+    throughSeq, events }`, the header as dsh's wire header
+    (`seedLength` for a seeded session, `delegationDepth` always), each
+    event its v4 envelope in dsh's key order;
+  - the watermark fold, this session's and this format's only, the
+    highest wins, a malformed one failing the field closed in dsh's words;
+  - the byte bound, the longest pending prefix whose field fits in
+    `maxBytes` (8 MiB unless set), an event that never fits holding the
+    upload, said once;
+  - the config, `enabled` and `maxBytes`.
+- **The binary** mounts both, with dsh's base bundle's defaults, and the
+  DeepSeek profile sends them; `deepseek-llm-api-extensions` and
+  `session-log-deepseek` rows (or their packages' names, as Karaka's
+  TypeScript profile names them) configure or disable them.
+
+### Where it differs from dsh
+
+- **The default.** The binary follows dsh's base bundle and uploads the
+  log; Karaka's TypeScript profile doesn't. The upload carries the whole
+  log to DeepSeek, so this is flagged in open ends; an
+  `enabled: false` row matches the TypeScript profile.
+- **Synchronous.** dsh prepares fields asynchronously with the request's
+  cancel signal; Karaka's DeepSeek profile prepares them as it writes the
+  body. Every provider so far answers from what it holds.
+- **Wired, not looked up.** The DeepSeek profile sends fields when it is
+  told to (`AnthropicPlugin::with_request_extensions`), as the kernel has
+  no optional ports.
+- **A collision is `InvalidRequest`**, where dsh's code is
+  `REQUEST_EXTENSION`; Karaka's model errors have kinds, not codes.
+- **No serialization fallback.** dsh sends the base body alone when the
+  merged one fails to serialize; a `serde_json::Value` always does.
+- **The watermarks are folded afresh** for each request, where dsh caches
+  its scan per session.
+- **No dsh headers.** dsh also sends `x-deepseek-harness-user-id`,
+  `-session-id` and `-compact`, and its user agent; Karaka still leaves
+  them out, as it has since the DeepSeek profile: they name dsh.
+
+### Tests
+
+- **The registry, 4** (`registry.spec.ts`): every field prepared and every
+  commit once; every commit before failures; names checked and a failing
+  field left out with one warning; the merge and the collision.
+- **The DeepSeek profile, 4** (`llm-deepseek/tests/extensions.spec.ts`):
+  the field after the body, the provider seeing the base body, the
+  session and the purpose, the commit on a 2xx; nothing committed on a
+  refusal; a failed commit warned about once per route with the answer
+  still read; a collision refused before sending.
+- **The upload, 11** (`upload.spec.ts`, `config.spec.ts`): disabled; the
+  first prefix, the watermark, then the suffix; only this session's and
+  this format's watermarks, the highest; malformed watermarks failing
+  closed; no session, no field; the wire header; envelopes in dsh's key
+  order; the byte bound filled exactly, in UTF-8, and drained; an event
+  too big held and said once; the config; the plugin.
+- **The binary, 2:** the rows parse as Karaka's TypeScript profile writes
+  them (`plugins.rs`); a stored DeepSeek run, then a `--session-id`
+  resume that uploads only what followed its watermark, and an
+  `enabled: false` row sending none (`tests/cli.rs`). The DeepSeek wire
+  test now also checks the field.
+- Not ported: the cancellation and serialization cases, the cached-scan
+  cases, the V3 migration, reloads, and feedback events, each named in its
+  test file.
+- The workspace: 1717 passed and 1 ignored.
+
+### A live check
+
+A stored two-run DeepSeek conversation through a local logging proxy,
+which writes each request body (never its headers) and forwards to
+DeepSeek: the first request's `dsh_session_log` starts at `afterSeq: -1`,
+the resumed run's at the first run's watermark, and the stored log holds a
+`delivery-accepted` watermark per delivery. Run against a stand-in before
+hand-back: the first request carried seqs 0-8, the second 9-19 with
+`afterSeq: 8`, and the log watermarks at 9 (through 8) and 20 (through
+19).

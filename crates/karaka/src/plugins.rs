@@ -55,7 +55,15 @@
 //! - `tool-result-pruner` (`@deepseek-ai/dsh-compaction-tool-result-pruner`):
 //!   dsh's model-free pruning of oversized tool results, which compaction
 //!   runs first, with its config (`thresholdChars`, `headChars`,
-//!   `tailChars`); mounted without a row the same way.
+//!   `tailChars`); mounted without a row the same way;
+//! - `deepseek-llm-api-extensions`
+//!   (`@deepseek-ai/dsh-deepseek-llm-api-extensions`): the registry of the
+//!   top-level fields the DeepSeek profile sends, with no config;
+//! - `session-log-deepseek` (`@deepseek-ai/dsh-session-log-deepseek`): the
+//!   session's log, uploaded with each DeepSeek request, with its config
+//!   (`enabled`, `maxBytes`). Both are mounted without a row, as dsh's base
+//!   bundle mounts them; Karaka's own TypeScript profile turns the upload
+//!   off with `enabled: false`.
 //!
 //! Anything else, an unknown key included, fails the start with a message
 //! that says where, and so do rows that don't fit together: an endpoint
@@ -74,6 +82,7 @@ use karaka_credentials::EnvCredentials;
 use karaka_mcp_application::{ApplicationCatalog, ApplicationConfig};
 use karaka_mcp_client::McpServerConfig;
 use karaka_server_auth::{BearerConfig, BearerServerAuth};
+use karaka_session_log_deepseek::SessionLogConfig;
 use karaka_session_postgres::PostgresConfig;
 use karaka_transport_http::{BrowserConfig, TransportConfig, normalize_base};
 use serde_json::{Map, Value};
@@ -131,6 +140,10 @@ pub struct GlobalPlugins {
     pub compaction: Row<CompactionConfig>,
     /// What the `tool-result-pruner` row asks for.
     pub pruner: Row<PrunerConfig>,
+    /// What the `deepseek-llm-api-extensions` row asks for.
+    pub deepseek_extensions: Row<()>,
+    /// What the `session-log-deepseek` row asks for.
+    pub session_log: Row<SessionLogConfig>,
     /// The file, for errors that name it.
     pub at: String,
 }
@@ -169,6 +182,8 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
     let mut auth_at: Option<String> = None;
     let mut compaction_at: Option<String> = None;
     let mut pruner_at: Option<String> = None;
+    let mut extensions_at: Option<String> = None;
+    let mut session_log_at: Option<String> = None;
     let mut endpoints_at: Vec<String> = Vec::new();
     let empty = Value::Object(Map::new());
     for (index, row) in rows.iter().enumerate() {
@@ -198,6 +213,22 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 "{place} ({name}): only one tool-result-pruner row may be given"
             ));
         }
+        let extensions = matches!(
+            name.as_str(),
+            "deepseek-llm-api-extensions" | "@deepseek-ai/dsh-deepseek-llm-api-extensions"
+        );
+        let session_log = matches!(
+            name.as_str(),
+            "session-log-deepseek" | "@deepseek-ai/dsh-session-log-deepseek"
+        );
+        for (this, at, row) in [
+            (extensions, &extensions_at, "deepseek-llm-api-extensions"),
+            (session_log, &session_log_at, "session-log-deepseek"),
+        ] {
+            if this && at.is_some() {
+                return Err(format!("{place} ({name}): only one {row} row may be given"));
+            }
+        }
         if boolean(row, "disabled", &place)? == Some(true) {
             if compaction {
                 plugins.compaction = Row::Disabled;
@@ -205,6 +236,12 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
             } else if pruner {
                 plugins.pruner = Row::Disabled;
                 pruner_at = Some(place);
+            } else if extensions {
+                plugins.deepseek_extensions = Row::Disabled;
+                extensions_at = Some(place);
+            } else if session_log {
+                plugins.session_log = Row::Disabled;
+                session_log_at = Some(place);
             }
             continue;
         }
@@ -320,6 +357,18 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 plugins.compaction = Row::Configured(config);
                 compaction_at = Some(place);
             }
+            "deepseek-llm-api-extensions" | "@deepseek-ai/dsh-deepseek-llm-api-extensions" => {
+                // dsh's registry has no config.
+                object(config, &place, &[])?;
+                plugins.deepseek_extensions = Row::Configured(());
+                extensions_at = Some(place);
+            }
+            "session-log-deepseek" | "@deepseek-ai/dsh-session-log-deepseek" => {
+                let config = karaka_session_log_deepseek::resolve_config(config)
+                    .map_err(|error| format!("{place}: {error}"))?;
+                plugins.session_log = Row::Configured(config);
+                session_log_at = Some(place);
+            }
             "tool-result-pruner" | "@deepseek-ai/dsh-compaction-tool-result-pruner" => {
                 let config = karaka_compaction_tool_result_pruner::resolve_config(config)
                     .map_err(|error| format!("{place}: {error}"))?;
@@ -339,7 +388,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events, session-postgres, compaction-basic and tool-result-pruner"
+                     application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions and session-log-deepseek"
                 ));
             }
         }
@@ -602,7 +651,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic and tool-result-pruner",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions and session-log-deepseek",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),

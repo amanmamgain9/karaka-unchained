@@ -73,9 +73,14 @@ impl Provider {
     }
 
     /// The plugins to start: the model registry, and the provider's plugin,
-    /// which registers its model there.
-    pub fn plugins(self) -> Vec<Box<dyn DynPlugin>> {
+    /// which registers its model there. With `extensions`, the DeepSeek
+    /// profile sends the DeepSeek request-extension registry's fields, as
+    /// dsh's official DeepSeek adapter does; the other providers send none.
+    pub fn plugins(self, extensions: bool) -> Vec<Box<dyn DynPlugin>> {
         let provider: Box<dyn DynPlugin> = match self {
+            Self::DeepSeek(config) if extensions => {
+                Box::new(AnthropicPlugin::new(config).with_request_extensions())
+            }
             Self::Anthropic(config) | Self::DeepSeek(config) => {
                 Box::new(AnthropicPlugin::new(config))
             }
@@ -539,7 +544,7 @@ mod tests {
             .expect("the config reads");
         let names: Vec<String> = config
             .provider
-            .plugins()
+            .plugins(false)
             .iter()
             .map(|plugin| plugin.name().to_owned())
             .collect();
@@ -703,7 +708,7 @@ mod tests {
             .expect("the config reads");
         let names: Vec<String> = config
             .provider
-            .plugins()
+            .plugins(false)
             .iter()
             .map(|plugin| plugin.name().to_owned())
             .collect();

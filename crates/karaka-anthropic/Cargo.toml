@@ -15,6 +15,9 @@ karaka-kernel.workspace = true
 karaka-model = { workspace = true, features = ["serde"] }
 # Splits the HTTP body into server-sent events.
 karaka-sse.workspace = true
+# The DeepSeek profile's request-extension fields, as dsh's official
+# DeepSeek adapter sends them.
+karaka-deepseek-llm-api-extensions.workspace = true
 serde.workspace = true
 # `raw_value` lets JSON the model wrote pass through without being parsed and
 # written out again.

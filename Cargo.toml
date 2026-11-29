@@ -87,6 +87,8 @@ karaka-token-meter = { path = "crates/karaka-token-meter" }
 karaka-compaction = { path = "crates/karaka-compaction" }
 karaka-compaction-basic = { path = "crates/karaka-compaction-basic" }
 karaka-compaction-tool-result-pruner = { path = "crates/karaka-compaction-tool-result-pruner" }
+karaka-deepseek-llm-api-extensions = { path = "crates/karaka-deepseek-llm-api-extensions" }
+karaka-session-log-deepseek = { path = "crates/karaka-session-log-deepseek" }
 karaka-application-run-policy = { path = "crates/karaka-application-run-policy" }
 karaka-assessment-events = { path = "crates/karaka-assessment-events" }
 # Implementations. Only the `karaka` binary names these.

@@ -536,6 +536,21 @@ fn asks_deepseek_in_the_messages_format() {
         serde_json::to_string(directory.to_str().unwrap()).unwrap(),
         karaka_user_approval::ASK_SENTENCE
     );
+    // The session's log goes last, as dsh's `{ ...body, ...fields }` puts
+    // `session-log-deepseek`'s field after the base request.
+    let (base, log) = body
+        .split_once(r#","dsh_session_log":"#)
+        .expect("the session log goes with the request");
+    let log: serde_json::Value = serde_json::from_str(&log[..log.len() - 1]).unwrap();
+    assert_eq!(log["version"], 1);
+    assert_eq!(log["sessionFormatVersion"], 4);
+    assert_eq!(log["afterSeq"], -1);
+    let events = log["events"].as_array().unwrap();
+    assert_eq!(events[0]["seq"], 0);
+    assert_eq!(events[0]["type"], "agent/inbox/spliced");
+    assert_eq!(log["throughSeq"], events.last().unwrap()["seq"]);
+    assert_eq!(log["session"]["delegationDepth"], 0);
+    let body = format!("{base}}}");
     assert_eq!(
         body,
         format!(
@@ -2916,6 +2931,89 @@ fn a_compaction_row_compacts_a_stored_runs_history() {
         })
         .expect("the checkpoint");
     assert_eq!(checkpoint["surfaceOp"]["op"], "replace");
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// `dsh_session_log`, the last field of a DeepSeek request body.
+fn session_log_of(request: &str) -> Option<Value> {
+    let body: Value = serde_json::from_str(body(request)).unwrap();
+    body.get("dsh_session_log").cloned()
+}
+
+// A stored DeepSeek run uploads its log with each request and records
+// each accepted delivery in the log; a run carried on with `--session-id`
+// sends only what followed the last watermark, as dsh's
+// `session-log-deepseek` does after a restart. An `enabled: false` row, as
+// Karaka's TypeScript profile writes it, sends none.
+#[test]
+fn a_resumed_deepseek_run_uploads_only_what_followed_its_watermark() {
+    let root = scratch("ask-session-log");
+    let work = scratch("ask-session-log-work");
+    let settings = |address: SocketAddr, rows: Option<&Path>| {
+        let mut env = vec![
+            ("KARAKA_PROVIDER", "deepseek".to_owned()),
+            ("DEEPSEEK_API_KEY", "test-key".to_owned()),
+            ("DEEPSEEK_BASE_URL", format!("http://{address}/anthropic")),
+            (
+                "KARAKA_SESSIONS",
+                root.join("sessions").display().to_string(),
+            ),
+        ];
+        if let Some(rows) = rows {
+            env.push(("KARAKA_PLUGINS", rows.display().to_string()));
+        }
+        env
+    };
+    let (address, server) = serve(vec![streamed(DEEPSEEK_HELLO)]);
+    let output = run_in(Some(&work), &["ask", "first"], &settings(address, None), "");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let first = session_log_of(&server.join().unwrap()[0]).expect("the log goes up");
+    assert_eq!(first["afterSeq"], -1);
+    let ids = stored_ids(&root.join("sessions"));
+    let events = stored_events(&root.join("sessions"), &ids[0]);
+    let watermarks: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "session-log-deepseek/delivery-accepted")
+        .collect();
+    assert_eq!(watermarks.len(), 1);
+    assert_eq!(watermarks[0]["data"]["throughSeq"], first["throughSeq"]);
+    assert_eq!(watermarks[0]["data"]["sessionId"], ids[0].as_str());
+    assert_eq!(watermarks[0]["data"]["sessionFormatVersion"], 4);
+
+    let (address, server) = serve(vec![streamed(DEEPSEEK_HELLO)]);
+    let output = run_in(
+        Some(&work),
+        &["ask", "--session-id", &ids[0], "second"],
+        &settings(address, None),
+        "",
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let second = session_log_of(&server.join().unwrap()[0]).expect("the log goes up");
+    assert_eq!(second["afterSeq"], first["throughSeq"]);
+    let after = first["throughSeq"].as_u64().unwrap();
+    assert_eq!(second["events"][0]["seq"], after + 1);
+    assert_eq!(
+        second["events"][0]["type"],
+        "session-log-deepseek/delivery-accepted"
+    );
+
+    // Off, as Karaka's TypeScript profile has it.
+    let rows = root.join("plugins.yml");
+    std::fs::write(
+        &rows,
+        "- id: session-log-deepseek\n  name: '@deepseek-ai/dsh-session-log-deepseek'\n  config: { enabled: false }\n",
+    )
+    .unwrap();
+    let (address, server) = serve(vec![streamed(DEEPSEEK_HELLO)]);
+    let output = run_in(
+        Some(&work),
+        &["ask", "third"],
+        &settings(address, Some(&rows)),
+        "",
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(session_log_of(&server.join().unwrap()[0]), None);
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&work);
 }

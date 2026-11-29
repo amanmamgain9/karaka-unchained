@@ -25,7 +25,7 @@ pub use info::{
 pub use message::{Block, Message, Origin, Replay, Role, ToolCall, ToolResult};
 pub use model::{
     BlockType, Effort, ErrorKind, Event, EventStream, FinishReason, Model, ModelError, Refusal,
-    Request, Response, ToolSchema, Usage, complete, stream_of,
+    Request, RequestPurpose, Response, ToolSchema, Usage, complete, stream_of,
 };
 pub use plugin::ModelsPlugin;
 pub use registry::{ModelRegistry, RegistryError};

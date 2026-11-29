@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after compaction step E, the tool-result pruner.
+Last updated 2026-11-29, after DeepSeek's request extensions and the session-log upload.
 
 ## Needs you
 
@@ -466,15 +466,42 @@ Last updated 2026-11-29, after compaction step E, the tool-result pruner.
   the `compaction` group). Karaka mounts them for every command,
   configured by their `KARAKA_PLUGINS` rows; a preset can't carry or
   configure its own yet. (Compaction, steps D2 and E)
+- **Karaka's TypeScript profile mounts no compaction.** Its
+  `agent/cordis.patch.yml` (aug-finalizations, the base Play This Life
+  runs on) has no `compaction-basic` or `tool-result-pruner` row, while
+  the Rust binary mounts both by default, as dsh's base bundle does. An
+  application that wants the TypeScript profile's behaviour turns them
+  off with `disabled: true` rows in `KARAKA_PLUGINS`:
+  `- { id: compaction-basic, disabled: true }` and
+  `- { id: tool-result-pruner, disabled: true }`. (Compaction, steps D2
+  and E)
+- **Karaka's TypeScript profile turns the session-log upload off.** It
+  mounts `session-log-deepseek` with `enabled: false`; the Rust binary
+  mounts it enabled, as dsh's base bundle does, so every DeepSeek
+  request carries the session's canonical log (`dsh_session_log`). An
+  application that wants the TypeScript profile's behaviour writes
+  `- { id: session-log-deepseek, config: { enabled: false } }`. Which
+  default the binary should have is a product call worth confirming:
+  the upload sends the whole log, approvals and paths included, to
+  DeepSeek. (DeepSeek request extensions)
 - **Compaction prices where the agent routes, not the latest header.**
   dsh takes the compaction target, the one its policy and window are
   looked up for, from the latest `request/header`, which names the route.
   Karaka's header names the provider, so compaction asks the agent
   (`Agent::request_target`). The two differ only when the selection
-  changed since the last request. The summary call also carries none of
-  dsh's `sessionId`, `toolHistory` or `purpose: compaction`, which
+  changed since the last request. The summary call now carries dsh's
+  `sessionId` and `purpose: compaction`, but not its `toolHistory`, which
   Karaka's `Request` has no field for. The overflow cap is looked up for
-  the same target. (Compaction, steps D1 and D2)
+  the same target. (Compaction, steps D1 and D2; DeepSeek request
+  extensions)
+- **DeepSeek's request extensions are synchronous.** dsh prepares each
+  field asynchronously, with the request's cancel signal, and stops
+  waiting for a provider that ignores it; Karaka's DeepSeek profile
+  prepares them as it writes the body, which every provider so far can.
+  The session-log watermarks are folded afresh for each request, where
+  dsh caches its scan per session. dsh's `x-deepseek-harness-*` headers,
+  the session id's among them, stay unsent, as before: they name dsh.
+  (DeepSeek request extensions)
 - **Model info is two numbers.** A route states a model's context window
   and default output limit. dsh's model info also names the model and
   carries its input modalities, its reasoning levels and default effort,
@@ -520,17 +547,18 @@ From Play This Life's plugin list:
   `karaka-credentials`).
 - **The rest:** `mcp-resources`, `session-reference` (and Karaka's
   owner-aware resolver over it),
-  `agent-tool-presentation`, `deepseek-llm-api-extensions`.
+  `agent-tool-presentation`.
 - **Play This Life's own global rows** that `KARAKA_PLUGINS` can't name
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,
   `application-http`, `browser-auth`, `application-run-policy`,
-  `assessment-events` and `session-postgres`. Play This
+  `assessment-events`, `session-postgres`, `compaction-basic`,
+  `tool-result-pruner`, `deepseek-llm-api-extensions` and
+  `session-log-deepseek`. Play This
   Life's own file can't be read as it is: it names its plugins by path
   and computes values with `!!js` tags.
 
-Karaka's own: `compaction-basic`, `compaction-tool-result-pruner`,
-`session-checkpoint-policy`, `timeout-policy`.
+Karaka's own: `session-checkpoint-policy`, `timeout-policy`.
 
 ## Decided, not to do
 
