@@ -60,6 +60,24 @@ pub struct Config {
     pub missing_credentials: Vec<(String, String)>,
     /// The global plugin rows `plugins` names, read once.
     pub global: GlobalPlugins,
+    /// What a `--patch` file composed, beyond its global rows.
+    pub patched: Option<Patched>,
+}
+
+/// What a `--patch` file says besides its global rows (`patch.rs`).
+#[derive(Debug)]
+pub struct Patched {
+    /// The file, for errors.
+    pub file: String,
+    /// Where its relative paths are read from.
+    pub base: PathBuf,
+    /// The agent preset rows' configs, and the registry's default.
+    pub presets: Vec<serde_json::Value>,
+    pub default_preset: Option<String>,
+    pub raw_sessions: bool,
+    pub system_prompt: crate::patch::SystemPromptRow,
+    pub host: String,
+    pub port: u16,
 }
 
 /// The model provider, with its plugin's config. Kept apart from the plugin
@@ -184,7 +202,7 @@ impl Config {
     /// would in a shell line like `OPENAI_API_KEY= karaka ask ...`.
     #[cfg(test)]
     pub fn from_env(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
-        Self::from_env_with(&lookup, &lookup)
+        Self::from_env_with(&lookup, &lookup, None)
     }
 
     /// As [`from_env`](Self::from_env), with each provider row's
@@ -197,11 +215,58 @@ impl Config {
     pub fn from_env_with(
         lookup: &dyn Fn(&str) -> Option<String>,
         credential: &dyn Fn(&str) -> Option<String>,
+        patch: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         let var = |name: &str| lookup(name).filter(|value| !value.trim().is_empty());
-        let global = match var("KARAKA_PLUGINS") {
-            Some(path) => crate::plugins::load(std::path::Path::new(&path))?,
-            None => GlobalPlugins::default(),
+        let mut sessions = var("KARAKA_SESSIONS").map(PathBuf::from);
+        let (global, patched) = match patch {
+            None => (
+                match var("KARAKA_PLUGINS") {
+                    Some(path) => crate::plugins::load(std::path::Path::new(&path))?,
+                    None => GlobalPlugins::default(),
+                },
+                None,
+            ),
+            Some(path) => {
+                let file = format!("--patch {}", path.display());
+                // One place says what runs: the file, over the built-in rows.
+                for name in [
+                    "KARAKA_PLUGINS",
+                    "KARAKA_PRESETS",
+                    "KARAKA_PRESET",
+                    "KARAKA_SESSIONS",
+                    "KARAKA_SYSTEM",
+                ] {
+                    if var(name).is_some() {
+                        return Err(format!(
+                            "{name} is set, but {file} says what runs; unset {name}, or move \
+                             what it names into the file"
+                        ));
+                    }
+                }
+                let patches = crate::patch::load(path)?;
+                let home = karaka_launch_environment::resolve_dsh_home(None, &var);
+                let rows = crate::patch::apply(
+                    crate::patch::builtin_rows(&var, &home),
+                    &patches,
+                    &mut |line| eprintln!("karaka: {file}: {line}"),
+                );
+                let composed = crate::patch::compose(&rows, &file, &home)?;
+                sessions = composed.sessions;
+                (
+                    composed.global,
+                    Some(Patched {
+                        file,
+                        base: crate::patch::base(path),
+                        presets: composed.presets,
+                        default_preset: composed.default_preset,
+                        raw_sessions: composed.raw_sessions,
+                        system_prompt: composed.system_prompt,
+                        host: composed.host,
+                        port: composed.port,
+                    }),
+                )
+            }
         };
         if let Some(row) = global.providers.first() {
             for name in PROVIDER_VARIABLES {
@@ -397,7 +462,10 @@ impl Config {
         let mut model = model;
         if let Some((row, at)) = &global.default_model {
             for name in ["KARAKA_MODEL", "KARAKA_EFFORT"] {
-                if var(name).is_some() {
+                // The built-in row computes its model from KARAKA_MODEL, as
+                // the profile does.
+                let computed = global.default_model_builtin && name == "KARAKA_MODEL";
+                if var(name).is_some() && !computed {
                     return Err(format!(
                         "{name} is set, but {at} names the default model; unset {name}"
                     ));
@@ -472,7 +540,7 @@ impl Config {
             system: var("KARAKA_SYSTEM"),
             max_tokens,
             effort,
-            sessions: var("KARAKA_SESSIONS").map(PathBuf::from),
+            sessions,
             session: var("KARAKA_SESSION"),
             presets: var("KARAKA_PRESETS").map(PathBuf::from),
             preset: var("KARAKA_PRESET"),
@@ -481,6 +549,7 @@ impl Config {
             more_providers,
             missing_credentials,
             global,
+            patched,
         })
     }
 }

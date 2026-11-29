@@ -99,6 +99,37 @@ pub fn parse(
     if rows.is_empty() {
         return Err(format!("{at}: holds no presets"));
     }
+    build(&rows, at, base, default, watch_skills, "KARAKA_PRESET")
+}
+
+/// The presets a patch file's `@deepseek-ai/dsh-agent-preset` rows give,
+/// each row's config being a preset (`id`, `name`, `description`,
+/// `order`, `plugins`), with the `agent-preset-registry` row's `default`.
+pub fn from_rows(
+    rows: &[Value],
+    at: &str,
+    base: &Path,
+    default: Option<&str>,
+    watch_skills: bool,
+) -> Result<AgentPresetsPlugin, String> {
+    build(
+        rows,
+        at,
+        base,
+        default,
+        watch_skills,
+        "the agent-preset-registry row's default",
+    )
+}
+
+fn build(
+    rows: &[Value],
+    at: &str,
+    base: &Path,
+    default: Option<&str>,
+    watch_skills: bool,
+    default_from: &str,
+) -> Result<AgentPresetsPlugin, String> {
     let mut definitions = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         definitions.push(preset(
@@ -116,7 +147,7 @@ pub fn parse(
         Some(id) if ids.iter().any(|known| known == id) => id.to_owned(),
         Some(id) => {
             return Err(format!(
-                "KARAKA_PRESET is \"{id}\", but {at} has no such preset; its presets are {}",
+                "{default_from} is \"{id}\", but {at} has no such preset; its presets are {}",
                 ids.join(", ")
             ));
         }

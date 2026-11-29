@@ -14,6 +14,7 @@ mod chat;
 mod config;
 mod current_time;
 mod launch;
+mod patch;
 mod plugins;
 mod presets;
 mod providers;
@@ -180,6 +181,12 @@ Options, before the question:
                             KARAKA_PRESETS; only before its first turn
   --session-id <id>         ask only: carry on the stored run <id>,
                             exactly as given; an unknown id is an error
+  --patch <file>            a dsh patch file over the built-in rows,
+                            Karaka's profile's: rows patched by id,
+                            `insert` rows, agent presets. It replaces
+                            KARAKA_PLUGINS, KARAKA_PRESETS, KARAKA_PRESET,
+                            KARAKA_SESSIONS and KARAKA_SYSTEM; !!js values
+                            and rows named by a file path are refused
 
 Settings come from the environment:
   KARAKA_PROVIDER     anthropic (the default), deepseek or openai. deepseek
@@ -319,6 +326,7 @@ fn options(mut args: &[String]) -> Result<(Options, &[String]), String> {
             && name != "--approval-policy"
             && name != "--preset"
             && name != "--session-id"
+            && name != "--patch"
         {
             break;
         }
@@ -341,6 +349,7 @@ fn options(mut args: &[String]) -> Result<(Options, &[String]), String> {
             "--ask-before" => parsed.approvals.ask_before.push(value),
             "--preset" => parsed.preset = Some(value),
             "--session-id" => parsed.session_id = Some(value),
+            "--patch" => parsed.patch = Some(std::path::PathBuf::from(value)),
             _ => {
                 parsed.approvals.policy = value.parse().map_err(|error| format!("{error}"))?;
             }
@@ -395,7 +404,11 @@ async fn run(command: Command) -> ExitCode {
         Command::Ask(question, options) => ask(Some(question), options).await,
         Command::AskFromStdin(options) => ask(None, options).await,
         Command::Chat(options) => {
-            match Config::from_env_with(&launch::setting, &launch::credential) {
+            match Config::from_env_with(
+                &launch::setting,
+                &launch::credential,
+                options.patch.as_deref(),
+            ) {
                 Ok(config) => chat::chat(config, options).await,
                 Err(message) => Err(message),
             }
@@ -423,10 +436,11 @@ async fn ask(question: Option<String>, options: Options) -> Result<(), String> {
         approvals,
         preset,
         session_id,
+        patch,
     } = options;
     // The settings are read before stdin, so a mistake in them shows at once,
     // not after someone has typed out a question.
-    let config = Config::from_env_with(&launch::setting, &launch::credential)?;
+    let config = Config::from_env_with(&launch::setting, &launch::credential, patch.as_deref())?;
     let question = match question {
         Some(question) => question,
         None => read_stdin()?,
@@ -565,8 +579,18 @@ async fn run_ask(
 /// Starts the runtime with the webserver, says where it listens, and runs
 /// until Ctrl-C or SIGTERM, then closes every connection.
 async fn serve(options: Options) -> Result<(), String> {
-    let config = Config::from_env_with(&launch::setting, &launch::credential)?;
-    let listen = config::listen(|name: &str| std::env::var(name).ok())?;
+    let config = Config::from_env_with(
+        &launch::setting,
+        &launch::credential,
+        options.patch.as_deref(),
+    )?;
+    // With a patch file, the `webserver` row says where to listen.
+    let listen = match &config.patched {
+        Some(patched) => {
+            karaka_webserver::WebServerConfig::new(patched.host.clone(), patched.port)?
+        }
+        None => config::listen(|name: &str| std::env::var(name).ok())?,
+    };
     let (plugins, storage) =
         chat::loop_plugins(config, &options.approvals, chat::Mode::Serve(listen))?;
     let runtime = Runtime::start(plugins)
@@ -729,6 +753,7 @@ mod tests {
             },
             preset: None,
             session_id: None,
+            patch: None,
         };
         assert_eq!(
             parse(&[
@@ -811,6 +836,7 @@ mod tests {
                 },
                 preset: None,
                 session_id: None,
+                patch: None,
             })
         );
         assert_eq!(parse(&["serve", "now"]), Command::Usage);

@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after model providers step 3: the `agent-default-model` row.
+Last updated 2026-11-29, after patch files step A: `--patch` over the built-in rows.
 
 ## Needs you
 
@@ -613,6 +613,21 @@ From Play This Life's plugin list:
   (`maxRetries`); Karaka's `RetryPolicyConfig` reads snake_case, so the
   row refuses `retryPolicy` for now, with the image and file limits its
   adapter can't honour. (Model providers, step 1)
+- **Patch files, step B: `cordis:include`.** A preset row's plugins by
+  `cordis:include`, with `config.path` resolved as dsh resolves it: from
+  the profile's directory, `$DSH_HOME/profiles/<profile>/`, which is why
+  Play This Life writes `../../../agents/…`, and an included file's own
+  includes from its directory. Also a preset plugin row's `disabled`, and
+  `group` rows (`cordis:group`), which nothing Karaka reads uses yet.
+  (Patch files, step A)
+- **Patch files: `!!js` values and rows named by a file path.** Both are
+  refused, naming where: Karaka has no JavaScript engine, and runs only
+  its built-in plugins. Which of Play This Life's rows they block, and
+  what each would map to, is a design question for you (port-notes,
+  "Patch files, step A"). (Patch files, step A)
+- **Patch files read YAML's core schema.** dsh parses them with js-yaml's
+  JSON schema, where `yes`, `0x10` or `1_000` are strings; `yaml-rust2`
+  reads them as YAML 1.2's core schema does. (Patch files, step A)
 - **Play This Life's own global rows** that `KARAKA_PLUGINS` can't name
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,

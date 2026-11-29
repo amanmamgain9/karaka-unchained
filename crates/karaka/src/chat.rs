@@ -129,13 +129,20 @@ pub fn loop_plugins(
 ) -> Result<(Vec<Box<dyn DynPlugin>>, Storage), String> {
     let chat = mode == Mode::Chat;
     let watch_skills = chat;
-    let presets = match &config.presets {
-        Some(path) => Some(crate::presets::load(
+    let presets = match (&config.presets, &config.patched) {
+        (Some(path), _) => Some(crate::presets::load(
             path,
             config.preset.as_deref(),
             watch_skills,
         )?),
-        None => None,
+        (None, Some(patched)) if !patched.presets.is_empty() => Some(crate::presets::from_rows(
+            &patched.presets,
+            &patched.file,
+            &patched.base,
+            patched.default_preset.as_deref(),
+            watch_skills,
+        )?),
+        (None, _) => None,
     };
     let mut global = std::mem::take(&mut config.global);
     if let (Some((_, at)), Some(sessions)) = (&global.postgres, &config.sessions) {
@@ -177,10 +184,26 @@ pub fn loop_plugins(
 
     // `KARAKA_SYSTEM` is the deployment's persona: after the identity line,
     // before anything else.
-    let prompt = SystemPromptConfig {
+    let mut prompt = SystemPromptConfig {
         persona_prefix: config.system.unwrap_or_default(),
         ..SystemPromptConfig::default()
     };
+    // With a patch file, its `system-prompt` row.
+    if let Some(row) = config
+        .patched
+        .as_ref()
+        .map(|patched| &patched.system_prompt)
+    {
+        if let Some(prefix) = &row.persona_prefix {
+            prompt.persona_prefix = prefix.clone();
+        }
+        if let Some(on) = row.include_harness_identity {
+            prompt.include_harness_identity = on;
+        }
+        if let Some(on) = row.include_runtime_context {
+            prompt.include_runtime_context = on;
+        }
+    }
     // DeepSeek's request extensions, as dsh's base bundle mounts
     // `deepseek-llm-api-extensions` and `session-log-deepseek`
     // (`bundle/base/cordis.patch.yml:37-44`): the registry, which the
@@ -235,7 +258,17 @@ pub fn loop_plugins(
     // endpoints still settle before the presets.
     match (storage, &config.sessions, global.postgres.take()) {
         (Storage::Jsonl, Some(root), _) => {
-            plugins.push(Box::new(JsonlPlugin::new(JsonlConfig::new(root.clone()))));
+            let mut jsonl = JsonlConfig::new(root.clone());
+            // A patch file's `sessions` row, as Karaka's profile writes it,
+            // keeps raw lines.
+            if config
+                .patched
+                .as_ref()
+                .is_some_and(|patched| patched.raw_sessions)
+            {
+                jsonl = jsonl.with_compression(karaka_session_jsonl::Compression::None);
+            }
+            plugins.push(Box::new(JsonlPlugin::new(jsonl)));
             plugins.push(Box::new(DurableSessionsPlugin));
         }
         (Storage::Postgres, _, Some((postgres, _))) => {
@@ -480,6 +513,9 @@ pub struct Options {
     /// `--session-id`: the stored session `ask` carries on, exactly as
     /// given. (dsh headless: `--session-id`.)
     pub session_id: Option<String>,
+    /// `--patch`: a dsh patch file over the built-in rows (`patch.rs`), in
+    /// place of `KARAKA_PLUGINS` and `KARAKA_PRESETS`.
+    pub patch: Option<std::path::PathBuf>,
 }
 
 /// Makes the session `id` run `preset`, if one was asked for, through the

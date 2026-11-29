@@ -786,6 +786,147 @@ fn the_default_model_row_picks_among_the_routes() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A patch file shaped like Play This Life's `karaka.cordis.yml`, written
+/// here with literal values: rows patched by the profile's ids, rows
+/// inserted by package name, an agent preset inline. It runs over the
+/// built-in rows, Karaka's profile's, as dsh's `--patch` does.
+#[test]
+fn a_patch_file_shaped_like_play_this_lifes_runs_over_the_built_in_rows() {
+    let dir = scratch("patch-ptl");
+    let home = dir.join("home");
+    let (address, server) = serve_once(streamed(ANTHROPIC_HELLO));
+    let patch = dir.join("karaka.cordis.yml");
+    std::fs::write(
+        &patch,
+        format!(
+            "# Shaped like Play This Life's file, with literal values.\n\
+             - id: llm-deepseek\n  config:\n    thinking: enabled\n    reasoningEffort: max\n    maxTokens: 393216\n\
+             - id: agent-default-model\n  config:\n    provider: anthropic\n    model: claude-haiku-5-5\n    reasoningEffort: medium\n\
+             - id: agent-preset-registry\n  config:\n    default: main-agent\n\
+             - id: preset-application\n  disabled: true\n\
+             - insert:\n\
+             \x20   - id: preset-main-agent\n\
+             \x20     name: '@deepseek-ai/dsh-agent-preset'\n\
+             \x20     config:\n\
+             \x20       id: main-agent\n\
+             \x20       name: Main agent\n\
+             \x20       plugins:\n\
+             \x20         - name: '@deepseek-ai/dsh-persona'\n\
+             \x20           config: {{ prefix: You plan the player's week., complete: true }}\n\
+             \x20         - name: '@karaka-ai/agent/tool-policy'\n\
+             \x20           config: {{ mode: native, allow: [todo_write] }}\n\
+             \x20   - id: filesystem\n\
+             \x20     name: '@deepseek-ai/dsh-fs-local'\n\
+             \x20   - id: llm-anthropic\n\
+             \x20     name: '@deepseek-ai/dsh-llm-pi-ai'\n\
+             \x20     config:\n\
+             \x20       providers:\n\
+             \x20         anthropic:\n\
+             \x20           apiKeyEnv: ANTHROPIC_API_KEY\n\
+             \x20           baseURL: http://{address}\n\
+             \x20           reasoning: medium\n\
+             \x20           models:\n\
+             \x20             - {{ id: claude-haiku-5-5, contextWindow: 1000000, maxTokens: 2048 }}\n\
+             \x20   - id: tool-todo\n\
+             \x20     name: '@deepseek-ai/dsh-tool-todo'\n\
+             \x20     config: {{ allowParallelInProgress: false }}\n"
+        ),
+    )
+    .unwrap();
+    let output = run_in(
+        Some(&dir),
+        &["ask", "--patch", &patch.display().to_string(), "hi"],
+        &[
+            ("DSH_HOME", home.display().to_string()),
+            ("ANTHROPIC_API_KEY", "ptl-key".into()),
+        ],
+        "",
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "Hello, world\n");
+    let sent = server.join().expect("the server ran");
+    let (head, body) = sent.split_once("\r\n\r\n").expect("headers, then a body");
+    assert!(
+        head.to_lowercase().contains("\r\nx-api-key: ptl-key\r\n"),
+        "{head}"
+    );
+    let body: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["model"], "claude-haiku-5-5");
+    assert_eq!(body["max_tokens"], 2048);
+    assert_eq!(body["output_config"]["effort"], "medium");
+    // The preset's persona, complete, after no identity line: the
+    // profile's system-prompt row turns it off.
+    assert_eq!(body["system"][0]["text"], "You plan the player's week.");
+    let tools: Vec<&str> = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, ["todo_write"]);
+    assert!(
+        body["tools"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("keep exactly one todo `in_progress`")
+    );
+    // The profile's `sessions` row keeps the run under the harness home, in
+    // raw lines.
+    assert!(home.join("sessions").read_dir().unwrap().next().is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What a patch file can't say yet is refused, naming where; and it is the
+/// one source of what runs.
+#[test]
+fn a_patch_file_refuses_js_paths_and_a_second_source() {
+    let dir = scratch("patch-refusals");
+    let patch = dir.join("karaka.cordis.yml");
+    let file = format!("--patch {}", patch.display());
+    let ask = |contents: &str, extra: &[(&str, String)]| {
+        std::fs::write(&patch, contents).unwrap();
+        let mut env = vec![
+            ("DSH_HOME", dir.join("home").display().to_string()),
+            ("DEEPSEEK_API_KEY", "k".to_owned()),
+        ];
+        env.extend_from_slice(extra);
+        let output = run_in(
+            Some(&dir),
+            &["ask", "--patch", &patch.display().to_string(), "hi"],
+            &env,
+            "",
+        );
+        assert_eq!(output.status.code(), Some(1));
+        text(&output.stderr)
+    };
+    assert_eq!(
+        ask(
+            "- id: sessions\n  disabled: !!js Boolean(process.env.KARAKA_DATABASE_URL)\n",
+            &[]
+        ),
+        format!(
+            "karaka: {}: line 2, column 17: the !!js value `Boolean(process.env.KARAKA_DATABASE_URL)` needs a JavaScript engine, which Karaka doesn't have; write the value it computes\n",
+            patch.display()
+        )
+    );
+    assert_eq!(
+        ask(
+            "- insert:\n    - id: delegated-access\n      name: ./plugins/delegated-access/index.mjs\n",
+            &[]
+        ),
+        format!(
+            "karaka: {file}: row \"delegated-access\" (./plugins/delegated-access/index.mjs): is named by a file path, a module dsh imports; Karaka runs only the plugins built into it, so name one of those by its package\n"
+        )
+    );
+    assert_eq!(
+        ask("[]\n", &[("KARAKA_PLUGINS", "/elsewhere.yml".to_owned())]),
+        format!(
+            "karaka: KARAKA_PLUGINS is set, but {file} says what runs; unset KARAKA_PLUGINS, or move what it names into the file\n"
+        )
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A vendor's variable that dsh's rows don't read, such as an ambient
 /// `ANTHROPIC_BASE_URL`, is ignored with a DeepSeek row: neither read nor
 /// refused.

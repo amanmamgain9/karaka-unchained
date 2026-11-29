@@ -40,17 +40,20 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
   `KARAKA_USAGE_ENDPOINT`, `KARAKA_MAX_STEPS` (100), `KARAKA_MAX_WORK_MS`
   (600000), `process.cwd()` (twice), and the profile's
   `KARAKA_SYSTEM_PROMPT`.
-- [ ] **The `- insert:` wrapper**, a Cordis patch operation: refused as an
-  unknown key (`plugins.rs:204`).
+- [x] **The file itself.** `karaka --patch karaka.cordis.yml` reads it as
+  dsh's `--patch` does, over built-in rows that are Karaka's profile's:
+  id patches, `- insert:`, `disabled`, rows by package name, agent
+  presets inline (patch files, step A).
 - [ ] **Rows named by path** (`./plugins/…/index.mjs`, `./persona.mjs`):
-  the parsers match `name` before `id`, so each is an unknown plugin.
-- [ ] **Rows named after the profile's ids** (`agent-preset-registry`,
+  refused, naming the row: Karaka runs only the plugins built into it.
+  A design question for Play This Life; see the hand-back list in
+  port-notes, "Patch files, step A".
+- [x] **Rows named after the profile's ids** (`agent-preset-registry`,
   `sessions`, `filesystem`, `working-directory`, `skill`, `tool-skill`,
-  `approval`, `user-questions`, `system-prompt`): unknown rows. Most map
-  to a built-in default or a variable, below. (`tool-todo`,
-  `llm-deepseek`, `llm-pi-ai` and `agent-default-model` are rows now.)
-- [ ] **`cordis:include`** in a preset: refused, so each agent file must be
-  inlined into `KARAKA_PRESETS`.
+  `approval`, `user-questions`, `system-prompt`): a patch file patches
+  them by id, or inserts them by package name.
+- [ ] **`cordis:include`** in a preset: still refused (patch files,
+  step B), so each agent file's rows are inlined in the preset row.
 
 ## `karaka.cordis.yml`, top level
 

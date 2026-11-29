@@ -203,6 +203,9 @@ pub struct GlobalPlugins {
     pub providers: Vec<ProviderRow>,
     /// The `agent-default-model` row's selection, and where the row is.
     pub default_model: Option<(DefaultModelRow, String)>,
+    /// Whether that row is the patch layer's built-in one, untouched: its
+    /// model is `KARAKA_MODEL` or the profile's, so the variable may be set.
+    pub default_model_builtin: bool,
     /// The file, for errors that name it.
     pub at: String,
 }
@@ -229,6 +232,18 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
         None | Some(Value::Null) => Vec::new(),
         _ => return Err(format!("{at}: must be a list of plugin rows")),
     };
+    let rows: Vec<(String, Value)> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| (format!("{at}: plugin {}", index + 1), row))
+        .collect();
+    parse_rows(&rows, at)
+}
+
+/// [`parse`] for rows already read, each with the place errors name it by.
+/// A row marked as one of the patch layer's built-in rows (`patch.rs`)
+/// says so.
+pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, String> {
     let mut plugins = GlobalPlugins {
         at: at.to_owned(),
         ..GlobalPlugins::default()
@@ -247,8 +262,14 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
     let mut todo_at: Option<String> = None;
     let mut endpoints_at: Vec<String> = Vec::new();
     let empty = Value::Object(Map::new());
-    for (index, row) in rows.iter().enumerate() {
-        let place = format!("{at}: plugin {}", index + 1);
+    for (place, row) in rows {
+        let place = place.clone();
+        let mut row = row.clone();
+        let builtin = match &mut row {
+            Value::Object(map) => map.remove(crate::patch::BUILTIN).is_some(),
+            _ => false,
+        };
+        let row = &row;
         // `inject` names a Cordis row's services; the kernel orders plugins
         // by what they require, so it is read and ignored.
         let row = object(row, &place, &["id", "name", "disabled", "inject", "config"])?;
@@ -467,6 +488,7 @@ pub fn parse(text: &str, at: &str) -> Result<GlobalPlugins, String> {
                     reasoning_effort: string(map, "reasoningEffort", &place)?,
                 };
                 plugins.default_model = Some((row, place));
+                plugins.default_model_builtin = builtin;
             }
             "llm-deepseek" | "@deepseek-ai/dsh-llm-deepseek-api-key" => {
                 let row = crate::providers::deepseek(config, &place)?;

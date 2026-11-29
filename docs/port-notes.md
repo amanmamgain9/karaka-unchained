@@ -8055,3 +8055,140 @@ prompts the DeepSeek one again, printing each answer and turn end. A
 rehearsal with dummy keys reached both providers: DeepSeek refused the
 dummy key, Anthropic answered `invalid x-api-key` for the Anthropic chat
 only.
+
+## Patch files, step A: `--patch` over the built-in rows
+
+### What dsh does
+
+- **A patch file** is a top-level YAML list of patch entries, parsed with
+  js-yaml's JSON schema plus `!!js` (`vendor/include/src/index.ts:9-25`);
+  a file that isn't a list of mappings fails the boot
+  (`boot/app-boot/src/index.ts:564-583`). Rows an `insert` names by a
+  relative or absolute path are anchored beside the patch file
+  (`index.ts:550-560`) and imported as modules.
+- **Composition** (`applyEntryPatches`, `include/src/index.ts:57-118`): an
+  `insert` appends its rows at the root, or with an `id` to that group's
+  rows, indexing them for later patches; any other patch needs an `id` and
+  sets each of its fields on the row, whole; a `name` that differs from
+  the row's, or a missing row, is warned about and skipped.
+- **Layers**: the profile's bundle patches, then the user's, then each
+  `--patch`, as one list over an empty root (`composeEntries`,
+  `profile.ts:816-823`). Play This Life's `karaka.cordis.yml` is a
+  `--patch` over Karaka's profile (`@karaka-ai/agent`'s `bin.ts` runs
+  `dsh --profile karaka --patch <file>`).
+
+### Steps
+
+- **A (this one):** the file, the patch algorithm, the built-in rows,
+  and turning the composed rows into the binary's settings: global rows
+  by package name, agent presets inline, the registry's default, the
+  `sessions`, `system-prompt` and `webserver` rows.
+- **B:** `cordis:include` in a preset, with dsh's path resolution, and a
+  preset plugin row's `disabled`.
+- **`!!js` and rows named by a file path** stay refused: design questions
+  for Play This Life, listed below.
+
+### What was ported
+
+- **`patch.rs`** (new):
+  - `load`/`parse`: the list of mappings, with dsh's messages; every
+    `!!js` scalar refused with its line and column (`… the !!js value `…`
+    needs a JavaScript engine, which Karaka doesn't have; write the value
+    it computes`), found from the parser's tagged events before the
+    document is read.
+  - `apply`: dsh's algorithm, its warnings in dsh's words, printed as
+    `karaka: --patch <file>: …`.
+  - `builtin_rows`: Karaka's profile's 27 rows, ids, names, `inject` and
+    configs, each `!!js` computed in Rust from the variables it reads
+    (`KARAKA_MODEL`, `KARAKA_MCP_*`, `KARAKA_APPLICATIONS`,
+    `KARAKA_BROWSER_*`, `KARAKA_HOST`/`PORT`, `KARAKA_SYSTEM_PROMPT`,
+    `KARAKA_PRESET_TOOL_ALLOW`, and `$DSH_HOME/sessions`).
+  - `compose`: rows named by a path refused; Karaka's engine rows
+    (timer, credentials, llm, session, tools, agent, loop, identity,
+    fs-local, skill, tool-skill, approval, user-questions) accepted, but
+    not turned off or configured; `working-directory` without config;
+    `sessions` (root, `compression`, or off), `system-prompt`
+    (`includeHarnessIdentity`, `includeRuntimeContext`, `personaPrefix`),
+    `webserver` (`host`, `port`), `agent-preset-registry` (`default`) and
+    `agent-preset` rows; every other row through the `KARAKA_PLUGINS`
+    parser by its package name (`plugins::parse_rows`).
+- **The binary**: `--patch <file>` for `ask`, `chat` and `serve`. With it,
+  `KARAKA_PLUGINS`, `KARAKA_PRESETS`, `KARAKA_PRESET`, `KARAKA_SESSIONS`
+  and `KARAKA_SYSTEM` are refused (`X is set, but --patch <file> says what
+  runs; …`), so one source says what runs. Presets come from the rows
+  (`presets::from_rows`), sessions from the `sessions` row (raw lines, as
+  the profile writes them), the prompt from `system-prompt`, `serve`'s
+  address from `webserver`. The built-in `agent-default-model` reads
+  `KARAKA_MODEL`, as the profile does, so the variable is refused only
+  beside a row the file wrote.
+
+### Departures, with reasons
+
+- **No JavaScript**: `!!js` is refused rather than evaluated; the
+  built-in rows compute the profile's own expressions in Rust.
+- **No module rows**: a row named by a path is refused.
+- **Karaka's engine rows can't be turned off or configured**, since the
+  binary is built of them.
+- **YAML's core schema** reads the file, not js-yaml's JSON schema
+  (open end).
+- **One patch file**, where dsh takes several `--patch` flags.
+
+### Play This Life's rows these two refusals block
+
+`!!js` values (each needs a literal, or a Karaka-side mapping):
+
+- `llm-deepseek.maxTokens` (`KARAKA_MAX_OUTPUT_TOKENS ?? 393216`);
+- `agent-default-model.model` (`KARAKA_MODEL ?? 'claude-haiku-5-5'`);
+- `sessions.disabled` (`Boolean(KARAKA_DATABASE_URL)`);
+- `browser-auth`: `applicationId`, `issuer`, `audience`,
+  `maxTokenAgeSeconds`, `keys[0].id`, `keys[0].publicKey`;
+- `application-http.browserOrigins`;
+- `working-directory.defaultDirectory` (`process.cwd()`, the binary's
+  default anyway);
+- `llm-anthropic.providers.anthropic.reasoning` and its model's
+  `maxTokens`;
+- `delegated-access.admissionUrl`, `.origins`;
+- `session-persistence-postgres.disabled`, `.caFile`;
+- `assessment-events`: `tenantId` and its other environment-filled keys;
+- `play-this-life-tools.applicationId`, `.url`;
+- `application-run-policy.usageUrl`, `.maxSteps`, `.maxDurationMs`;
+- completion-assessment's `skill-filesystem.customSkillDirs`
+  (`process.cwd() + '/agents/completion-assessment/skills'`).
+
+Rows named by a file path, and what each would map to:
+
+- `./plugins/delegated-access/index.mjs`: nothing; not ported.
+- `./plugins/session-postgres/index.mjs`: `@play-this-life/session-postgres`
+  (ported).
+- `./plugins/assessment-events/index.mjs`:
+  `@play-this-life/assessment-events` (ported, stand-in token).
+- `./plugins/application-run-policy/index.mjs`:
+  `@play-this-life/application-run-policy` (ported, stand-in signer).
+- `./persona.mjs` and `../persona.mjs` (three agents):
+  `@deepseek-ai/dsh-persona`; main-agent's `guides` wrapper isn't ported.
+- `../skill-filesystem.mjs` (two agents): `@deepseek-ai/dsh-skill-filesystem`.
+- `./tools.mjs` (main-agent): a `tool-ask-user` row in its preset.
+
+### Tests
+
+- **The engine, 3** (`patch.rs`): dsh's algorithm (a field replaced
+  whole, root and group inserts, a later patch on an inserted row, a
+  name mismatch, a missing row, a non-group insert, a patch without id);
+  `!!js` refused with its line and column, a non-list file and a
+  non-mapping entry; a path-named row and a disabled engine row.
+- **The binary, 2** (`tests/cli.rs`): a file shaped like Play This
+  Life's, with literal values, written fresh: the DeepSeek row patched by
+  id, `agent-default-model` on `anthropic`, the registry's default, the
+  built-in preset off, an inline `main-agent` preset with a persona and a
+  tool policy, `fs-local`, an `llm-pi-ai` `anthropic` route and a
+  `tool-todo` row inserted; the ask reaches the Anthropic stand-in with
+  the row's key, model, output limit and effort, the persona alone (the
+  profile's prompt rows), `todo_write` single-task, and the run stored
+  under the harness home. And the refusals: a `!!js` value at its line,
+  a path-named row, `KARAKA_PLUGINS` beside the file.
+- The workspace: 1791 passed and 1 ignored.
+
+### A live check
+
+The CLI fixture is the check: a real run needs Play This Life's own file,
+which `!!js` and path-named rows still block.
