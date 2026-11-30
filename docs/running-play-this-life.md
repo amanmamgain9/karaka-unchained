@@ -146,10 +146,12 @@ rows by id and inserts its own, and dsh's launcher reads `./.env` and
 - [x] `application-mcp`: off without `KARAKA_MCP_URL`.
 - [x] `credentials` (`dsh-credentials-local`): the store and the `.env`
   layers are read; writes and the watcher are step C.
-- [ ] `session-log-deepseek` (`enabled: false`) and no compaction: the
-  binary mounts both by default; matching the profile takes a
-  `session-log-deepseek` row with `enabled: false` and `disabled: true`
-  rows for `compaction-basic` and `tool-result-pruner`.
+- [x] `session-log-deepseek` (`enabled: false`) and no compaction: with
+  `--patch`, the built-in `session-log-deepseek` row already has
+  `enabled: false`, and inserting a second row is refused as a duplicate.
+  Matching the profile takes only `disabled: true` rows for
+  `compaction-basic` and `tool-result-pruner`, which Play This Life's
+  `karaka-service-tokens` branch has.
 - [ ] `system-prompt` (`includeHarnessIdentity: false`,
   `includeRuntimeContext: false`, `personaPrefix` from
   `KARAKA_SYSTEM_PROMPT`): `KARAKA_SYSTEM` only. No effect for PTL, whose
@@ -276,10 +278,11 @@ a patch file may name (`patch.rs`,
   `name: '@deepseek-ai/dsh-persona'`, `prefix`, `complete` and
   `includeRuntimeContext` as written.
   - **main-agent's `guides`** (`[./skills/task-management/SKILL.md]`):
-    Play This Life's own wrapper, not dsh's, and not ported. Two options:
-    inline the guide's text, without its frontmatter, at the end of
-    `prefix`; or a `guides` option ported into the binary later. Not
-    chosen yet.
+    Play This Life's own wrapper, not dsh's, and not ported. Chosen:
+    Play This Life's config generator (`scripts/karaka-config.mjs` on its
+    `karaka-service-tokens` branch) appends the guide's text, without its
+    frontmatter, to `prefix`, as its `persona.mjs` did. The binary needs
+    nothing new.
 - **`skill-filesystem`** (`../skill-filesystem.mjs`, main-agent and
   completion-assessment): `name: '@deepseek-ai/dsh-skill-filesystem'`;
   completion-assessment's `customSkillDirs` (`process.cwd() + …`)

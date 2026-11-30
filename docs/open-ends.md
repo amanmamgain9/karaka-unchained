@@ -77,8 +77,16 @@ Last updated 2026-11-30, after the SDK's service tokens.
     and `verifyGrant` on its `service-tokens` branch, which isn't pushed
     or published (publishing is your call). It verifies the shared
     vectors, and Rust verifies the tokens it signed (`ts-signed.json`).
-    Left: a release, then Play This Life moving its `service-auth.ts`
-    and `tokens.ts` grant onto it.
+    Play This Life is moved onto it, and onto the Rust binary, on its
+    `karaka-service-tokens` branch (a worktree at
+    `nov-finalizations/play-this-life-tokens`, not pushed): the app's
+    tokens and grants through the SDK, the grant's browser session kept
+    on the admission (`chatAdmissions.sessionId`), a config generator in
+    place of `!!js`, the launch scripts on `KARAKA_BIN`, and its
+    TypeScript plugins removed. Left: pushing and publishing the SDK,
+    then Play This Life's version bump; its Dockerfile shipping the
+    binary and the generator; the Postgres variant of the generated
+    patch, checked only with JSONL sessions.
   - **No key, no warning.** A `serve` with an assessment-events row
     whose application has no `publicKeys` starts, and refuses every
     worker token as `SERVICE_TOKEN_KEY`, as the contract has an
