@@ -744,6 +744,7 @@ dependencies = [
 name = "karaka"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "httpdate",
  "karaka-agent",
  "karaka-agent-default-model",

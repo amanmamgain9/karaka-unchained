@@ -8984,3 +8984,94 @@ The work is commit `6206d5b` in `karaka-sdk`, on the `service-tokens` branch fro
   claim is no grant, as Rust's `claims.get("grant")` sees it.
 - **The order of checks** is Rust's: direction, size, shape, header,
   key, signature, issuer, audience, time and `jti`, grant, replay.
+
+## Reading every stored chat: the cutover rehearsal
+
+`crates/karaka/tests/read_every_session.rs` is an ignored test. It reads
+every session in a Postgres session store the way `serve` reads one when
+a chat is opened or its history is asked for, and reports what doesn't
+read and what reads differently from the row Node's plugin wrote. It is
+rerunnable at the real cutover:
+
+```text
+KARAKA_DATABASE_URL=… KARAKA_DATABASE_SSL_CA_FILE=… \
+  cargo test -p karaka --test read_every_session -- --ignored --nocapture
+```
+
+- **Where it lives.** It is in `karaka` because that is the one crate
+  that depends on everything the open path touches: the Postgres store,
+  the transport's `project` and `application_state`, and the
+  projections serve registers. It is a test, not an example, so it fails
+  when a session doesn't read, and `cargo test` keeps its helpers
+  checked.
+- **It follows the open path, reading only.**
+  - `stat`;
+  - `open` with read access, then `read(0, None)`, which is what
+    `observe_session` does, and what resume does with write access;
+  - resume's suffix (closers, then `session/end-seed`), counted and
+    never appended;
+  - the restore into a fresh in-memory store with the projections serve
+    registers, then `history()`, `application_state` and every view;
+  - `project` for the history route.
+
+  A second connection, with `default_transaction_read_only`, reads each
+  row's text. It names the event behind a failure, finds lone surrogates
+  by field path, and compares each entry Rust read, written back, with
+  the stored row, key order aside.
+- **Privacy.** It prints ids, counts, types, seqs, field paths and error
+  kinds only. Quoted strings in errors are masked, names that don't look
+  like names are masked, and panics are caught without their messages.
+  It holds no data or ids from any database.
+- **Its store connection takes the advisory lock**, as any runtime does.
+  A `serve` started on the same store while it runs waits for it to
+  finish (about 70 s for the copy below).
+
+### The run against the restored copy of production (2026-12-01)
+
+The copy held every chat production had stored, all written by Play
+This Life's TypeScript plugin (`@karaka-ai` alpha.7).
+
+- **Every session read.**
+  - Every session listed, stat'd, opened, read and restored, with its
+    history and projections built.
+  - Every event parsed into a typed event or passthrough.
+  - No failures and no panics. No inbox projection stopped on an
+    invalid splice.
+  - Every entry, written back, equals its stored row: no field
+    dropped, added or changed, and no number written differently.
+- **Read differently, though nothing failed:**
+  - **No unknown types.** Kept as passthrough: `approval/asked` and
+    `approval/decided`, `llm/retry` and `llm/retry-started`,
+    `model/selection`,
+    `session/end-seed`, `todo/write` and `working-directory/change`.
+    `assistant/attempt` is typed and reads exactly.
+  - **No lone surrogates** in this copy. The open item stands for rows
+    written later.
+  - **`eventCount` is in no stored header.** It was a field of Node's
+    listing, not of the row, and nothing in serve reads it.
+  - **`delegationDepth: 0`** is in older headers. Rust reads it as the
+    default 0, and never rewrites a stored header.
+  - **No seeded sessions**, no `inherited_event_count` above 0, and no
+    `parentSession`.
+  - **`session/end-seed`.** A few logs already end with one. The first
+    open of every other session appends one, as dsh's resume does.
+  - **A few sessions have a turn left open.** Their first open appends
+    closers before the marker, as dsh's resume does.
+- **Continuing chats.** With the app's whole stack on the copy (Next.js,
+  `karaka serve` on the restored store, the assessment worker), two
+  multi-turn main-agent chats of two users each took a new message
+  through `/v1` with a `chats` token: the history came back whole, and
+  the turn completed with a reply. The worker meanwhile ran queued
+  assessment work, its usage accepted by the app.
+- **How a chat maps to a session.**
+  - The chat id is the session id, verbatim (`SessionId::new(chat_id)`).
+  - The store holds no tenant or user. Ownership lives in
+    `KarakaIdentity`'s memory. A stored root chat with no record is
+    restored to the first owner the authenticated application names
+    (`prepare`, then `restore`), after the browser credential's signed
+    chat and owner are checked.
+  - In Play This Life, that owner is `{ tenantId: KARAKA_TENANT_ID (by
+    default KARAKA_APPLICATION_ID, "play-this-life"), userId: the
+    assistantThreads row's playerKey }`, for the thread whose
+    `karakaChatId` is the chat.
+  - Not every main-agent session has such a row.

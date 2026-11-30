@@ -118,3 +118,5 @@ tokio = { workspace = true, features = ["rt", "net", "io-util", "time"] }
 tokio-postgres = { version = "=0.7.18", default-features = false, features = ["runtime"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["std", "aws-lc-rs"] }
 tokio-rustls = { version = "=0.26.6", default-features = false }
+# `read_every_session` runs the raw connection's messages.
+futures-util.workspace = true
