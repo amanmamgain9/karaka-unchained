@@ -83,10 +83,19 @@ Last updated 2026-11-30, after the SDK's service tokens.
     tokens and grants through the SDK, the grant's browser session kept
     on the admission (`chatAdmissions.sessionId`), a config generator in
     place of `!!js`, the launch scripts on `KARAKA_BIN`, and its
-    TypeScript plugins removed. Left: pushing and publishing the SDK,
-    then Play This Life's version bump; its Dockerfile shipping the
-    binary and the generator; the Postgres variant of the generated
-    patch, checked only with JSONL sessions.
+    TypeScript plugins removed. The branch is pushed; it vendors the
+    SDK's file (byte-identical, verified against the shared vectors)
+    until an SDK release, so it runs on the published alpha.7. Its image
+    builds the binary from a pinned karaka-unchained commit. Live
+    checks with real DeepSeek passed on JSONL and on Postgres (a
+    memory worker's turn, `save_memory` through Play This Life's tool
+    gate, usage verified, a replay refused, the history back after a
+    restart). Left: an SDK release, when a second application needs
+    it; a full local run of the app with the browser chat and user
+    grants; rehearsing the cutover on a copy of production's session
+    data, written by the TypeScript plugin (see "Unverified: a
+    switchover with Node's runtime"); the production variables
+    `KARAKA_ID` and `KARAKA_BIN`.
   - **No key, no warning.** A `serve` with an assessment-events row
     whose application has no `publicKeys` starts, and refuses every
     worker token as `SERVICE_TOKEN_KEY`, as the contract has an
