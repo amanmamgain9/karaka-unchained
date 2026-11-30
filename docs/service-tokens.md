@@ -214,18 +214,23 @@ A verifier that isn't configured (no keys) refuses every token with
   This Life reads them. Each usage delivery attempt signs a fresh `usage`
   token; `/v1/assessment-work` verifies `assessment-work` tokens from its
   application's keys.
-- **TypeScript**: Karaka's SDK exports `signServiceToken`,
-  `verifyServiceToken`, `issueGrant` and `verifyGrant` for applications.
+- **TypeScript**: Karaka's SDK (`@karaka-ai/sdk`, `src/service-tokens.ts`)
+  exports `signServiceToken`, `createServiceTokenVerifier` (whose
+  `verify` holds the per-instance replay cache), `issueGrant` and
+  `verifyGrant` for applications, with the same checks in the same order
+  as the Rust side, down to JSON number and base64url handling.
 - **Shared vectors**: `crates/karaka-server-auth/tests/vectors/
   service-tokens.json`, with test-only P-256 key pairs (Karaka's, the
   application's, and one neither configures; marked as such, not
   secrets), fixed `now` values, and tokens: one valid per purpose, one
   with a grant, one per refusal code, the skew's edges, and grants. ES256 signatures are randomized, so vectors are verified, not
   re-signed.
-- **Both directions**: Rust verifies the vectors and tokens the TS SDK
-  signs; the TS SDK verifies the vectors and tokens Rust signs; each
-  side's own sign-then-verify round trip; a live check of a Karaka run
-  calling an app's tool endpoint with a grant.
+- **Both directions**: the TS SDK verifies the shared vectors, which Rust
+  signed; Rust verifies `crates/karaka-server-auth/tests/vectors/
+  ts-signed.json`, which the SDK's `scripts/sign-ts-vectors.mjs` signed
+  with the vectors' test-only keys, including hand-written parsing edges
+  with the code both sides give. Each side also round-trips its own
+  tokens.
 
 ## Decided
 

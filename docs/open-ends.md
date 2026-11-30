@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-29, after the approval row.
+Last updated 2026-11-30, after the SDK's service tokens.
 
 ## Needs you
 
@@ -72,10 +72,13 @@ Last updated 2026-11-29, after the approval row.
       This Life reads `KARAKA_APPLICATION_ID`, else `play-this-life`; the
       binary already uses that variable for the one session `ask` opens,
       so the row names it (`applicationId`).
-  - **The TypeScript side.** Karaka's SDK's `signServiceToken`,
-    `verifyServiceToken`, `issueGrant` and `verifyGrant`, verifying the
-    same vector file, and each side verifying the other's tokens; then
-    the live check of a run calling an app's tool endpoint with a grant.
+  - **The TypeScript side is built but not released.** `@karaka-ai/sdk`
+    has `signServiceToken`, `createServiceTokenVerifier`, `issueGrant`
+    and `verifyGrant` on its `service-tokens` branch, which isn't pushed
+    or published (publishing is your call). It verifies the shared
+    vectors, and Rust verifies the tokens it signed (`ts-signed.json`).
+    Left: a release, then Play This Life moving its `service-auth.ts`
+    and `tokens.ts` grant onto it.
   - **No key, no warning.** A `serve` with an assessment-events row
     whose application has no `publicKeys` starts, and refuses every
     worker token as `SERVICE_TOKEN_KEY`, as the contract has an

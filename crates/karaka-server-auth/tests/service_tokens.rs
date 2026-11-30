@@ -125,6 +125,57 @@ fn the_shared_vectors_verify_as_they_say() {
     }
 }
 
+/// The TypeScript SDK's tokens and grant (`ts-signed.json`, written by
+/// `@karaka-ai/sdk`'s `scripts/sign-ts-vectors.mjs` with the shared
+/// vectors' test-only keys) verify here, and the parsing edges it signed by
+/// hand give the code the TypeScript verifier gives.
+#[test]
+fn the_typescript_sides_tokens_verify_here() {
+    let vectors = vectors();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/ts-signed.json");
+    let signed: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let tokens = signed["tokens"].as_array().unwrap();
+    for purpose in Purpose::ALL {
+        assert!(
+            tokens
+                .iter()
+                .any(|case| case["expect"] == "ok" && case["purpose"] == purpose.name()),
+            "no TypeScript token for {}",
+            purpose.name()
+        );
+    }
+    for case in tokens {
+        let name = case["name"].as_str().unwrap();
+        let signer = case["signer"].as_str().unwrap();
+        let (from, to) = parties(signer);
+        let verifier = Verifier::new(from, to, keys(&vectors, signer));
+        let token = case["token"].as_str().unwrap();
+        let purpose = purpose(case["purpose"].as_str().unwrap());
+        let result = verifier.verify(token, purpose, case["now"].as_u64().unwrap());
+        match case["expect"].as_str().unwrap() {
+            "ok" => {
+                let verified = result.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+                assert_eq!(verified.grant.as_deref(), case["grant"].as_str(), "{name}");
+                assert_eq!(verified.exp - verified.iat, 60, "{name}");
+            }
+            code => assert_eq!(result.map_err(Refusal::code), Err(code), "{name}"),
+        }
+    }
+    for case in signed["grants"].as_array().unwrap() {
+        let grant = verify_grant(
+            case["token"].as_str().unwrap(),
+            APPLICATION_ID,
+            &keys(&vectors, "app"),
+            case["now"].as_u64().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(grant.tenant_id, case["delegation"]["tenantId"]);
+        assert_eq!(grant.user_id, case["delegation"]["userId"]);
+        assert_eq!(grant.chat_id, case["delegation"]["chatId"]);
+        assert_eq!(grant.request_id, case["delegation"]["requestId"]);
+    }
+}
+
 /// Each side signs every purpose it signs, and the other side's verifier
 /// takes it; every attempt is a fresh token, so a retry passes the replay
 /// cache.

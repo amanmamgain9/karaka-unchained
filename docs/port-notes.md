@@ -8931,3 +8931,56 @@ streams slowly so the cancel lands mid-turn.
 There is none: nothing under `serve` asks for an approval. You decided
 to leave approvals untested live until a deployment needs a source
 (open-ends).
+
+## Service tokens: the TypeScript side, in `@karaka-ai/sdk`
+
+The work is commit `6206d5b` in `karaka-sdk`, on the `service-tokens` branch from alpha.7
+(`2e48e37`). It isn't pushed, and the version isn't bumped.
+
+### What was built there
+
+- **`src/service-tokens.ts`**, exported from the index:
+  - `signServiceToken`, `createServiceTokenVerifier` (a
+    `ServiceTokenVerifier` whose `verify` holds the per-instance replay
+    cache), `issueGrant` and `verifyGrant`;
+  - the types: `ServiceParty`, `ServicePurpose`, `ServiceDelegation`;
+  - `ServiceTokenError`, carrying the refusal code;
+  - the constants of the contract.
+  - It uses `node:crypto` only: ES256 with `ieee-p1363`, and
+    `randomUUID` for the `jti`.
+  - The clock can be passed as `now`, in seconds.
+  - Keys are PEM (with `\n` escapes) or `KeyObject`s.
+- **Its tests**:
+  - the shared vectors, copied byte for byte (karaka-unchained
+    `f1b9ee9`), each verified with its expected outcome;
+  - round trips of every purpose;
+  - a grant carried through a `tools` token;
+  - the parsing edges;
+  - escaped PEMs;
+  - the packed-consumer check, which signs and verifies too.
+- **`scripts/sign-ts-vectors.mjs`** wrote
+  `crates/karaka-server-auth/tests/vectors/ts-signed.json`:
+  - one token per purpose, a `tools` token with a grant, and the grant;
+  - 12 hand-written edges, each with the code both sides must give.
+  `the_typescript_sides_tokens_verify_here` verifies them all.
+
+### Where TypeScript and Rust could part, and how they don't
+
+- **Numbers**: `iat` and `exp` must be written as plain integers within
+  u64, as serde_json's `as_u64` reads them. The SDK reads each number's
+  source text through `JSON.parse`'s reviver context, so `1.0`, `1e3`
+  and `-0` are refused as Rust refuses them. Values past 2^53 are
+  compared exactly as BigInt.
+- **JSON**: as serde_json reads it.
+  - strict UTF-8 with no byte-order mark;
+  - a lone surrogate is malformed;
+  - 127 nested levels pass and 128 fail;
+  - a repeated key keeps its last value.
+  I checked these against serde_json before matching them.
+- **base64url**: unpadded only, the URL alphabet only, no lone sixth of
+  a byte, as `karaka-jws`'s `decode_url` reads it. Node's own decoder is
+  more lenient.
+- **A `grant: null` claim** is a grant claim, refused; only an absent
+  claim is no grant, as Rust's `claims.get("grant")` sees it.
+- **The order of checks** is Rust's: direction, size, shape, header,
+  key, signature, issuer, audience, time and `jti`, grant, replay.

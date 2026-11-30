@@ -1,0 +1,190 @@
+{
+  "note": "TEST-ONLY. Signed by the TypeScript SDK (@karaka-ai/sdk, scripts/sign-ts-vectors.mjs) with the test-only keys of service-tokens.json, for the Rust verifier. Not secrets. The contract is docs/service-tokens.md.",
+  "karakaId": "test",
+  "applicationId": "test-app",
+  "tokens": [
+    {
+      "name": "ts tools",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnRvb2xzIiwicHVycG9zZSI6InRvb2xzIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjYyOTQ1Y2U3LWYyMWYtNDVlMC1hMDFhLWI2YjAzZGVmMzE0OCJ9.BYCB5K1WiBi45iOWqouUsSvEIs996nKLK76cWCQM1KtPlwQexy4dhtXvwKTeh-UWMEAGf1hkfKvHq0ZxUvJkNw",
+      "signer": "karaka",
+      "purpose": "tools",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "ts approvals",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOmFwcHJvdmFscyIsInB1cnBvc2UiOiJhcHByb3ZhbHMiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MCwianRpIjoiYjU3MDAwMTQtZDM3My00YmE0LWE4ZWMtN2YwODU4MTA1MjZlIn0.13pt0SsUGhOpZWfhI7r9-WLl-eN7EtqzU8dWvDlWinvSb7oG8XDmn8ZTQtUiKPni_5vDEAaBJ5Fkk0OpN62LIA",
+      "signer": "karaka",
+      "purpose": "approvals",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "ts admission",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOmFkbWlzc2lvbiIsInB1cnBvc2UiOiJhZG1pc3Npb24iLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MCwianRpIjoiYTI5MGZhYTMtOWY1MC00ZWFhLWExMTctMWY2Y2VlZDdlMGUzIn0.NcNo-qKz76bb6LKzySjgx3WgumryWBFCduPnxrCTvaSJWJH_CIDWbwXA9pxdtGOINXM8FUZdxqQS6T8WjR879A",
+      "signer": "karaka",
+      "purpose": "admission",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "ts usage",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6ImI4ZDFiZDJmLWE0N2UtNGFhNC1iOTgyLTE1NWQ1MGI3MGM0MCJ9.orZwUfKnkJaf3lV_B2H2gNh7Kv8TYnwBOMeY7J2-8WzGGqHs_wkOYcfZiQR_TVywm6cGkSLKnisWqfIPWz7dPQ",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "ts assessment-work",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJzdWIiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJrYXJha2E6dGVzdDphc3Nlc3NtZW50LXdvcmsiLCJwdXJwb3NlIjoiYXNzZXNzbWVudC13b3JrIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6ImQ1ZWVmNmJiLWIzYjctNDBjZi1iZDRlLTU5Y2JhOTg0NWE5ZSJ9.P_I9GDEdnNtlkVJtPVU-s4SA9Te3DxRWubRgs0i0YR0OnmJLOKpffZWrdG2t2FRbzgpiW9AZquMQM4eRKPo9TQ",
+      "signer": "app",
+      "purpose": "assessment-work",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "ts delegated-access",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJzdWIiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJrYXJha2E6dGVzdDpkZWxlZ2F0ZWQtYWNjZXNzIiwicHVycG9zZSI6ImRlbGVnYXRlZC1hY2Nlc3MiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MCwianRpIjoiYmFhOTVhNjItZTgyOC00NjhmLTk0MWUtMGRiYzNkMmU0ZmMzIn0.GPmPfM9ueXc4pdhdJtKV6_uIqKOzZ5TcT3K4gQFLlrsPNdVsaRYhS7K-NQCFQXP-gUikpNsl3d8nlKlrbfdtEA",
+      "signer": "app",
+      "purpose": "delegated-access",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "ts health",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJzdWIiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJrYXJha2E6dGVzdDpoZWFsdGgiLCJwdXJwb3NlIjoiaGVhbHRoIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6IjBjYWU0YzkyLTk1ODItNDA0NC04MTQ0LTFmMmE2Njk3OGIyNyJ9.XVplYcmIaO_m3Rg10_vfW9ciKW1xOim573qHMEg3P0qPKTJ__fyUBhtch5y6ESBVOh1FE5poaBNfTZZq3KqYQA",
+      "signer": "app",
+      "purpose": "health",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "ts chats",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJzdWIiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJrYXJha2E6dGVzdDpjaGF0cyIsInB1cnBvc2UiOiJjaGF0cyIsImlhdCI6MTgwMDAwMDAwMCwiZXhwIjoxODAwMDAwMDYwLCJqdGkiOiJmNjAzNGIwZi1hNzJkLTRiZjQtOGM4NC1hN2NiOTE2OTJiOWIifQ.G81CakRKFrOhY7C7Rz8KLNHyxdRwykCN3fMqz6A15oxLwi2mFAThUkM9IMZgcmQvgFFILy96DNuAvxzwqYpT_g",
+      "signer": "app",
+      "purpose": "chats",
+      "now": 1800000001,
+      "expect": "ok"
+    },
+    {
+      "name": "ts tools with a grant",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnRvb2xzIiwicHVycG9zZSI6InRvb2xzIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImp0aSI6ImFhMmE2OTA0LWEyMDMtNGIzOC04ZmY4LTBhYTNkYjllMjE3YSIsImdyYW50IjoiZXlKaGJHY2lPaUpGVXpJMU5pSXNJbXRwWkNJNkltRndjQzEwWlhOMExURWlMQ0owZVhBaU9pSnJZWEpoYTJFdFozSmhiblFyYW5kMEluMC5leUpwYzNNaU9pSmhjSEE2ZEdWemRDMWhjSEFpTENKaGRXUWlPaUpoY0hBNmRHVnpkQzFoY0hBaUxDSndkWEp3YjNObElqb2laM0poYm5RaUxDSnBZWFFpT2pFNE1EQXdNREF3TURBc0ltVjRjQ0k2TVRnd01EQXdNRGt3TUN3aWFuUnBJam9pWldVNVpETmxaamt0TW1Wa09TMDBZV0kyTFRrek5Ea3RNVFJsTWpZNU1XVXlZbUk0SWl3aVpHVnNaV2RoZEdsdmJpSTZleUowWlc1aGJuUkpaQ0k2SW5SbGJtRnVkQ0lzSW5WelpYSkpaQ0k2SW5WelpYSWlMQ0pqYUdGMFNXUWlPaUpqYUdGMElpd2ljbVZ4ZFdWemRFbGtJam9pY21WeGRXVnpkQzB4SW4xOS45MUlSU09ITzZhWlNIREN6M0R1c0ZhYXFPV0lUQzUwOTZpQnVQREFsMThONmRRM2Y4bTJWdHdpNHpNa1RpN3A0b0EzZXJEU2pweDJyaThuNUhaSHA1dyJ9.dAQukrtCs-pVMC_HYSf-WSi6lwiIDtxoeQYuYB8W6r_l9XzraR4mnDNBIol2md4Dig1mmjCegBwPEAdaq5GJeQ",
+      "signer": "karaka",
+      "purpose": "tools",
+      "now": 1800000000,
+      "expect": "ok",
+      "grant": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2EtZ3JhbnQrand0In0.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJhcHA6dGVzdC1hcHAiLCJwdXJwb3NlIjoiZ3JhbnQiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDkwMCwianRpIjoiZWU5ZDNlZjktMmVkOS00YWI2LTkzNDktMTRlMjY5MWUyYmI4IiwiZGVsZWdhdGlvbiI6eyJ0ZW5hbnRJZCI6InRlbmFudCIsInVzZXJJZCI6InVzZXIiLCJjaGF0SWQiOiJjaGF0IiwicmVxdWVzdElkIjoicmVxdWVzdC0xIn19.91IRSOHO6aZSHDCz3DusFaaqOWITC5096iBuPDAl18N6dQ3f8m2Vtwi4zMkTi7p4oA3erDSjpx2ri8n5HZHp5w"
+    },
+    {
+      "name": "edge: iat written with a fraction",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS0xIiwiaWF0IjoxODAwMDAwMDAwLjAsImV4cCI6MTgwMDAwMDA2MH0.DJApsLfDCM5crxOXKTCndqs921cFqast-983_Mr1ftsfoDAJzNtSDPiUcS1J8IRhYSYLXoXYEkcFimq_7_V_MQ",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_TIME"
+    },
+    {
+      "name": "edge: iat written with an exponent",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS0yIiwiaWF0IjoxLjhlOSwiZXhwIjoxODAwMDAwMDYwfQ.MW588I3BLUlQw3GJAsJXeWtftHOmdQxck-VVYySugo3hWvU07gwP5U42uzyd24cwKcXNguhwc5y8WiAutiFncQ",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_TIME"
+    },
+    {
+      "name": "edge: iat as a string",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS0zIiwiaWF0IjoiMTgwMDAwMDAwMCIsImV4cCI6MTgwMDAwMDA2MH0.rKDD32d1ppxCqzDLkoYYbAD6nWBtxKZaQoC7KAL7hdiZUeodkKLV-OYdb1131VTO6ZCVmBUSP-WVoEw81UbXVg",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_TIME"
+    },
+    {
+      "name": "edge: times past 2^53, within u64",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS00IiwiaWF0IjoxODQ0Njc0NDA3MzcwOTU1MTYwNiwiZXhwIjoxODQ0Njc0NDA3MzcwOTU1MTYxNX0.7-2qKPufQb63A2NKqoHlhArRANVHOajkhZg-VKDgf0h5J0lOXc9Revxft_skrAJtFb2PLd8WsEnKCb4v-ditVw",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_TIME"
+    },
+    {
+      "name": "edge: a repeated iss, the last one right",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS01IiwiaXNzIjoia2FyYWthOm90aGVyIiwiaXNzIjoia2FyYWthOnRlc3QiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MH0.Jpvz4TwVoUS2OrOIYhS-43-lrxnquKLxWYD_4Sb-L_JzfxlEYOy3HgaRpMgG7D2Hg4QaW1NPHIXklyT0I6lA_A",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "ok"
+    },
+    {
+      "name": "edge: a repeated iss, the last one wrong",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS02IiwiaXNzIjoia2FyYWthOnRlc3QiLCJpc3MiOiJrYXJha2E6b3RoZXIiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MH0.IP6jz_13-0j3NswVINXYz6qqInuWueoKu-V1ewYxFxyAc5yzaQBzEEfbXuamAc4rMZo_tDqk2drxbgtMDwU1pw",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_ISSUER"
+    },
+    {
+      "name": "edge: a null grant",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS03IiwiZ3JhbnQiOm51bGwsImlhdCI6MTgwMDAwMDAwMCwiZXhwIjoxODAwMDAwMDYwfQ.eeCa9CaJsnCTqdz_OGYxfxgaO95YpE4dvQNeihV5tSG6zXEP0ZobTnMJSNMgMlp2qin-uJqFBxAXWUaybeXpVQ",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_GRANT"
+    },
+    {
+      "name": "edge: a header with a byte-order mark",
+      "token": "77u_eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS04IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjB9.6ffjTPWhPKosjOVw12JZGLZ7P1DZFcu9ZLYUblxMgUNbsnLSGOizwAoDeKJwevkQLnH0GY0nwGknqlJqBC3CqA",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_MALFORMED"
+    },
+    {
+      "name": "edge: a lone surrogate",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS05IiwieCI6Ilx1ZDgwMCIsImlhdCI6MTgwMDAwMDAwMCwiZXhwIjoxODAwMDAwMDYwfQ.xrDmDkigLcnLAWhNuCh_CF6OB1cPVlE5oS15PrN1gYsFadNkDHJIIxRxdPlVMKsEnvPSwGDUUyqLNtKlOFlHGw",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_MALFORMED"
+    },
+    {
+      "name": "edge: nesting 127 deep",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS0xMCIsIngiOltbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW11dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXSwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjB9.HLBbslJmt3_d45KQ-OVOZKojd7-wOJt7cVG92d061_Qe0oUWBsfmMxRMVa070bIk82CKR_Ud0l9SzWOukdFQiw",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "ok"
+    },
+    {
+      "name": "edge: nesting 128 deep",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS0xMSIsIngiOltbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tdXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDA2MH0.wxeQDnpvdzLJsS4WIULsffz-b_tFakNACh39kIhzhw9OIjlRQetjAtJGuWWsZyjAt-kXQ-BRry34PHo2DDPVCg",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_MALFORMED"
+    },
+    {
+      "name": "edge: a padded signature",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImthcmFrYS10ZXN0LTEiLCJ0eXAiOiJrYXJha2Etc2VydmljZStqd3QifQ.eyJpc3MiOiJrYXJha2E6dGVzdCIsInN1YiI6ImthcmFrYTp0ZXN0IiwiYXVkIjoiYXBwOnRlc3QtYXBwOnVzYWdlIiwicHVycG9zZSI6InVzYWdlIiwianRpIjoiZWRnZS0xMiIsImlhdCI6MTgwMDAwMDAwMCwiZXhwIjoxODAwMDAwMDYwfQ.wHucPcEkMsHIW3dRaXMEkK7xud4jvjnl2lpi5lhNazAMBXMIc2IJTJ0OzxQgiXwTkZxb0H2jn2D4L9oQqaj3aA=",
+      "signer": "karaka",
+      "purpose": "usage",
+      "now": 1800000000,
+      "expect": "SERVICE_TOKEN_MALFORMED"
+    }
+  ],
+  "grants": [
+    {
+      "name": "ts grant",
+      "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImFwcC10ZXN0LTEiLCJ0eXAiOiJrYXJha2EtZ3JhbnQrand0In0.eyJpc3MiOiJhcHA6dGVzdC1hcHAiLCJhdWQiOiJhcHA6dGVzdC1hcHAiLCJwdXJwb3NlIjoiZ3JhbnQiLCJpYXQiOjE4MDAwMDAwMDAsImV4cCI6MTgwMDAwMDkwMCwianRpIjoiZWU5ZDNlZjktMmVkOS00YWI2LTkzNDktMTRlMjY5MWUyYmI4IiwiZGVsZWdhdGlvbiI6eyJ0ZW5hbnRJZCI6InRlbmFudCIsInVzZXJJZCI6InVzZXIiLCJjaGF0SWQiOiJjaGF0IiwicmVxdWVzdElkIjoicmVxdWVzdC0xIn19.91IRSOHO6aZSHDCz3DusFaaqOWITC5096iBuPDAl18N6dQ3f8m2Vtwi4zMkTi7p4oA3erDSjpx2ri8n5HZHp5w",
+      "now": 1800000600,
+      "expect": "ok",
+      "delegation": {
+        "tenantId": "tenant",
+        "userId": "user",
+        "chatId": "chat",
+        "requestId": "request-1"
+      }
+    }
+  ]
+}
