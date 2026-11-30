@@ -74,12 +74,12 @@ Last updated 2026-11-30, after the SDK's service tokens.
       so the row names it (`applicationId`).
   - **The TypeScript side is built but not released.** `@karaka-ai/sdk`
     has `signServiceToken`, `createServiceTokenVerifier`, `issueGrant`
-    and `verifyGrant` on its `service-tokens` branch, which isn't pushed
-    or published (publishing is your call). It verifies the shared
+    and `verifyGrant` on its `service-tokens` branch, which is pushed but
+    not merged or published (publishing is your call). It verifies the shared
     vectors, and Rust verifies the tokens it signed (`ts-signed.json`).
     Play This Life is moved onto it, and onto the Rust binary, on its
     `karaka-service-tokens` branch (a worktree at
-    `nov-finalizations/play-this-life-tokens`, not pushed): the app's
+    `nov-finalizations/play-this-life-tokens`): the app's
     tokens and grants through the SDK, the grant's browser session kept
     on the admission (`chatAdmissions.sessionId`), a config generator in
     place of `!!js`, the launch scripts on `KARAKA_BIN`, and its
@@ -90,9 +90,17 @@ Last updated 2026-11-30, after the SDK's service tokens.
     checks with real DeepSeek passed on JSONL and on Postgres (a
     memory worker's turn, `save_memory` through Play This Life's tool
     gate, usage verified, a replay refused, the history back after a
-    restart). Left: an SDK release, when a second application needs
-    it; a full local run of the app with the browser chat and user
-    grants; rehearsing the cutover on a copy of production's session
+    restart). A full local run of the app passed too, with real
+    Anthropic (`claude-haiku-5-5`, the profile's default), on a throwaway
+    Supabase Postgres with all 277 migrations: browser sign-in,
+    onboarding and Home chat streamed over the browser socket, tool
+    calls under the user's grant (admission stored `sessionId`), usage
+    accepted, a question answered from the browser, a cancel recorded
+    as `turn/end` aborted by the user, and after restarting the whole
+    stack the chat's history back from Postgres and a follow-up turn
+    that remembered it ("Running it locally" in
+    `running-play-this-life.md`). Left: an SDK release, when a second
+    application needs it; rehearsing the cutover on a copy of production's session
     data, written by the TypeScript plugin (see "Unverified: a
     switchover with Node's runtime"); the production variables
     `KARAKA_ID` and `KARAKA_BIN`.

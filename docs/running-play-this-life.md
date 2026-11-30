@@ -290,3 +290,41 @@ a patch file may name (`patch.rs`,
 - **`main-agent-tools`** (`./tools.mjs`, main-agent): a row
   `name: '@deepseek-ai/dsh-tool-ask-user'` in main-agent's file; its
   allow list needn't name the tool.
+
+## Running it locally
+
+How the full local run of 2026-12-01 was set up, on Play This Life's
+`karaka-service-tokens` branch. Everything was throwaway and removed
+afterwards; nothing touched a real database or `.env`.
+
+- **Database.** Supabase's own Postgres image
+  (`public.ecr.aws/supabase/postgres`), which has the `anon`,
+  `authenticated` and `service_role` roles and the `auth` schema the
+  migrations need. Apply `supabase/migrations/*` in file order, except
+  `20261010082430_native_database_responses.sql`, which goes where
+  `20261018007100` would sort (`scripts/database-schema.mjs` does the
+  same). The app and Karaka both require TLS: give the server a
+  certificate from a throwaway CA and point `DATABASE_SSL_CA_FILE` and
+  `KARAKA_DATABASE_SSL_CA_FILE` at the CA.
+- **Karaka's login.** `karaka provision-postgres <file>` with
+  `DATABASE_URL` and the CA; the `KARAKA_DATABASE_URL` line it writes
+  goes into `.env.local`.
+- **`.env.local`.** `.env.example`'s keys, with three fresh ES256 key
+  pairs (app service, Karaka service, browser; the private ones by
+  `_FILE`), a random `BETTER_AUTH_SECRET`, placeholders for
+  `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and `KARAKA_BIN` at a
+  release build. The model key goes in the launch command's
+  environment, not the file.
+- **A user.** Sign-up is closed and Google can't sign in locally, so:
+  an `auth_user` row with `emailVerified`, an `appAdmins` row (billing
+  isn't configured, and an admin skips it), and a password from
+  `server/auth/reviewer-password.ts`'s `setReviewerPassword`. Sign in at
+  `/reviewer`.
+- **`npm run dev`.** If the machine's inotify instances run out (other
+  dev servers hold them), Next.js loops on ".next/dev was deleted";
+  `WATCHPACK_POLLING=true` fixes it. Once, after its Fast Refresh
+  rebuilt, every app page stayed on "Loading…" with no errors until the
+  stack was restarted; Karaka wasn't involved.
+- **Expected in the log.** One `POST /api/karaka/tools 400` at start:
+  Karaka's MCP client tries the newer handshake first, the app's tool
+  server refuses it, and the client falls back, as dsh's SDK does.
