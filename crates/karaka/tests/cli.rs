@@ -91,18 +91,18 @@ fn karaka(args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
     let output = run(args, &env, stdin);
     if let Some(root) = stored {
         check_stored_streams(&root);
-        let _ = std::fs::remove_dir_all(&root);
     }
     output
 }
 
-/// A temporary directory of this test's own for a chat's sessions.
-fn fresh_sessions() -> PathBuf {
+/// A temporary directory of this test's own for a chat's sessions, not yet
+/// made, removed when it drops.
+fn fresh_sessions() -> Scratch {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!("karaka-cli-chat-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    root
+    Scratch(root)
 }
 
 /// Reads every session stored under `root` and checks each against its
@@ -165,6 +165,7 @@ fn run_in(cwd: Option<&Path>, args: &[&str], env: &[(&str, String)], stdin: &str
     for (name, value) in env {
         command.env(name, value);
     }
+    die_with_the_test(&mut command);
     let mut child = command.spawn().expect("the binary runs");
     // Taking stdin out of `child` and dropping it closes the pipe, so the
     // binary sees the end of its input.
@@ -1278,11 +1279,11 @@ fn asks_deepseek_in_the_messages_format() {
 #[test]
 fn ask_shows_the_projects_skills_and_loads_an_invoked_one() {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let project = std::env::temp_dir().join(format!(
+    let project = Scratch(std::env::temp_dir().join(format!(
         "karaka-cli-skills-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
+    )));
     let skill = project.join(".agents/skills/demo");
     std::fs::create_dir_all(&skill).unwrap();
     std::fs::write(
@@ -1342,8 +1343,8 @@ fn ask_shows_the_projects_skills_and_loads_an_invoked_one() {
     let _ = std::fs::remove_dir_all(&project);
 }
 
-/// A temporary directory of this test's own.
-fn scratch(name: &str) -> PathBuf {
+/// A temporary directory of this test's own, removed when the test ends.
+fn scratch(name: &str) -> Scratch {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "karaka-cli-{name}-{}-{}",
@@ -1352,7 +1353,97 @@ fn scratch(name: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    Scratch(dir)
+}
+
+/// A test's temporary directory, removed when it drops, so a test that
+/// panics or returns early leaves nothing under the temporary directory.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A spawned binary that outlives a single call, such as `serve`. When it
+/// drops, at the test's end or as a panic unwinds, the child is killed if
+/// it still runs, and reaped. A test that stops it itself, as with SIGTERM,
+/// does so through the guard, which derefs to the [`Child`].
+///
+/// [`Child`]: std::process::Child
+struct Running(std::process::Child);
+
+impl std::ops::Deref for Running {
+    type Target = std::process::Child;
+
+    fn deref(&self) -> &std::process::Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Running {
+    fn deref_mut(&mut self) -> &mut std::process::Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+/// Spawns `command` as a [`Running`] that dies with the test.
+fn spawn_running(command: &mut Command) -> Running {
+    die_with_the_test(command);
+    Running(command.spawn().expect("the binary runs"))
+}
+
+/// On Linux, the binary gets SIGKILL when the thread that spawned it ends
+/// (`PR_SET_PDEATHSIG`), so a test process that is killed, where no drop
+/// runs, takes its servers with it. It fires when the spawning thread
+/// exits, not the process; each test runs on a thread of its own and its
+/// children are meant to end with it, so that is the moment wanted.
+fn die_with_the_test(command: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent = std::process::id();
+        // SAFETY: between fork and exec the closure calls only `prctl` and
+        // `getppid`, which are async-signal-safe, and allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // The test may have ended before the signal was set.
+                if libc::getppid() as u32 != parent {
+                    libc::_exit(1);
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = command;
 }
 
 /// Two presets with their own personas and allow lists; `scout` also has a
@@ -2136,7 +2227,8 @@ fn bad_plugin_rows_fail_at_startup_saying_where() {
 #[test]
 fn a_second_chat_in_a_stored_session_carries_on_the_conversation() {
     // A fresh directory of its own: no test touches a real session store.
-    let root = std::env::temp_dir().join(format!("karaka-cli-sessions-{}", std::process::id()));
+    let root =
+        Scratch(std::env::temp_dir().join(format!("karaka-cli-sessions-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&root);
     let settings = |address: std::net::SocketAddr, session: &str| {
         vec![
@@ -2815,7 +2907,7 @@ fn serve_listens_until_sigterm() {
         .env("ANTHROPIC_API_KEY", "test-key")
         .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
         .env("KARAKA_PORT", "0");
-    let mut child = command.spawn().expect("the binary runs");
+    let mut child = spawn_running(&mut command);
     let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     stderr.read_line(&mut line).unwrap();
@@ -2971,7 +3063,7 @@ fn serve_runs_an_application_chat_over_http() {
         .env("KARAKA_PRESETS", dir.join("presets.yml"))
         .env("KARAKA_SESSIONS", dir.join("sessions"))
         .env("DSH_HOME", &home);
-    let mut child = command.spawn().expect("the binary runs");
+    let mut child = spawn_running(&mut command);
     let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     stderr.read_line(&mut line).unwrap();
@@ -3141,7 +3233,7 @@ fn serve_routes_each_chat_to_its_selected_provider() {
         .env("KARAKA_PRESETS", dir.join("presets.yml"))
         .env("KARAKA_SESSIONS", dir.join("sessions"))
         .env("APP_CHAT", "chat-secret");
-    let mut child = command.spawn().expect("the binary runs");
+    let mut child = spawn_running(&mut command);
     let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     stderr.read_line(&mut line).unwrap();
@@ -3407,7 +3499,7 @@ fn serve_drives_a_browser_chat_over_the_socket() {
         .env("KARAKA_PRESETS", dir.join("presets.yml"))
         .env("KARAKA_SESSIONS", dir.join("sessions"))
         .env("APP_CHAT", "chat-secret");
-    let mut child = command.spawn().expect("the binary runs");
+    let mut child = spawn_running(&mut command);
     let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     stderr.read_line(&mut line).unwrap();
@@ -3599,7 +3691,7 @@ fn serve_admits_browser_requests_through_the_application() {
         .env("KARAKA_SESSIONS", dir.join("sessions"))
         .env("APP_CHAT", "chat-secret")
         .env("KARAKA_SIGNING_KEY", karaka_private.replace('\n', "\\n"));
-    let mut child = command.spawn().expect("the binary runs");
+    let mut child = spawn_running(&mut command);
     let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     stderr.read_line(&mut line).unwrap();
@@ -3870,7 +3962,7 @@ fn an_application_tool_call_carries_its_requests_grant() {
         .env("KARAKA_PRESETS", dir.join("presets.yml"))
         .env("KARAKA_SESSIONS", dir.join("sessions"))
         .env("KARAKA_SIGNING_KEY", karaka_private.replace('\n', "\\n"));
-    let mut child = command.spawn().expect("the binary runs");
+    let mut child = spawn_running(&mut command);
     let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     stderr.read_line(&mut line).unwrap();
@@ -4165,7 +4257,7 @@ fn the_browser_chat_streams_a_prompt_steers_and_attaches() {
         .env("KARAKA_PRESETS", dir.join("presets.yml"))
         .env("KARAKA_SESSIONS", dir.join("sessions"))
         .env("KARAKA_SIGNING_KEY", karaka_private.replace('\n', "\\n"));
-    let mut child = command.spawn().expect("the binary runs");
+    let mut child = spawn_running(&mut command);
     let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     stderr.read_line(&mut line).unwrap();
@@ -4425,7 +4517,7 @@ fn the_browser_chat_answers_questions_and_cancels() {
         .env("KARAKA_PRESETS", dir.join("presets.yml"))
         .env("KARAKA_SESSIONS", dir.join("sessions"))
         .env("KARAKA_SIGNING_KEY", karaka_private.replace('\n', "\\n"));
-    let mut child = command.spawn().expect("the binary runs");
+    let mut child = spawn_running(&mut command);
     let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     stderr.read_line(&mut line).unwrap();
@@ -4684,7 +4776,8 @@ fn ask_stores_each_run_and_a_session_id_carries_one_on() {
                 .build()
                 .unwrap()
                 .block_on(async {
-                    let persistence = JsonlPersistence::new(JsonlConfig::new(&root)).unwrap();
+                    let persistence =
+                        JsonlPersistence::new(JsonlConfig::new(root.as_path())).unwrap();
                     let handle = persistence
                         .open(
                             &karaka_session::SessionId::new(id.as_str()),
@@ -5252,7 +5345,7 @@ fn serve_mounts_the_assessment_routes() {
         .env("KARAKA_PORT", "0")
         .env("KARAKA_PLUGINS", &plugins)
         .env("KARAKA_BROWSER_PUBLIC_KEY", pem.replace('\n', "\\n"));
-    let mut child = command.spawn().expect("the binary runs");
+    let mut child = spawn_running(&mut command);
     let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     stderr.read_line(&mut line).unwrap();
@@ -5417,12 +5510,13 @@ mod postgres {
         tokio::runtime::Runtime::new().unwrap()
     }
 
-    /// A plugins file of its own with `row`.
-    fn plugins_file(name: &str, row: &str) -> PathBuf {
+    /// A plugins file of its own with `row`, in a directory removed when
+    /// the [`Scratch`] drops.
+    fn plugins_file(name: &str, row: &str) -> (Scratch, PathBuf) {
         let dir = scratch(name);
         let file = dir.join("plugins.yml");
         std::fs::write(&file, row).unwrap();
-        file
+        (dir, file)
     }
 
     /// The stored events of session `id`, read as the administrator.
@@ -5449,7 +5543,7 @@ mod postgres {
         };
         let runtime = runtime();
         let db = runtime.block_on(TestDb::new(&url, "cli_chat"));
-        let plugins = plugins_file(
+        let (_dir, plugins) = plugins_file(
             "pg-chat",
             &format!(
                 "- id: session-persistence-postgres\n  config:\n    schema: {}\n    role: {}\n    ssl: false\n",
@@ -5546,13 +5640,10 @@ mod postgres {
 
     /// Starts `karaka serve` with `env`, and reads its stderr until it
     /// says where it listens, keeping the lines before.
-    // The child goes back to the caller, which waits for it; a serve that
-    // ended before listening has already exited.
-    #[allow(clippy::zombie_processes)]
     fn start_serve(
         env: &[(&str, String)],
     ) -> (
-        std::process::Child,
+        Running,
         std::io::BufReader<std::process::ChildStderr>,
         Vec<String>,
     ) {
@@ -5573,7 +5664,7 @@ mod postgres {
         for (name, value) in env {
             command.env(name, value);
         }
-        let mut child = command.spawn().expect("the binary runs");
+        let mut child = spawn_running(&mut command);
         let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
         let mut lines = Vec::new();
         loop {
@@ -5606,7 +5697,7 @@ mod postgres {
         };
         let runtime = runtime();
         let db = runtime.block_on(TestDb::new(&url, "cli_serve"));
-        let plugins = plugins_file(
+        let (_dir, plugins) = plugins_file(
             "pg-serve",
             &format!(
                 "- name: session-postgres\n  config: {{ schema: {}, role: {}, ssl: false }}\n",
@@ -5774,7 +5865,8 @@ mod postgres {
 
         // A chat signs in as it, with the plugin's defaults, over verified
         // TLS with the CA from its variable.
-        let plugins = plugins_file("pg-provisioned", "- id: session-persistence-postgres\n");
+        let (_dir, plugins) =
+            plugins_file("pg-provisioned", "- id: session-persistence-postgres\n");
         let (address, server) = serve(vec![streamed(&anthropic_text("Stored."))]);
         let output = run(
             &["chat"],

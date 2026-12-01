@@ -120,3 +120,8 @@ rustls = { version = "=0.23.46", default-features = false, features = ["std", "a
 tokio-rustls = { version = "=0.26.6", default-features = false }
 # `read_every_session` runs the raw connection's messages.
 futures-util.workspace = true
+
+# `cli.rs` sets PR_SET_PDEATHSIG on the servers it spawns, so they die with
+# the test.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
