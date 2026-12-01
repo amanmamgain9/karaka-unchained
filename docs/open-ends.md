@@ -99,17 +99,16 @@ Last updated 2026-11-30, after the SDK's service tokens.
     as `turn/end` aborted by the user, and after restarting the whole
     stack the chat's history back from Postgres and a follow-up turn
     that remembered it ("Running it locally" in
-    `running-play-this-life.md`). Left: an SDK release, when a second
-    application needs it; merging the app's `main` into the branch (it
-    has moved on, with a migration the branch lacks); the production
-    variables `KARAKA_ID` and `KARAKA_BIN`; and at the cutover itself,
-    rerunning `read_every_session` on the live store and the handover
-    from Node's runtime (see "Unverified: a switchover with Node's
-    runtime"). The cutover rehearsal on a restored copy of production
+    `running-play-this-life.md`). The cutover rehearsal on a restored copy of production
     passed (2026-12-01): every stored session read with no failure and
     no difference, two real multi-turn chats continued with a completed
     turn, and the assessment worker ran queued work (port notes,
-    "Reading every stored chat").
+    "Reading every stored chat"). **Production runs on the Rust binary
+    since 2026-12-01** ("The production cutover" in the port notes).
+    Left: an SDK release, when a second application needs it; and the
+    app's `main`, which still lacks the release (the branch is 8 commits
+    ahead, a fast-forward), so the next ordinary release from `main`
+    would put Node's runtime back.
   - **No key, no warning.** A `serve` with an assessment-events row
     whose application has no `publicKeys` starts, and refuses every
     worker token as `SERVICE_TOKEN_KEY`, as the contract has an
@@ -142,13 +141,6 @@ Last updated 2026-11-30, after the SDK's service tokens.
   newest catalog still on the surface over a copy of every event, as dsh
   does. A long session would want the latest catalog kept as the log
   grows. (Skills, step C)
-- **Unverified: a switchover with Node's runtime.** The lock key matches
-  the plugin's source, but no Node runtime has shared a store with this
-  one. The rows are settled: `read_every_session` read every session in a
-  restored copy of production, all of them written by Node's plugin, with
-  no failure and no difference. The handover itself, Node's runtime
-  stopping while `karaka serve` waits on one schema, is still unrun.
-  (Session storage in Postgres; the cutover rehearsal)
 - **Postgres storage, small differences from the plugin:**
   - a seeded `create` without a count passes, since `CreateOptions`
     can't tell "not given" from 0;
@@ -157,8 +149,8 @@ Last updated 2026-11-30, after the SDK's service tokens.
     postgres.js passes it on;
   - the default roots are the system's, not Node's bundled list;
   - a row Node wrote with a lone surrogate (`\udXXX`) doesn't read.
-    Production's copy had none at the cutover rehearsal; rerun
-    `read_every_session` at the cutover to be sure.
+    Production had none at the rehearsal, nor on a fresh copy read
+    just before the cutover.
 
   (Session storage in Postgres)
 - **Background write failures aren't logged.** The `LiveWriter` keeps a

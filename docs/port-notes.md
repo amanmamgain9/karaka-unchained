@@ -9075,3 +9075,47 @@ This Life's TypeScript plugin (`@karaka-ai` alpha.7).
     assistantThreads row's playerKey }`, for the thread whose
     `karakaChatId` is the chat.
   - Not every main-agent session has such a row.
+
+## The production cutover: Play This Life on the Rust binary
+
+On 2026-12-01 Play This Life's production moved from Node's runtime to
+`karaka serve`. The app's branch `karaka-service-tokens` was released
+with its `main` merged in.
+
+- **Neither deploy order works.** The service tokens changed format: the
+  old `play-this-life:app` issuer with purpose `service-api`, against the
+  contract's parties and purposes (`chats`, `tools`, `admission`…).
+  Node's runtime speaks only the old one and the Rust binary only the
+  new. So new web with old runtime, or the reverse, refuses every chat
+  call. And the app's tool row has `failOnStartupError: true`, so a Rust
+  runtime that boots against the old web refuses to start: the web must
+  go first.
+- **So the two switch together, with a short planned outage.** The
+  app's `npm run release -- --together` runs the usual checks, backup,
+  migration rehearsal and migration, then:
+  1. builds the runtime image and pushes it to the host
+     (`.lightsail/deploy.sh --build-only`);
+  2. deploys and smokes the web candidate;
+  3. promotes it, then runs `deploy.sh --swap-built` straight away.
+
+  If the swap fails, it promotes the previous web straight back, so the
+  old pair serves again. Chat was down 28.7 s, from the promote starting
+  to the swap finishing; requests to the public endpoint during the swap
+  all succeeded, and chats waited 0.6 s between Caddy's switch and the
+  takeover.
+- **The handover worked as Node's did.** The new container listened,
+  logged that another runtime owned the store, and took it over the
+  moment Node's exited: the advisory lock's key is the same unquoted
+  `schema.prefix_sessions` text on both sides (`hashtextextended`).
+- **The rows were read first, on a fresh copy.** `read_every_session`
+  takes the store's lock, so it can't run on the live store beside a
+  serving runtime. It ran on a read-only dump of the two session tables
+  taken minutes before, restored into a local Postgres with TLS and a
+  `karaka_runtime` login from `provision-postgres`: every session read,
+  with no lone surrogate and no difference.
+- **Settings.** `KARAKA_ID` is new on both sides, the same value in the
+  web's and the host's settings. `KARAKA_BIN` needs nothing: the image
+  sets it. The launcher passes the host's `PORT` on as `KARAKA_PORT`.
+- **After it.** The release's live check passed: a signed-in read and
+  save, and a main-agent chat that answered with a tool call. The new
+  runtime's log has no error lines.
