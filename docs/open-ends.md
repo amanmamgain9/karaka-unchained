@@ -105,10 +105,9 @@ Last updated 2026-11-30, after the SDK's service tokens.
     turn, and the assessment worker ran queued work (port notes,
     "Reading every stored chat"). **Production runs on the Rust binary
     since 2026-12-01** ("The production cutover" in the port notes).
-    Left: an SDK release, when a second application needs it; and the
-    app's `main`, which still lacks the release (the branch is 8 commits
-    ahead, a fast-forward), so the next ordinary release from `main`
-    would put Node's runtime back.
+    The app's `main` is the released commit, so ordinary releases ship
+    the binary from now on. Left: an SDK release, when a second
+    application needs it.
   - **No key, no warning.** A `serve` with an assessment-events row
     whose application has no `publicKeys` starts, and refuses every
     worker token as `SERVICE_TOKEN_KEY`, as the contract has an
