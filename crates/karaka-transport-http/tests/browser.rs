@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use common::{Ended, ORIGIN, Opened, Options, Server, browser, start};
 use karaka_agent::Agent;
-use karaka_session::{SessionEvent, SessionId, TurnStart};
+use karaka_session::{Passthrough, SessionEvent, SessionId, TurnStart};
+use karaka_transport_http::ws::Incoming;
 use karaka_transport_http::{BrowserConfig, TransportConfig};
 use karaka_user_approval::{ApprovalOutcome, ApprovalRequest, ApprovalService};
 use karaka_user_questions::{
@@ -617,6 +618,102 @@ async fn a_socket_that_never_says_hello_or_whose_credential_expires_is_closed() 
         expiring.ended().await,
         Ended::Closed(Some(4401), "Browser credential expired".into())
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ping_flood_that_never_reads_is_still_cut_by_the_heartbeat() {
+    // Unread pongs once blocked the socket's loop on its write: no timer
+    // fired again, and the pings queued without limit.
+    let server = server_with(BrowserConfig {
+        heartbeat_ms: 500,
+        ..browser()
+    })
+    .await;
+    let mut socket = server.open().await;
+    socket
+        .hello(&server.signer.token("user", "chat", 120))
+        .await;
+    let flood = tokio::spawn(async move {
+        while socket
+            .try_frame(karaka_transport_http::ws::OP_PING, &[7; 125])
+            .await
+            .is_ok()
+        {}
+    });
+    tokio::time::timeout(Duration::from_secs(10), flood)
+        .await
+        .expect("the flood is cut within 10 s")
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pongs_answer_the_latest_ping() {
+    let server = server_with(browser()).await;
+    let token = server.signer.token("user", "chat", 120);
+    let mut socket = server.open().await;
+    for ping in 1..=5_u8 {
+        socket
+            .frame(karaka_transport_http::ws::OP_PING, &[ping])
+            .await;
+    }
+    socket
+        .send(&json!({ "type": "hello", "credential": token }))
+        .await;
+    // A pong may be written before the later pings arrive, so the count
+    // varies; the last pong always answers the last ping.
+    let mut pongs = Vec::new();
+    loop {
+        match socket.next_frame().await.unwrap() {
+            Incoming::Pong(payload) => pongs.push(payload),
+            Incoming::Text(text) => {
+                assert_eq!(
+                    serde_json::from_str::<Value>(&text).unwrap()["type"],
+                    "ready"
+                );
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(pongs.last(), Some(&vec![5]), "{pongs:?}");
+    assert!(pongs.windows(2).all(|pair| pair[0] < pair[1]), "{pongs:?}");
+    socket
+        .frame(karaka_transport_http::ws::OP_PING, b"again")
+        .await;
+    assert_eq!(
+        socket.next_frame().await.unwrap(),
+        Incoming::Pong(b"again".to_vec())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_that_stops_reading_is_cut_past_the_write_budget() {
+    let (server, token) = with_chat().await;
+    let chat = server
+        .runtime
+        .get::<karaka_session::SessionStore>()
+        .get(&SessionId::new("chat"))
+        .unwrap();
+    // Four 1 MiB events: each follow's snapshot is over 4 MiB.
+    for _ in 0..4 {
+        chat.append(SessionEvent::Passthrough(Passthrough {
+            event_type: "test/bulk".into(),
+            data: json!("x".repeat(1 << 20)),
+            surface_op: None,
+            source_event_seqs: None,
+        }))
+        .unwrap();
+    }
+    let mut socket = server.open().await;
+    socket.hello(&token).await;
+    for id in 0..12 {
+        socket
+            .send(&json!({ "type": "follow", "id": id.to_string(), "chatId": "chat" }))
+            .await;
+    }
+    // Unread, 12 snapshots outgrow the TCP buffers and the 16 MiB budget.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(socket.ended().await, Ended::Cut);
 }
 
 fn question() -> Vec<AskUserQuestionItem> {

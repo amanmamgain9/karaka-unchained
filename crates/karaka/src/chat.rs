@@ -55,6 +55,7 @@ use karaka_token_meter::TokenMeterPlugin;
 use karaka_tool_ask_user::{AskUserConfig, AskUserPlugin};
 use karaka_tool_skill::ToolSkillPlugin;
 use karaka_tool_todo::TodoToolPlugin;
+use karaka_tool_web::ToolWebPlugin;
 use karaka_tool_working_directory::WorkingDirectoryToolPlugin;
 use karaka_tools::{
     PreExecuteFuture, PreExecuteListener, PreExecuteNext, PreToolDecision, ToolExecution,
@@ -63,6 +64,8 @@ use karaka_tools::{
 use karaka_transport_http::TransportHttpPlugin;
 use karaka_user_approval::{ApprovalConfig, ApprovalPlugin, ApprovalPolicy, ApprovalService};
 use karaka_user_questions::{UserQuestions, UserQuestionsPlugin};
+use karaka_web::WebPlugin;
+use karaka_web_search_deepseek::WebSearchDeepSeekPlugin;
 use karaka_webserver::{WebServerConfig, WebServerPlugin};
 use karaka_working_directory::WorkingDirectoryPlugin;
 
@@ -90,10 +93,10 @@ const SHORT_RESULT: usize = 80;
 /// The plugins `chat` and `ask` both run: the model provider, the system
 /// prompt, the tools and sessions, the sessions' projections, the host's
 /// files and each session's working directory with its tool, the todo
-/// tool, the user-questions service with the `ask_user_question` tool, the
-/// skills with the `skill` tool, the agent loop, and the retry plugin,
-/// which retries a failed request as the provider's policy says before the
-/// turn gives up.
+/// tool, web search with the `web_search` tool, the user-questions service
+/// with the `ask_user_question` tool, the skills with the `skill` tool,
+/// the agent loop, and the retry plugin, which retries a failed request as
+/// the provider's policy says before the turn gives up.
 ///
 /// `chat` says the plugins are for `karaka chat`, which has the
 /// `current_time` tool, and watches the skill roots for changes, as dsh
@@ -405,7 +408,10 @@ pub fn loop_plugins(
     // the chat API verify, from server-auth's keys.
     let tokens =
         keyed || run_policy.is_some() || (serving && (assessment.is_some() || delegated.is_some()));
-    if global.server_auth.is_some() || tokens {
+    let web_search = std::mem::take(&mut global.web_search_deepseek).mounted();
+    // DeepSeek search resolves its key through the credentials, as dsh's
+    // does with the `credentials` row its base bundle always mounts.
+    if global.server_auth.is_some() || tokens || web_search.is_some() {
         plugins.push(Box::new(CredentialsPlugin::with(
             crate::launch::credentials(),
         )));
@@ -424,6 +430,22 @@ pub fn loop_plugins(
         } else {
             ServerAuthPlugin::bearer(auth)
         }));
+    }
+    // Web search, as dsh's base bundle mounts `web`, `web-search-deepseek`
+    // and `tool-web` (`bundle/base/cordis.patch.yml:454-490`), or as their
+    // rows say. Before the presets, so a tool policy may name `web_search`.
+    // Without rows, `web` has no fetch provider and `tool-web` no
+    // `web_fetch`: neither is ported (`plugins.rs`).
+    if let Some(web) = std::mem::take(&mut global.web).mounted() {
+        plugins.push(Box::new(WebPlugin::new(web.0)));
+    }
+    if let Some(config) = web_search {
+        plugins.push(Box::new(
+            WebSearchDeepSeekPlugin::new(config).with_credentials(),
+        ));
+    }
+    if let Some(tool) = std::mem::take(&mut global.tool_web).mounted() {
+        plugins.push(Box::new(ToolWebPlugin::new(tool.0)));
     }
     // Play This Life's assessment events: the save's push always; the
     // routes and the doorbell under `serve`.

@@ -44,6 +44,11 @@ karaka-working-directory.workspace = true
 karaka-tool-working-directory.workspace = true
 # The model's task list.
 karaka-tool-todo.workspace = true
+# Web search: the seam, DeepSeek's provider, and the model's `web_search`
+# tool, as dsh's base bundle mounts them.
+karaka-web.workspace = true
+karaka-web-search-deepseek.workspace = true
+karaka-tool-web.workspace = true
 # Questions the model asks the user, and its tool for asking them. The
 # binary answers them on the terminal.
 karaka-user-questions.workspace = true

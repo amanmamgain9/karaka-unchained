@@ -1,0 +1,20 @@
+[package]
+name = "karaka-web"
+description = "The web seam: search and fetch request and result types, the provider registries, and execution-time provider selection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# For the plugin that provides the seam.
+karaka-kernel.workspace = true
+# The cancel a search or fetch carries: a cause-less signal, as dsh's
+# `AbortSignal`, the one the skill and question services use.
+karaka-fs.workspace = true
+# The `web` row's config arrives as JSON, as other rows' do.
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

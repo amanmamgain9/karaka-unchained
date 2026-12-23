@@ -178,7 +178,18 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        only for localhost). The URL must sign in as the
                        restricted role; session-persistence-postgres
                        names it too
-Karaka's package names, such as @karaka-ai/mcp-application, work too.
+  web, web-search-deepseek, tool-web
+                       web search, mounted without rows as dsh's base
+                       bundle mounts them: web (searchProvider
+                       deepseek-official), web-search-deepseek (apiKeyEnv
+                       DEEPSEEK_API_KEY; apiKey, baseURL, model,
+                       apiVersion, maxTokens, maxUses) and tool-web's
+                       web_search tool (searchTimeoutMs 60000,
+                       searchMaxResults 8, searchMaxQueries 4; fetch must
+                       be false: web_fetch isn't ported). A row
+                       configures one, and disabled: true turns it off
+Package names, such as @karaka-ai/mcp-application or
+@deepseek-ai/dsh-tool-web, work too.
 An application's tools reach a session only when the application owns
 it (KARAKA_APPLICATION_ID and the rest), and only the names both its
 row and the session's preset allow: a preset's tool-policy allow list

@@ -788,11 +788,14 @@ dependencies = [
  "karaka-tool-policy",
  "karaka-tool-skill",
  "karaka-tool-todo",
+ "karaka-tool-web",
  "karaka-tool-working-directory",
  "karaka-tools",
  "karaka-transport-http",
  "karaka-user-approval",
  "karaka-user-questions",
+ "karaka-web",
+ "karaka-web-search-deepseek",
  "karaka-webserver",
  "karaka-working-directory",
  "libc",
@@ -1430,6 +1433,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "karaka-tool-web"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "karaka-fs",
+ "karaka-kernel",
+ "karaka-model",
+ "karaka-scope",
+ "karaka-system-prompt",
+ "karaka-tools",
+ "karaka-web",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "karaka-tool-working-directory"
 version = "0.1.0"
 dependencies = [
@@ -1532,6 +1552,30 @@ dependencies = [
  "karaka-session-projection",
  "karaka-system-prompt",
  "karaka-tools",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "karaka-web"
+version = "0.1.0"
+dependencies = [
+ "karaka-fs",
+ "karaka-kernel",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "karaka-web-search-deepseek"
+version = "0.1.0"
+dependencies = [
+ "karaka-credentials",
+ "karaka-fs",
+ "karaka-kernel",
+ "karaka-web",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

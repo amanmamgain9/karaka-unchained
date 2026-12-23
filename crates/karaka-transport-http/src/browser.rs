@@ -5,6 +5,7 @@
 //! `browser-socket.ts`.)
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -31,8 +32,9 @@ use karaka_webserver::{
     Request, Response, TokioIo, Upgraded, Upgrades, body, on_upgrade, pathname,
 };
 use serde_json::{Map, Value, json};
-use tokio::io::ReadHalf;
-use tokio::sync::{mpsc, oneshot};
+use tokio::io::{ReadHalf, WriteHalf};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 
 use crate::controller::{Address, ApplicationChats, Follow, FollowFrame};
 use crate::error::AppError;
@@ -1065,10 +1067,11 @@ impl Browser {
     /// the credential expires, or the client misses a heartbeat. (Karaka:
     /// `serve`.)
     async fn serve(self: Arc<Self>, io: TokioIo<Upgraded>) {
-        let (read, mut write) = tokio::io::split(io);
-        let (incoming_tx, mut incoming) = mpsc::unbounded_channel();
+        let (read, write) = tokio::io::split(io);
+        let (incoming_tx, mut incoming) = mpsc::channel(INCOMING_FRAMES);
         let max = self.max_body_bytes;
         let reading = tokio::spawn(read_frames(read, max, incoming_tx));
+        let mut writer = Writer::spawn(write);
         let (out_tx, mut out) = mpsc::unbounded_channel::<Out>();
         let (push_tx, mut pushed) = mpsc::unbounded_channel::<Value>();
         let heartbeat = Duration::from_millis(self.config.heartbeat_ms);
@@ -1086,6 +1089,7 @@ impl Browser {
             Box<dyn std::future::Future<Output = Result<Option<BrowserCaller>, AppError>> + Send>,
         >;
         let mut admitting: Option<Admission> = None;
+        let mut peer_closed = false;
         let close = |code: u16, reason: &'static str| (Some(code), reason.to_owned());
         let ending: Option<(Option<u16>, String)> = loop {
             tokio::select! {
@@ -1102,16 +1106,15 @@ impl Browser {
                     };
                     let text = match message {
                         Incoming::Ping(payload) => {
-                            if ws::send(&mut write, ws::OP_PONG, &payload).await.is_err() {
-                                break None;
-                            }
+                            writer.pong(payload);
                             continue;
                         }
-                        Incoming::Pong => continue,
+                        Incoming::Pong(_) => continue,
                         Incoming::Close(code, reason) => {
-                            // ws echoes the peer's close.
-                            let _ = ws::send(&mut write, ws::OP_CLOSE, &ws::close_payload(code, &reason)).await;
-                            break None;
+                            // ws echoes the peer's close, and waits for
+                            // nothing more.
+                            peer_closed = true;
+                            break Some((code, reason));
                         }
                         Incoming::Binary(_) => break Some(close(CLOSE_PROTOCOL, "Invalid message")),
                         Incoming::Text(text) => {
@@ -1188,18 +1191,18 @@ impl Browser {
                         break None;
                     }
                     heard = false;
-                    if ws::send(&mut write, ws::OP_TEXT, json!({ "type": "ping" }).to_string().as_bytes()).await.is_err() {
+                    if !writer.send(ws::OP_TEXT, json!({ "type": "ping" }).to_string().into_bytes()) {
                         break None;
                     }
                 }
                 Some(event) = pushed.recv() => {
-                    if ws::send(&mut write, ws::OP_TEXT, event.to_string().as_bytes()).await.is_err() {
+                    if !writer.send(ws::OP_TEXT, event.to_string().into_bytes()) {
                         break None;
                     }
                 }
                 Some(item) = out.recv() => match item {
                     Out::Send(message) => {
-                        if ws::send(&mut write, ws::OP_TEXT, message.to_string().as_bytes()).await.is_err() {
+                        if !writer.send(ws::OP_TEXT, message.to_string().into_bytes()) {
                             break None;
                         }
                     }
@@ -1207,6 +1210,7 @@ impl Browser {
                         follows.remove(&id);
                     }
                 },
+                () = writer.failed() => break None,
             }
         };
         if let Some(id) = &channel {
@@ -1214,22 +1218,23 @@ impl Browser {
         }
         drop(follows);
         if let Some((code, reason)) = ending
-            && ws::send(&mut write, ws::OP_CLOSE, &ws::close_payload(code, &reason))
-                .await
-                .is_ok()
+            && writer.send(ws::OP_CLOSE, ws::close_payload(code, &reason))
         {
-            {
-                // Wait for the peer's close, as ws does, up to its 30 s.
-                let _ = tokio::time::timeout(Duration::from_secs(30), async {
-                    while let Some(message) = incoming.recv().await {
-                        if matches!(message, Ok(Incoming::Close(..)) | Err(_)) {
-                            break;
-                        }
+            // ws's 30 s close timer starts as the close is queued: it bounds
+            // the write, then the wait for the peer's close.
+            let _ = tokio::time::timeout(Duration::from_secs(30), async {
+                if !writer.closed().await || peer_closed {
+                    return;
+                }
+                while let Some(message) = incoming.recv().await {
+                    if matches!(message, Ok(Incoming::Close(..)) | Err(_)) {
+                        break;
                     }
-                })
-                .await;
-            }
+                }
+            })
+            .await;
         }
+        writer.abort();
         reading.abort();
     }
 
@@ -1283,19 +1288,112 @@ impl Browser {
     }
 }
 
+/// Frames read but not yet taken by the socket's loop. Past them the
+/// reader waits, and TCP holds back a peer that sends faster than the loop
+/// handles.
+const INCOMING_FRAMES: usize = 16;
+
+/// Bytes queued for the peer but not yet written. A peer this far behind
+/// isn't reading, and is cut. One frame is always taken while nothing
+/// waits, so a snapshot of any size still goes out.
+const MAX_QUEUED_BYTES: usize = 16 << 20;
+
 /// Reads frames until the connection ends, handing each to the socket's
 /// loop: reading isn't cancelled mid-frame.
 async fn read_frames(
     read: ReadHalf<TokioIo<Upgraded>>,
     max: usize,
-    sender: mpsc::UnboundedSender<Result<Incoming, ReadError>>,
+    sender: mpsc::Sender<Result<Incoming, ReadError>>,
 ) {
     let mut reader = ws::Reader::new(read, true, max);
     loop {
         let message = reader.read().await;
         let stop = message.is_err();
-        if sender.send(message).is_err() || stop {
+        if sender.send(message).await.is_err() || stop {
             return;
+        }
+    }
+}
+
+/// The socket's writes, made by a task of their own so the loop never
+/// waits on a peer that doesn't read: Node's writes don't block either,
+/// and the timers must still fire.
+struct Writer {
+    frames: mpsc::UnboundedSender<(u8, Vec<u8>)>,
+    pong: watch::Sender<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+    task: JoinHandle<std::io::Result<()>>,
+}
+
+impl Writer {
+    fn spawn(write: WriteHalf<TokioIo<Upgraded>>) -> Self {
+        let (frames, frames_rx) = mpsc::unbounded_channel();
+        let (pong, pong_rx) = watch::channel(Vec::new());
+        let queued = Arc::new(AtomicUsize::new(0));
+        let task = tokio::spawn(write_frames(write, frames_rx, pong_rx, Arc::clone(&queued)));
+        Self {
+            frames,
+            pong,
+            queued,
+            task,
+        }
+    }
+
+    /// Queues a frame; false when the peer is too far behind to take it, or
+    /// the connection failed.
+    fn send(&self, opcode: u8, payload: Vec<u8>) -> bool {
+        let queued = self.queued.load(Ordering::Acquire);
+        if queued > 0 && queued + payload.len() > MAX_QUEUED_BYTES {
+            return false;
+        }
+        self.queued.fetch_add(payload.len(), Ordering::AcqRel);
+        self.frames.send((opcode, payload)).is_ok()
+    }
+
+    /// Answers a ping. Only the latest unwritten pong is kept, as RFC 6455
+    /// §5.5.3 allows, so a ping flood costs nothing.
+    fn pong(&self, payload: Vec<u8>) {
+        self.pong.send_replace(payload);
+    }
+
+    /// Resolves once the connection fails.
+    async fn failed(&self) {
+        self.frames.closed().await;
+    }
+
+    /// Whether the queued close was written.
+    async fn closed(&mut self) -> bool {
+        matches!((&mut self.task).await, Ok(Ok(())))
+    }
+
+    fn abort(&self) {
+        self.task.abort();
+    }
+}
+
+/// Writes frames in order until a close, each pending pong before the next
+/// frame, since its ping came first.
+async fn write_frames(
+    mut write: WriteHalf<TokioIo<Upgraded>>,
+    mut frames: mpsc::UnboundedReceiver<(u8, Vec<u8>)>,
+    mut pong: watch::Receiver<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+) -> std::io::Result<()> {
+    loop {
+        tokio::select! {
+            biased;
+            Ok(()) = pong.changed() => {
+                let payload = pong.borrow_and_update().clone();
+                ws::send(&mut write, ws::OP_PONG, &payload).await?;
+            }
+            Some((opcode, payload)) = frames.recv() => {
+                ws::send(&mut write, opcode, &payload).await?;
+                queued.fetch_sub(payload.len(), Ordering::AcqRel);
+                if opcode == ws::OP_CLOSE {
+                    return Ok(());
+                }
+            }
+            else => return Ok(()),
         }
     }
 }

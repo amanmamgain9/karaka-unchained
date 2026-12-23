@@ -636,8 +636,22 @@ pub enum Ended {
 
 impl Socket {
     pub async fn frame(&mut self, opcode: u8, payload: &[u8]) {
+        self.try_frame(opcode, payload).await.unwrap();
+    }
+
+    /// Writes one frame, failing once the server has cut the connection.
+    pub async fn try_frame(&mut self, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
         let frame = karaka_transport_http::ws::encode(opcode, payload, Some([1, 2, 3, 4]));
-        self.writer.write_all(&frame).await.unwrap();
+        self.writer.write_all(&frame).await
+    }
+
+    /// The next frame as the codec reads it, control frames included.
+    pub async fn next_frame(
+        &mut self,
+    ) -> Result<karaka_transport_http::ws::Incoming, karaka_transport_http::ws::ReadError> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), self.reader.read())
+            .await
+            .expect("a frame within 10 s")
     }
 
     pub async fn send(&mut self, message: &Value) {
