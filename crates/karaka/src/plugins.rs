@@ -97,7 +97,27 @@
 //!   requires. It is mounted without a row as dsh's base bundle mounts it,
 //!   with `allowParallelInProgress: true`
 //!   (`bundle/base/cordis.patch.yml:437-440`); `disabled: true` turns it
-//!   off.
+//!   off;
+//! - `web` (`@deepseek-ai/dsh-web`): the web seam, with dsh's
+//!   `searchProvider` and `fetchProvider`;
+//! - `web-search-deepseek` (`@deepseek-ai/dsh-web-search-deepseek`):
+//!   DeepSeek's search provider, `deepseek-official`, with dsh's config
+//!   (`apiKey`, `apiKeyEnv`, `baseURL`, `model`, `apiVersion`, `maxTokens`,
+//!   `maxUses`), its key resolved through the credentials at each search;
+//! - `tool-web` (`@deepseek-ai/dsh-tool-web`): the model's `web_search`,
+//!   with dsh's config (`search`, `fetch`, `searchMaxResults`,
+//!   `searchMaxQueries`, `searchTimeoutMs`, and `fetchTimeoutMs` and
+//!   `fetchMaxOutputChars`, read and checked only). `web_fetch` isn't
+//!   ported, so `fetch` must be false.
+//!
+//!   The three are mounted without rows, as dsh's base bundle mounts them
+//!   (`bundle/base/cordis.patch.yml:454-490`): `web` with `searchProvider:
+//!   deepseek-official`, `web-search-deepseek` with `apiKeyEnv:
+//!   DEEPSEEK_API_KEY`, and `tool-web` with `searchTimeoutMs: 60000`. Two
+//!   departures, until `web-fetch-http` and `web_fetch` are ported: `web`
+//!   has no `fetchProvider: http`, and `tool-web` has `fetch: false`. A row
+//!   configures each, and `disabled: true` turns it off; the provider and
+//!   the tool need `web`.
 //!
 //! Anything else, an unknown key included, fails the start with a message
 //! that says where, and so do rows that don't fit together: an endpoint
@@ -120,7 +140,10 @@ use karaka_session_log_deepseek::SessionLogConfig;
 use karaka_session_postgres::PostgresConfig;
 use karaka_session_query::SessionQueryConfig;
 use karaka_tool_todo::TodoConfig;
+use karaka_tool_web::ToolWebConfig;
 use karaka_user_approval::{ApprovalConfig, ApprovalPolicy};
+use karaka_web::WebConfig;
+use karaka_web_search_deepseek::{DEEPSEEK_PROVIDER_ID, DeepSeekSearchConfig};
 
 use crate::providers::ProviderRow;
 use karaka_transport_http::{BrowserConfig, TransportConfig, normalize_base};
@@ -161,6 +184,36 @@ impl Default for TodoRow {
     fn default() -> Self {
         Self(TodoConfig {
             allow_parallel_in_progress: true,
+        })
+    }
+}
+
+/// The `web` row's config. Without a row, dsh's base bundle's, less its
+/// `fetchProvider: http`: no `http` provider exists yet. (Karaka's own.)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebRow(pub WebConfig);
+
+impl Default for WebRow {
+    fn default() -> Self {
+        Self(WebConfig {
+            search_provider: Some(DEEPSEEK_PROVIDER_ID.into()),
+            fetch_provider: None,
+        })
+    }
+}
+
+/// The `tool-web` row's config. Without a row, dsh's base bundle's
+/// `searchTimeoutMs: 60000`, with `fetch: false` where it has `true`:
+/// `web_fetch` isn't ported. (Karaka's own.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolWebRow(pub ToolWebConfig);
+
+impl Default for ToolWebRow {
+    fn default() -> Self {
+        Self(ToolWebConfig {
+            fetch: false,
+            search_timeout_ms: 60_000,
+            ..ToolWebConfig::default()
         })
     }
 }
@@ -214,6 +267,12 @@ pub struct GlobalPlugins {
     pub session_query: Row<SessionQueryConfig>,
     /// What the `tool-todo` row asks for.
     pub todo: Row<TodoRow>,
+    /// What the `web` row asks for.
+    pub web: Row<WebRow>,
+    /// What the `web-search-deepseek` row asks for.
+    pub web_search_deepseek: Row<DeepSeekSearchConfig>,
+    /// What the `tool-web` row asks for.
+    pub tool_web: Row<ToolWebRow>,
     /// The model provider rows, in the file's order (`providers.rs`).
     pub providers: Vec<ProviderRow>,
     /// The `agent-default-model` row's selection, and where the row is.
@@ -277,6 +336,9 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
     let mut session_log_at: Option<String> = None;
     let mut session_query_at: Option<String> = None;
     let mut todo_at: Option<String> = None;
+    let mut web_at: Option<String> = None;
+    let mut web_search_at: Option<String> = None;
+    let mut tool_web_at: Option<String> = None;
     let mut endpoints_at: Vec<String> = Vec::new();
     let empty = Value::Object(Map::new());
     for (place, row) in rows {
@@ -325,6 +387,12 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
             "session-query-sqlite" | "@deepseek-ai/dsh-session-query-sqlite"
         );
         let todo = matches!(name.as_str(), "tool-todo" | "@deepseek-ai/dsh-tool-todo");
+        let web = matches!(name.as_str(), "web" | "@deepseek-ai/dsh-web");
+        let web_search = matches!(
+            name.as_str(),
+            "web-search-deepseek" | "@deepseek-ai/dsh-web-search-deepseek"
+        );
+        let tool_web = matches!(name.as_str(), "tool-web" | "@deepseek-ai/dsh-tool-web");
         let approval = matches!(
             name.as_str(),
             "approval" | "user-approval" | "@deepseek-ai/dsh-user-approval"
@@ -339,6 +407,9 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
             (session_log, &session_log_at, "session-log-deepseek"),
             (session_query, &session_query_at, "session-query-sqlite"),
             (todo, &todo_at, "tool-todo"),
+            (web, &web_at, "web"),
+            (web_search, &web_search_at, "web-search-deepseek"),
+            (tool_web, &tool_web_at, "tool-web"),
         ] {
             if this && at.is_some() {
                 return Err(format!("{place} ({name}): only one {row} row may be given"));
@@ -370,6 +441,15 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
             } else if todo {
                 plugins.todo = Row::Disabled;
                 todo_at = Some(place);
+            } else if web {
+                plugins.web = Row::Disabled;
+                web_at = Some(place);
+            } else if web_search {
+                plugins.web_search_deepseek = Row::Disabled;
+                web_search_at = Some(place);
+            } else if tool_web {
+                plugins.tool_web = Row::Disabled;
+                tool_web_at = Some(place);
             }
             continue;
         }
@@ -560,6 +640,24 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                 plugins.pruner = Row::Configured(config);
                 pruner_at = Some(place);
             }
+            "web" | "@deepseek-ai/dsh-web" => {
+                let config = karaka_web::resolve_config(config)
+                    .map_err(|error| format!("{place}: {error}"))?;
+                plugins.web = Row::Configured(WebRow(config));
+                web_at = Some(place);
+            }
+            "web-search-deepseek" | "@deepseek-ai/dsh-web-search-deepseek" => {
+                let config = karaka_web_search_deepseek::resolve_config(config)
+                    .map_err(|error| format!("{place}: {error}"))?;
+                plugins.web_search_deepseek = Row::Configured(config);
+                web_search_at = Some(place);
+            }
+            "tool-web" | "@deepseek-ai/dsh-tool-web" => {
+                let config = karaka_tool_web::resolve_config(config)
+                    .map_err(|error| format!("{place}: {error}"))?;
+                plugins.tool_web = Row::Configured(ToolWebRow(config));
+                tool_web_at = Some(place);
+            }
             "application-http" | "@karaka-ai/transport-http" => {
                 if transport_at.is_some() {
                     return Err(format!(
@@ -573,12 +671,37 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events, delegated-access, approval, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model"
+                     application-run-policy, assessment-events, delegated-access, approval, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, web, web-search-deepseek, tool-web, llm-deepseek, llm-pi-ai and agent-default-model"
                 ));
             }
         }
     }
     check_applications(&plugins, catalog_at.as_deref(), &endpoints_at)?;
+    // The provider and the tool require the seam.
+    if let Row::Disabled = plugins.web {
+        let off = web_at.as_deref().unwrap_or(at);
+        for (on, name, place) in [
+            (
+                !matches!(plugins.web_search_deepseek, Row::Disabled),
+                "web-search-deepseek",
+                &web_search_at,
+            ),
+            (
+                !matches!(plugins.tool_web, Row::Disabled),
+                "tool-web",
+                &tool_web_at,
+            ),
+        ] {
+            if on {
+                return Err(match place {
+                    Some(place) => format!("{place}: needs the web row, which {off} turns off"),
+                    None => {
+                        format!("{off}: turns off web, which {name} needs; turn {name} off too")
+                    }
+                });
+            }
+        }
+    }
     if let Some(at) = &delegated_at {
         check_delegated(&plugins, at, transport_at.is_some())?;
     }
@@ -973,6 +1096,104 @@ mod tests {
         );
     }
 
+    /// dsh's base bundle mounts `web`, `web-search-deepseek` and
+    /// `tool-web`; Karaka's built-in rows leave fetch out. dsh's rows, by
+    /// package name, configure them, and `disabled: true` turns each off.
+    #[test]
+    fn the_web_rows_configure_or_disable_web_search() {
+        use super::{Row, ToolWebRow, WebRow};
+        let plugins = parse("", "plugins.yml").unwrap();
+        assert!(matches!(plugins.web, Row::Default));
+        assert!(matches!(plugins.web_search_deepseek, Row::Default));
+        assert!(matches!(plugins.tool_web, Row::Default));
+        let web = WebRow::default().0;
+        assert_eq!(web.search_provider.as_deref(), Some("deepseek-official"));
+        assert_eq!(web.fetch_provider, None);
+        let tool = ToolWebRow::default().0;
+        assert!(tool.search && !tool.fetch);
+        assert_eq!(
+            (
+                tool.search_timeout_ms,
+                tool.search_max_results,
+                tool.search_max_queries
+            ),
+            (60_000, 8, 4)
+        );
+        assert_eq!(
+            karaka_web_search_deepseek::DeepSeekSearchConfig::default().api_key_env,
+            "DEEPSEEK_API_KEY"
+        );
+
+        let plugins = parse(
+            "- id: web\n  name: '@deepseek-ai/dsh-web'\n  config:\n    searchProvider: deepseek-official\n    fetchProvider: http\n\
+             - id: web-search-deepseek\n  name: '@deepseek-ai/dsh-web-search-deepseek'\n  config:\n    apiKeyEnv: SEARCH_KEY\n    maxUses: 2\n\
+             - id: tool-web\n  name: '@deepseek-ai/dsh-tool-web'\n  config:\n    fetch: false\n    searchTimeoutMs: 10000\n",
+            "plugins.yml",
+        )
+        .unwrap();
+        let Row::Configured(WebRow(web)) = plugins.web else {
+            panic!("a configured web row");
+        };
+        assert_eq!(web.fetch_provider.as_deref(), Some("http"));
+        let Row::Configured(search) = plugins.web_search_deepseek else {
+            panic!("a configured web-search-deepseek row");
+        };
+        assert_eq!(
+            (search.api_key_env.as_str(), search.max_uses),
+            ("SEARCH_KEY", 2)
+        );
+        let Row::Configured(ToolWebRow(tool)) = plugins.tool_web else {
+            panic!("a configured tool-web row");
+        };
+        assert_eq!(tool.search_timeout_ms, 10_000);
+
+        let plugins = parse(
+            "- id: web\n  disabled: true\n- id: web-search-deepseek\n  disabled: true\n- id: tool-web\n  disabled: true\n",
+            "plugins.yml",
+        )
+        .unwrap();
+        assert!(matches!(plugins.web, Row::Disabled));
+        assert!(matches!(plugins.web_search_deepseek, Row::Disabled));
+        assert!(matches!(plugins.tool_web, Row::Disabled));
+        let plugins = parse("- id: tool-web\n  disabled: true\n", "plugins.yml").unwrap();
+        assert!(matches!(plugins.tool_web, Row::Disabled));
+        assert!(matches!(plugins.web, Row::Default));
+
+        for (text, message) in [
+            // dsh's tool-web row as its base bundle writes it.
+            (
+                "- id: tool-web\n  name: '@deepseek-ai/dsh-tool-web'\n  config: { fetch: true, searchTimeoutMs: 60000 }\n",
+                "plugins.yml: plugin 1 (@deepseek-ai/dsh-tool-web): tool-web: web_fetch isn't ported yet; set fetch: false",
+            ),
+            (
+                "- name: tool-web\n  config: { fetch: false, searchMaxQueries: 0 }\n",
+                "plugins.yml: plugin 1 (tool-web): tool-web: searchMaxQueries must be a positive integer",
+            ),
+            (
+                "- name: web\n  config: { searchProvider: 1 }\n",
+                "plugins.yml: plugin 1 (web): web: searchProvider (1) must be a string",
+            ),
+            (
+                "- name: web-search-deepseek\n  config: { apiKeyEnv: 'not a ref' }\n",
+                "plugins.yml: plugin 1 (web-search-deepseek): web-search-deepseek: apiKeyEnv: credential ref \"not a ref\" must match /^[A-Za-z_][A-Za-z0-9_]*$/",
+            ),
+            (
+                "- id: web\n  disabled: true\n",
+                "plugins.yml: plugin 1: turns off web, which web-search-deepseek needs; turn web-search-deepseek off too",
+            ),
+            (
+                "- id: web\n  disabled: true\n- id: web-search-deepseek\n  disabled: true\n- name: tool-web\n  config: { fetch: false }\n",
+                "plugins.yml: plugin 3 (tool-web): needs the web row, which plugins.yml: plugin 1 turns off",
+            ),
+            (
+                "- name: web\n- name: '@deepseek-ai/dsh-web'\n",
+                "plugins.yml: plugin 2 (@deepseek-ai/dsh-web): only one web row may be given",
+            ),
+        ] {
+            assert_eq!(refused(text), message, "{text}");
+        }
+    }
+
     /// dsh's base bundle mounts session-query-sqlite with `path:
     /// ':memory:'` and `openAt: never`; Karaka's TypeScript profile
     /// restates that row, which parses to the same config.
@@ -1028,7 +1249,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, delegated-access, approval, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, llm-deepseek, llm-pi-ai and agent-default-model",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, delegated-access, approval, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, web, web-search-deepseek, tool-web, llm-deepseek, llm-pi-ai and agent-default-model",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),

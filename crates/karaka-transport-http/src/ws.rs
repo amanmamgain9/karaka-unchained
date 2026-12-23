@@ -64,7 +64,7 @@ pub enum Incoming {
     Text(String),
     Binary(Vec<u8>),
     Ping(Vec<u8>),
-    Pong,
+    Pong(Vec<u8>),
     /// A close frame: its code, if it had one, and its reason.
     Close(Option<u16>, String),
 }
@@ -166,7 +166,7 @@ impl<R: AsyncRead + Unpin> Reader<R> {
             let (fin, opcode, payload) = frame(&mut self.io, self.masked, self.max - used).await?;
             match opcode {
                 OP_PING => return Ok(Incoming::Ping(payload)),
-                OP_PONG => return Ok(Incoming::Pong),
+                OP_PONG => return Ok(Incoming::Pong(payload)),
                 OP_CLOSE => return close_of(&payload),
                 OP_CONTINUATION => {
                     let Some((_, data)) = &mut message else {

@@ -333,6 +333,7 @@ fn the_placements_karaka_keeps_are_unique_integral_and_apart() {
     let orders = [
         SectionOrder::HarnessIdentity,
         SectionOrder::DeploymentPersonaPrefix,
+        SectionOrder::ToolWebSearch,
         SectionOrder::DeploymentPersonaSuffix,
     ]
     .map(SectionOrder::order);

@@ -40,6 +40,8 @@ pub const TOOL_ORDER_REST: &str = "<unlisted-tools>";
 pub enum SectionOrder {
     HarnessIdentity,
     DeploymentPersonaPrefix,
+    /// The `web_search` tool's guidance. (dsh: `TOOL_WEB_SEARCH`.)
+    ToolWebSearch,
     DeploymentPersonaSuffix,
 }
 
@@ -49,6 +51,7 @@ impl SectionOrder {
         match self {
             Self::HarnessIdentity => -1000.0,
             Self::DeploymentPersonaPrefix => 0.0,
+            Self::ToolWebSearch => 2000.0,
             Self::DeploymentPersonaSuffix => 10200.0,
         }
     }

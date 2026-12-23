@@ -1,0 +1,33 @@
+[package]
+name = "karaka-web-search-deepseek"
+description = "A web search provider backed by DeepSeek: one Anthropic-format Messages call with the native web_search server tool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# For the plugin that registers the provider.
+karaka-kernel.workspace = true
+# The seam the provider implements and registers into.
+karaka-web.workspace = true
+# The cancel a search carries.
+karaka-fs.workspace = true
+# The API key, resolved by reference at each search, as dsh's provider
+# resolves its `apiKeyEnv`.
+karaka-credentials.workspace = true
+# The HTTP client. Which features it gets is decided once, in the root
+# `Cargo.toml`.
+reqwest.workspace = true
+# The Messages API's JSON, and the recorded request's.
+serde.workspace = true
+serde_json.workspace = true
+# `macros` to race credential resolution and the request against the
+# cancel.
+tokio = { workspace = true, features = ["macros"] }
+
+[dev-dependencies]
+karaka-kernel.workspace = true
+# Runs the async tests and the fake servers they talk to.
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util", "time", "sync"] }

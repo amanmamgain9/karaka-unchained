@@ -94,6 +94,8 @@ karaka-session-log-deepseek = { path = "crates/karaka-session-log-deepseek" }
 karaka-application-run-policy = { path = "crates/karaka-application-run-policy" }
 karaka-assessment-events = { path = "crates/karaka-assessment-events" }
 karaka-delegated-access = { path = "crates/karaka-delegated-access" }
+karaka-web = { path = "crates/karaka-web" }
+karaka-tool-web = { path = "crates/karaka-tool-web" }
 # Implementations. Only the `karaka` binary names these.
 karaka-anthropic = { path = "crates/karaka-anthropic" }
 karaka-openai = { path = "crates/karaka-openai" }
@@ -102,3 +104,4 @@ karaka-retry = { path = "crates/karaka-retry" }
 karaka-session-jsonl = { path = "crates/karaka-session-jsonl" }
 karaka-session-postgres = { path = "crates/karaka-session-postgres" }
 karaka-fs-local = { path = "crates/karaka-fs-local" }
+karaka-web-search-deepseek = { path = "crates/karaka-web-search-deepseek" }

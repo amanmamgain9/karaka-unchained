@@ -365,11 +365,9 @@ fn asks_anthropic_and_prints_the_answer() {
     );
     assert!(body.contains(r#""model":"claude-opus-5-5""#), "{body}");
     assert!(body.contains(r#""say hello""#), "{body}");
-    // The identity line opens the prompt, then `KARAKA_SYSTEM`, the persona.
-    assert!(
-        body.contains(r#""You are an AI agent powered by Karaka.\n\nBe brief.""#),
-        "{body}"
-    );
+    // The identity line opens the prompt, then `KARAKA_SYSTEM`, the persona,
+    // then the guidance of the `web_search` the base bundle mounts.
+    assert!(body.contains(&briefed_prompt()), "{body}");
     assert!(body.contains(r#""max_tokens":200"#), "{body}");
     assert!(
         body.contains(r#""output_config":{"effort":"medium"}"#),
@@ -386,6 +384,16 @@ fn asks_anthropic_and_prints_the_answer() {
             .contains("\r\nanthropic-beta: thinking-binding-controls-2026-08-01\r\n"),
         "{head}"
     );
+}
+
+/// The system prompt, as JSON, of a run with `KARAKA_SYSTEM` `Be brief.`:
+/// the identity, the persona, and `web_search`'s guidance.
+fn briefed_prompt() -> String {
+    serde_json::to_string(&format!(
+        "You are an AI agent powered by Karaka.\n\nBe brief.\n\n{}",
+        karaka_tool_web::GUIDANCE_SEARCH_ONLY
+    ))
+    .unwrap()
 }
 
 /// The key can come from the invoking directory's `.env` or the harness
@@ -469,6 +477,81 @@ fn the_todo_row_sets_the_task_lists_policy() {
         todo_description("- id: tool-todo\n  disabled: true\n"),
         None
     );
+}
+
+/// `web_search` is mounted without a row, as dsh's base bundle mounts
+/// `tool-web`, with its guidance in the prompt; a row configures it,
+/// `disabled: true` takes both away, and dsh's own row, which turns
+/// `web_fetch` on, is refused before any call.
+#[test]
+fn the_web_rows_offer_web_search_or_turn_it_off() {
+    let offered = |row: &str| {
+        let dir = scratch("web-rows");
+        let plugins = dir.join("plugins.yml");
+        std::fs::write(&plugins, row).unwrap();
+        let (address, server) = serve_once(streamed(ANTHROPIC_HELLO));
+        let output = run(
+            &["ask", "hi"],
+            &[
+                ("ANTHROPIC_API_KEY", "k".into()),
+                ("ANTHROPIC_BASE_URL", format!("http://{address}")),
+                ("KARAKA_PLUGINS", plugins.display().to_string()),
+            ],
+            "",
+        );
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let sent = server.join().expect("the server ran");
+        let body: Value = serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        let guided = body["system"]
+            .to_string()
+            .contains(karaka_tool_web::GUIDANCE_SEARCH_ONLY);
+        let tool = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "web_search")
+            .cloned();
+        (tool, guided)
+    };
+    let (tool, guided) = offered("[]\n");
+    let tool = tool.expect("the tool is offered");
+    assert_eq!(tool["description"], karaka_tool_web::DESCRIPTION);
+    assert!(guided);
+    let (tool, _) = offered(
+        "- id: tool-web\n  name: '@deepseek-ai/dsh-tool-web'\n  config: { fetch: false, searchMaxQueries: 2 }\n",
+    );
+    assert_eq!(
+        tool.expect("the tool is offered")["input_schema"]["properties"]["queries"]["description"],
+        "1–2 search queries; their results are merged."
+    );
+    assert_eq!(offered("- id: tool-web\n  disabled: true\n"), (None, false));
+
+    let dir = scratch("web-rows-refused");
+    let plugins = dir.join("plugins.yml");
+    std::fs::write(
+        &plugins,
+        "- id: tool-web\n  name: '@deepseek-ai/dsh-tool-web'\n  config:\n    fetch: true\n    searchTimeoutMs: 60000\n",
+    )
+    .unwrap();
+    let output = karaka(
+        &["ask", "hi"],
+        &[
+            ("ANTHROPIC_API_KEY", "k".into()),
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:1".into()),
+            ("KARAKA_PLUGINS", plugins.display().to_string()),
+        ],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stderr),
+        format!(
+            "karaka: KARAKA_PLUGINS ({}): plugin 1 (@deepseek-ai/dsh-tool-web): tool-web: web_fetch isn't ported yet; set fetch: false\n",
+            plugins.display()
+        )
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// The harness home's credential store wins over the environment for a
@@ -1208,8 +1291,9 @@ fn asks_deepseek_in_the_messages_format() {
     // After the question, the runtime context: the session's working
     // directory, which for `ask` is the process's own, then the approval
     // policy. The tools are the legacy `ask_user_question`, `skill`,
-    // `todo_write`, parallel work allowed, and `working_directory`. There
-    // are no skills, so there is no catalog.
+    // `todo_write`, parallel work allowed, `web_search`, whose guidance
+    // ends the prompt, and `working_directory`. There are no skills, so
+    // there is no catalog.
     let directory = std::env::current_dir().unwrap();
     let context = format!(
         "Current runtime context. This snapshot supersedes earlier runtime-context \
@@ -1241,7 +1325,7 @@ fn asks_deepseek_in_the_messages_format() {
                 r#"{{"type":"text","text":{context}}}]}}],"#,
                 r#""max_tokens":393216,"thinking":{{"type":"enabled"}},"#,
                 r#""output_config":{{"effort":"max"}},"#,
-                r#""system":"You are an AI agent powered by Karaka.\n\nBe brief.","#,
+                r#""system":{system},"#,
                 r#""tools":[{{"name":"ask_user_question","description":{ask},"#,
                 r#""input_schema":{ask_parameters}}},"#,
                 r#"{{"name":"skill","description":{skill},"input_schema":{skill_parameters}}},"#,
@@ -1255,6 +1339,7 @@ fn asks_deepseek_in_the_messages_format() {
                 r#""description":"pending (not started) | in_progress (now) | completed (done).","#,
                 r#""enum":["pending","in_progress","completed"]}}}},"#,
                 r#""required":["content","status"]}}}}}},"required":["todos"]}}}},"#,
+                r#"{{"name":"web_search","description":{web},"input_schema":{web_parameters}}},"#,
                 r#"{{"name":"working_directory","description":"Read the current "#,
                 r#"working directory, or change it with cd. Relative paths use the current "#,
                 r#"directory. Existing shells and running processes keep their own "#,
@@ -1263,7 +1348,10 @@ fn asks_deepseek_in_the_messages_format() {
                 r#"read the current directory."}}}}}}}}]}}"#
             ),
             context = serde_json::to_string(&context).unwrap(),
+            system = briefed_prompt(),
             todo = serde_json::to_string(&karaka_tool_todo::description(true)).unwrap(),
+            web = serde_json::to_string(karaka_tool_web::DESCRIPTION).unwrap(),
+            web_parameters = karaka_tool_web::parameters(4),
             ask = serde_json::to_string(karaka_tool_ask_user::LEGACY_DESCRIPTION).unwrap(),
             skill = serde_json::to_string(karaka_tool_skill::DESCRIPTION).unwrap(),
             skill_parameters = karaka_tool_skill::PARAMETERS,
@@ -1563,6 +1651,32 @@ fn only_a_preset_with_the_ask_user_row_offers_the_question_tool() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A preset's tool-policy allow list keeps `web_search` out, and its
+/// guidance with it, unless the list names it.
+#[test]
+fn a_presets_allow_list_keeps_web_search_out_unless_it_names_it() {
+    let dir = scratch("presets-web-search");
+    std::fs::write(
+        dir.join("presets.yml"),
+        "- id: main\n  plugins:\n    - name: tool-policy\n      config: { allow: [todo_write] }\n\
+         - id: searcher\n  plugins:\n    - name: tool-policy\n      config: { allow: [todo_write, web_search] }\n",
+    )
+    .unwrap();
+    let main = ask_with_presets(&dir, &[]);
+    assert_eq!(tool_names(&main), ["todo_write"]);
+    assert_eq!(main["system"], "You are an AI agent powered by Karaka.");
+    let searcher = ask_with_presets(&dir, &["--preset", "searcher"]);
+    assert_eq!(tool_names(&searcher), ["todo_write", "web_search"]);
+    assert_eq!(
+        searcher["system"],
+        format!(
+            "You are an AI agent powered by Karaka.\n\n{}",
+            karaka_tool_web::GUIDANCE_SEARCH_ONLY
+        )
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn preset_mistakes_fail_before_any_call() {
     let dir = scratch("bad-presets");
@@ -1763,10 +1877,7 @@ fn chat_runs_the_clock_tool_and_keeps_the_conversation() {
     // The first request offers the tool.
     let first = body(&sent[0]);
     assert!(first.contains(r#""name":"current_time""#), "{first}");
-    assert!(
-        first.contains(r#""You are an AI agent powered by Karaka.\n\nBe brief.""#),
-        "{first}"
-    );
+    assert!(first.contains(&briefed_prompt()), "{first}");
     // The second carries the tool's answer back.
     let second = body(&sent[1]);
     assert!(second.contains(r#""tool_use_id":"toolu_1""#), "{second}");
