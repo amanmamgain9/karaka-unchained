@@ -9453,14 +9453,16 @@ implementation that asks the application, and its row.
 - **A deleted photo is a note, not a failure.** dsh fails the request when
   an image is missing or no store is mounted. A user can delete a photo in
   the application, and an old chat must still work, so the model reads
-  `[image no longer available]`. A block in the log whose reference can't
+  `[image no longer available; …]`. A block in the log whose reference can't
   be read gives the same note.
 - **A temporary failure is retried.** dsh reads its own disk and has no
   such failure. Karaka's `Unavailable` becomes a `TRANSPORT` failure,
   which the retry plugin retries.
+- **Both notes say earlier replies may have seen the photo.** With only
+  "no longer available", Claude took back its own correct answers about a
+  photo deleted later in the chat.
 - **A photo that can't be read is a note too.** For any other failure, such
-  as the application refusing the photo, the model reads `[image could not
-  be loaded]` and the reason goes to the log. Each request repeats the
+  as the application refusing the photo, the model reads `[image could not be loaded this time; …]` and the reason goes to the log. Each request repeats the
   whole chat, so failing on one photo would end every later turn.
 - **The registry reads the photos, not each adapter.** `ModelRegistry::get`
   gives back each model wrapped in one that reads a request's photos first,

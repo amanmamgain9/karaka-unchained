@@ -165,9 +165,9 @@ the bytes, not from `Content-Type`.
 
 | Status | What Karaka does |
 | --- | --- |
-| `404`, `410` | The photo is gone, or isn't this chat's. A prompt naming it is refused; in a history, the model reads `[image no longer available]`. |
+| `404`, `410` | The photo is gone, or isn't this chat's. A prompt naming it is refused; in a history, the model reads `[image no longer available; …]`. |
 | `408`, `425`, `429`, `5xx`, no answer in time | Temporary. The prompt fails with a 503; a model call is retried. |
-| Anything else but `200`, a redirect included | The prompt fails; in a history, the model reads `[image could not be loaded]`, and Karaka logs why. |
+| Anything else but `200`, a redirect included | The prompt fails; in a history, the model reads `[image could not be loaded this time; …]`, and Karaka logs why. |
 
 **The application must check, on every call**, lookup and read alike:
 

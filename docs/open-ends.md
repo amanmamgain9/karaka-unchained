@@ -470,7 +470,7 @@ Last updated 2026-12-24, after images, step B.
   reads each photo six times. (Images, step A)
 - **A turn that outlives its grant loses its photos.** A grant lasts 15
   minutes at most, so in a turn that waits longer for an answer or an
-  approval, the model reads `[image could not be loaded]` for them until
+  approval, the model reads `[image could not be loaded this time; …]` for them until
   the next message. (Images, step B)
 - **A slow image lookup holds the chat's lock,** for `timeoutMs` at most,
   so a Stop sent meanwhile waits for it. (Images, step B)

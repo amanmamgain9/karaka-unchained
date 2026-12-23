@@ -4759,7 +4759,10 @@ fn the_browser_chat_sends_the_applications_photo() {
     assert_eq!(sent[1]["messages"], conversation(&image, 2));
     assert_eq!(
         sent[2]["messages"],
-        conversation(&text("[image no longer available]"), 3)
+        conversation(
+            &text("[image no longer available; earlier replies in this chat may have seen it]"),
+            3
+        )
     );
     let lookup = serde_json::json!({ "method": "imageLookup", "body": {
         "chatId": "chat-1", "ids": ["photo-1"],

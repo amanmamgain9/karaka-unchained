@@ -38,10 +38,12 @@ use crate::{
 };
 
 /// What a model reads in place of a photo that is gone.
-pub const IMAGE_UNAVAILABLE: &str = "[image no longer available]";
+pub const IMAGE_UNAVAILABLE: &str =
+    "[image no longer available; earlier replies in this chat may have seen it]";
 
 /// What a model reads in place of a photo that can't be read, now or later.
-pub const IMAGE_UNREADABLE: &str = "[image could not be loaded]";
+pub const IMAGE_UNREADABLE: &str =
+    "[image could not be loaded this time; earlier replies in this chat may have seen it]";
 
 /// What a model that reads only text is told in place of a photo.
 const TEXT_ONLY: &str = "[image omitted because this model accepts text only]";
