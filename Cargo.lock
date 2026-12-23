@@ -835,6 +835,7 @@ version = "0.1.0"
 dependencies = [
  "futures-core",
  "karaka-agent",
+ "karaka-attachment",
  "karaka-kernel",
  "karaka-model",
  "karaka-scope",
@@ -871,6 +872,7 @@ name = "karaka-anthropic"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "karaka-attachment",
  "karaka-deepseek-llm-api-extensions",
  "karaka-kernel",
  "karaka-model",
@@ -928,6 +930,15 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-postgres",
+]
+
+[[package]]
+name = "karaka-attachment"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1130,7 +1141,10 @@ name = "karaka-model"
 version = "0.1.0"
 dependencies = [
  "futures-core",
+ "futures-util",
  "httpdate",
+ "karaka-attachment",
+ "karaka-jws",
  "karaka-kernel",
  "regex",
  "serde",
@@ -1142,6 +1156,7 @@ name = "karaka-openai"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "karaka-attachment",
  "karaka-kernel",
  "karaka-model",
  "karaka-sse",
@@ -1170,6 +1185,7 @@ dependencies = [
  "futures-core",
  "karaka-agent",
  "karaka-agent-loop",
+ "karaka-attachment",
  "karaka-kernel",
  "karaka-model",
  "karaka-session",
@@ -1203,6 +1219,7 @@ dependencies = [
 name = "karaka-session"
 version = "0.1.0"
 dependencies = [
+ "karaka-attachment",
  "karaka-jws",
  "karaka-kernel",
  "karaka-model",

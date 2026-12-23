@@ -29,5 +29,7 @@ reqwest.workspace = true
 futures-util.workspace = true
 
 [dev-dependencies]
+# Photos for the tests to send.
+karaka-attachment.workspace = true
 # Runs the async tests and the fake server they talk to.
 tokio = { workspace = true, features = ["macros", "rt", "net", "io-util", "time"] }

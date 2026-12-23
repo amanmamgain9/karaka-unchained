@@ -1,10 +1,26 @@
 //! Between dsh v4's logged messages and Karaka's conversation types.
 //!
 //! Reading goes from a v4 message to what Karaka sends a model. Only text,
-//! reasoning and tool calls survive it: Karaka's [`Block`] has nothing for
-//! images, files or tool changes, so those stay in the log and are left out
-//! of the history. That matches dsh's pi-ai adapter, which skips blocks it
-//! can't send too (`userContent` and `foreignAssistant`).
+//! images, reasoning and tool calls survive it: Karaka's [`Block`] has
+//! nothing for files or tool changes, so those stay in the log and are left
+//! out of the history. That matches dsh's pi-ai adapter, which skips blocks
+//! it can't send too (`userContent` and `foreignAssistant`).
+//!
+//! # Images
+//!
+//! An image block becomes a [`Block::Image`] with its reference and no
+//! bytes; the model a registry hands out reads those. Two kinds become text
+//! instead, so the model knows something was there:
+//!
+//! - one marked `offloaded`, by its own field or an `image/offload` event.
+//!   (dsh: `projectOffloadedImages`, with `offloadedImageText`,
+//!   `llm/src/content.ts:100-118`.) dsh's text also names the photo and
+//!   says no local path to it is available; Karaka never has one;
+//! - one whose reference can't be read, as [`IMAGE_UNAVAILABLE`]. Karaka's
+//!   own: dsh trusts the reference and fails the request.
+//!
+//! An image in a tool result is still left out: a [`ToolResult`] holds text
+//! (open ends).
 //!
 //! Writing goes from a finished model call or tool run to the v4 message the
 //! loop logs. Each takes the message id from the caller, since this crate
@@ -49,7 +65,11 @@
 //! provider and model, and v4 compares those with the message's source: the
 //! signatures survive only if the caller gave the same ones.
 
-use karaka_model::{Block, FinishReason, Origin, Replay, Response, ToolCall, ToolResult, Usage};
+use std::collections::BTreeSet;
+
+use karaka_model::{
+    Block, FinishReason, IMAGE_UNAVAILABLE, Origin, Replay, Response, ToolCall, ToolResult, Usage,
+};
 use serde_json::{Map, Value, json};
 
 use crate::data::{AssistantMessageData, ToolResultData};
@@ -72,6 +92,26 @@ const PI_AI_STOP_REASONS: [&str; 5] = ["stop", "length", "toolUse", "error", "ab
 
 /// The block types a replay state may name (`replay.ts:139`).
 const BLOCK_TYPES: [&str; 3] = ["text", "reasoning", "tool-call"];
+
+/// What a model reads in place of an image taken out of the history, in the
+/// words of dsh's `offloadedImageText`.
+const IMAGE_OFFLOADED: &str =
+    "[image omitted to fit request image limits; ask the user to attach it again if needed]";
+
+/// What a model reads for `block`, which has the type `image`.
+fn image_block(block: &ContentBlock, offloaded: bool) -> Block {
+    match block {
+        ContentBlock::Image(image) if offloaded || image.offloaded => {
+            Block::Text(IMAGE_OFFLOADED.into())
+        }
+        ContentBlock::Image(image) => Block::image(image.attachment.clone()),
+        _ => Block::Text(IMAGE_UNAVAILABLE.into()),
+    }
+}
+
+fn is_image(block: &ContentBlock) -> bool {
+    block.type_name() == Some("image")
+}
 
 impl UserSource {
     /// dsh v4: `{ kind: "user" }`.
@@ -109,12 +149,25 @@ impl UserMessage {
         }
     }
 
-    /// The blocks a model reads: each text block, in order.
+    /// The blocks a model reads: each text and image block, in order.
     pub fn blocks(&self) -> Vec<Block> {
+        self.blocks_without(&BTreeSet::new())
+    }
+
+    /// [`blocks`](Self::blocks), with the images `offloaded` names taken
+    /// out: their indexes among the message's image blocks, as an
+    /// `image/offload` event counts them.
+    pub(crate) fn blocks_without(&self, offloaded: &BTreeSet<u64>) -> Vec<Block> {
+        let mut image_index = 0;
         self.content
             .iter()
             .filter_map(|block| match block {
                 ContentBlock::Text(text) => Some(Block::Text(text.text.clone())),
+                block if is_image(block) => {
+                    let block = image_block(block, offloaded.contains(&image_index));
+                    image_index += 1;
+                    Some(block)
+                }
                 _ => None,
             })
             .collect()
@@ -198,10 +251,10 @@ impl AssistantMessage {
                     }));
                     replays.push(None);
                 }
-                // A model never answers with a tool result; results live in
-                // their own events. Skipping one here keeps `replays` lined
-                // up with `blocks`, since neither gets an entry.
-                Block::ToolResult(_) => {}
+                // A model never answers with a tool result, whose events are
+                // its own, or an image. Skipping one here keeps `replays`
+                // lined up with `blocks`, since neither gets an entry.
+                Block::ToolResult(_) | Block::Image(_) => {}
             }
         }
         Self {
@@ -221,6 +274,10 @@ impl AssistantMessage {
 
     /// The blocks a model reads, with reasoning signatures from
     /// `replayState` where v4 would trust it. See the module docs.
+    ///
+    /// No model Karaka calls answers with an image. One in a stored log
+    /// stays in the history, and each provider refuses it, as dsh's do
+    /// (`llm-pi-ai/src/replay.ts:165-166`).
     pub fn blocks(&self) -> Vec<Block> {
         let mut replays = self.replays().ok();
         self.content
@@ -237,7 +294,8 @@ impl AssistantMessage {
                     name: call.name.clone(),
                     arguments: call.arguments.clone(),
                 })),
-                ContentBlock::Other(_) => None,
+                block if is_image(block) => Some(image_block(block, false)),
+                _ => None,
             })
             .collect()
     }

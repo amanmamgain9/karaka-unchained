@@ -50,6 +50,7 @@ bytes = "=1.12.1"
 
 # The workspace's own crates, so each one names its siblings the same way.
 karaka-kernel = { path = "crates/karaka-kernel" }
+karaka-attachment = { path = "crates/karaka-attachment" }
 karaka-model = { path = "crates/karaka-model" }
 karaka-sse = { path = "crates/karaka-sse" }
 karaka-session = { path = "crates/karaka-session" }

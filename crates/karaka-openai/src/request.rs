@@ -8,7 +8,9 @@
 //! The format differs from Karaka's in three ways that shape this module:
 //!
 //! - The system prompt is a message, the first one.
-//! - Content is one string per message, not a list of blocks.
+//! - Content is one string per message, not a list of blocks. Only a user
+//!   message with an image is a list, of `text` and `image_url` parts, since
+//!   many servers that read only text know only the string.
 //! - Tool results are messages of their own, with the role `tool`.
 //!
 //! System and developer messages from later in the history are folded into
@@ -24,7 +26,7 @@
 use std::borrow::Cow;
 
 use karaka_model::{
-    Block, Effort, ErrorKind, Message, ModelError, Request, Role, ToolCall, ToolResult,
+    Block, Effort, ErrorKind, Image, Message, ModelError, Request, Role, ToolCall, ToolResult,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -105,7 +107,7 @@ enum WireMessage<'a> {
         content: Cow<'a, str>,
     },
     User {
-        content: String,
+        content: UserContent<'a>,
     },
     Assistant {
         content: String,
@@ -119,6 +121,37 @@ enum WireMessage<'a> {
         tool_call_id: &'a str,
         content: String,
     },
+}
+
+/// `untagged` writes whichever it is without naming it.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum UserContent<'a> {
+    Text(String),
+    Parts(Vec<ContentPart<'a>>),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ContentPart<'a> {
+    Text { text: &'a str },
+    ImageUrl { image_url: ImageUrl },
+}
+
+#[derive(Serialize)]
+struct ImageUrl {
+    /// The photo itself, as a `data:` URL.
+    url: String,
+}
+
+impl ImageUrl {
+    /// Fails when the photo's bytes were never read.
+    fn of(image: &Image) -> Result<Self, ModelError> {
+        let image = image.inline()?;
+        Ok(Self {
+            url: format!("data:{};base64,{}", image.media_type, image.data),
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -156,8 +189,9 @@ struct WireFunction<'a> {
 /// Builds the streaming body for `request`.
 ///
 /// Fails before anything is sent if a tool's parameters aren't a JSON
-/// object, which is a bug in whoever defined the tool, or if the request
-/// asks for an effort while the config turns thinking off.
+/// object, which is a bug in whoever defined the tool, if the request asks
+/// for an effort while the config turns thinking off, or if it has an image
+/// whose bytes were never read or that isn't in a user message.
 pub(crate) fn body<'a>(request: &'a Request, settings: &Settings) -> Result<Body<'a>, ModelError> {
     let tools = request
         .tools
@@ -198,8 +232,8 @@ pub(crate) fn body<'a>(request: &'a Request, settings: &Settings) -> Result<Body
     let mut folded = Vec::new();
     for message in &request.messages {
         match message.role {
-            Role::User => user(message, &mut history),
-            Role::Assistant => history.extend(assistant(message)),
+            Role::User => user(message, &mut history)?,
+            Role::Assistant => history.extend(assistant(message)?),
             Role::System | Role::Developer => {
                 let text = instruction_text(message);
                 // pi-ai skips only empty text; text that is only whitespace
@@ -305,22 +339,51 @@ fn effort_name(effort: Effort) -> &'static str {
 }
 
 /// One user message, which can become several wire messages: one `tool`
-/// message per tool result, then a `user` message for the text.
+/// message per tool result, then a `user` message for the text and images.
 ///
 /// The tool messages come first because they must directly follow the
 /// assistant message that made the calls. The `user` message is left out
-/// when its text is empty or only whitespace, with or without results:
-/// there is nothing in it to send.
-fn user<'a>(message: &'a Message, out: &mut Vec<WireMessage<'a>>) {
+/// when it has no image and its text is empty or only whitespace, with or
+/// without results: there is nothing in it to send.
+fn user<'a>(message: &'a Message, out: &mut Vec<WireMessage<'a>>) -> Result<(), ModelError> {
     for block in &message.content {
         if let Block::ToolResult(result) = block {
             out.push(tool_message(result));
         }
     }
+    if has_image(message) {
+        let content = UserContent::Parts(parts(message)?);
+        out.push(WireMessage::User { content });
+        return Ok(());
+    }
     let text = message.text();
     if !text.trim().is_empty() {
-        out.push(WireMessage::User { content: text });
+        let content = UserContent::Text(text);
+        out.push(WireMessage::User { content });
     }
+    Ok(())
+}
+
+fn has_image(message: &Message) -> bool {
+    message
+        .content
+        .iter()
+        .any(|block| matches!(block, Block::Image(_)))
+}
+
+/// The text and images of `message` in their order, without blank text.
+fn parts(message: &Message) -> Result<Vec<ContentPart<'_>>, ModelError> {
+    let mut parts = Vec::new();
+    for block in &message.content {
+        match block {
+            Block::Text(text) if !text.trim().is_empty() => parts.push(ContentPart::Text { text }),
+            Block::Image(image) => parts.push(ContentPart::ImageUrl {
+                image_url: ImageUrl::of(image)?,
+            }),
+            _ => {}
+        }
+    }
+    Ok(parts)
 }
 
 /// A tool result. The format has no `is_error`, so a failure is said in the
@@ -370,8 +433,15 @@ fn tool_message(result: &ToolResult) -> WireMessage<'_> {
 /// none.
 ///
 /// A message left with no text, no reasoning and no tool calls is `None`,
-/// and isn't sent.
-fn assistant(message: &Message) -> Option<WireMessage<'_>> {
+/// and isn't sent. One with an image is refused, as dsh's pi-ai refuses it
+/// (`llm-pi-ai/src/replay.ts:165-166`).
+fn assistant(message: &Message) -> Result<Option<WireMessage<'_>>, ModelError> {
+    if has_image(message) {
+        return Err(ModelError::new(
+            ErrorKind::InvalidRequest,
+            "Chat Completions can't take an image in an assistant message",
+        ));
+    }
     let reasoning: String = message
         .content
         .iter()
@@ -394,13 +464,13 @@ fn assistant(message: &Message) -> Option<WireMessage<'_>> {
     }
     let has_reasoning = !reasoning.trim().is_empty();
     if content.is_empty() && !has_reasoning && tool_calls.is_empty() {
-        return None;
+        return Ok(None);
     }
-    Some(WireMessage::Assistant {
+    Ok(Some(WireMessage::Assistant {
         content,
         reasoning_content: has_reasoning.then_some(reasoning),
         tool_calls,
-    })
+    }))
 }
 
 fn tool_call(call: &ToolCall) -> WireToolCall<'_> {
@@ -423,8 +493,11 @@ fn json_object(text: &str) -> Option<&RawValue> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use karaka_attachment::{ImageBytes, ImageMediaType, ImageRef};
     use karaka_model::{
-        Block, Effort, ErrorKind, Message, Request, Role, ToolCall, ToolResult, ToolSchema,
+        Block, Effort, ErrorKind, Image, Message, Request, Role, ToolCall, ToolResult, ToolSchema,
     };
     use serde_json::{Value, json};
 
@@ -445,6 +518,101 @@ mod tests {
             content: content.into(),
             is_error,
         })
+    }
+
+    /// A photo whose bytes, [1, 2, 3], are `AQID` in base64.
+    fn photo() -> Block {
+        Block::Image(Box::new(Image {
+            reference: ImageRef::new("photo-1", ImageMediaType::Png, 3, 2, 1),
+            bytes: Some(Arc::new(ImageBytes {
+                media_type: ImageMediaType::Png,
+                data: vec![1, 2, 3],
+            })),
+        }))
+    }
+
+    /// The same photo, its bytes never read.
+    fn unread_photo() -> Block {
+        Block::image(ImageRef::new("photo-1", ImageMediaType::Png, 3, 2, 1))
+    }
+
+    fn user(content: Vec<Block>) -> Message {
+        Message {
+            role: Role::User,
+            content,
+        }
+    }
+
+    #[test]
+    fn a_message_with_an_image_is_a_list_of_parts() {
+        let image =
+            json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}});
+        let request = Request::new(
+            "gpt-test",
+            vec![
+                user(vec![
+                    photo(),
+                    Block::Text("this?".into()),
+                    Block::Text(" ".into()),
+                ]),
+                user(vec![photo()]),
+                user(vec![result("call_1", "ok", false), photo()]),
+                // Only the messages with images change.
+                Message::user("and?"),
+            ],
+        );
+        assert_eq!(
+            to_json(&request),
+            json!({
+                "model": "gpt-test",
+                "messages": [
+                    {"role": "user", "content": [image, {"type": "text", "text": "this?"}]},
+                    {"role": "user", "content": [image]},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+                    {"role": "user", "content": [image]},
+                    {"role": "user", "content": "and?"}
+                ],
+                "stream": true,
+                "stream_options": {"include_usage": true}
+            })
+        );
+    }
+
+    /// The bytes as they were before a message's content could be a list.
+    #[test]
+    fn a_text_only_body_is_written_as_plain_strings() {
+        let content = vec![Block::Text("a".into()), Block::Text("b".into())];
+        let request = Request::new("gpt-test", vec![user(content)]);
+        let body = body(&request, &Settings::default()).expect("the body builds");
+        assert_eq!(
+            serde_json::to_string(&body).unwrap(),
+            r#"{"model":"gpt-test","messages":[{"role":"user","content":"ab"}],"stream":true,"stream_options":{"include_usage":true}}"#
+        );
+    }
+
+    #[test]
+    fn an_image_that_cant_be_sent_is_an_error() {
+        let assistant = Message {
+            role: Role::Assistant,
+            content: vec![Block::Text("here".into()), photo()],
+        };
+        for (message, expected) in [
+            (
+                user(vec![Block::Text("this?".into()), unread_photo()]),
+                "image \"photo-1\" has no bytes to send",
+            ),
+            (
+                assistant,
+                "Chat Completions can't take an image in an assistant message",
+            ),
+        ] {
+            let request = Request::new("gpt-test", vec![message]);
+            let Err(error) = body(&request, &Settings::default()) else {
+                panic!("expected the body to be refused");
+            };
+            assert_eq!(error.kind, ErrorKind::InvalidRequest);
+            assert_eq!(error.message, expected);
+        }
     }
 
     #[test]

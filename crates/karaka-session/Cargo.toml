@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 # For the plugin that puts the store in a runtime.
 karaka-kernel.workspace = true
+# The photo references messages hold.
+karaka-attachment.workspace = true
 # The conversation types the log derives.
 karaka-model.workspace = true
 # Events read and write dsh v4's JSON envelope, as Play This Life stores it.

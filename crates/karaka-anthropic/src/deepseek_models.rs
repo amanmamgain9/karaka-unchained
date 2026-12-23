@@ -6,8 +6,12 @@
 //! catalog doesn't list gets the profile's default window, as dsh treats an
 //! "uncatalogued endpoint" (`model-info.ts:68-73`). Every model has a
 //! default output limit: the listed model's own, or the profile's.
+//!
+//! A model reads images only if its entry says so, and an uncatalogued one
+//! doesn't: "declaring an unverified image capability would let the host
+//! persist input that the endpoint may reject on every later turn".
 
-use karaka_model::{ModelEntry, ModelInfo};
+use karaka_model::{Modality, ModelEntry, ModelInfo};
 
 /// dsh's window for a model the catalog doesn't size (`defaults.ts:6`).
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 1_000_000;
@@ -20,16 +24,21 @@ pub struct DeepSeekModels {
 }
 
 impl Default for DeepSeekModels {
-    /// dsh's catalog, `deepseek-flash` and `deepseek-v4-pro`, both sized at
-    /// the default window (`models.ts:6-21`).
+    /// dsh's catalog, `deepseek-flash`, which reads images, and
+    /// `deepseek-v4-pro`, which doesn't, both sized at the default window
+    /// (`models.ts:6-21`).
     fn default() -> Self {
-        let sized = |id: &str| ModelEntry {
+        let model = |id: &str, input: &[Modality]| ModelEntry {
             id: id.into(),
             context_window: Some(DEFAULT_CONTEXT_WINDOW),
             max_tokens: None,
+            input: Some(input.to_vec()),
         };
         Self {
-            models: vec![sized("deepseek-flash"), sized("deepseek-v4-pro")],
+            models: vec![
+                model("deepseek-flash", &[Modality::Text, Modality::Image]),
+                model("deepseek-v4-pro", &[Modality::Text]),
+            ],
             default_context_window: DEFAULT_CONTEXT_WINDOW,
         }
     }
@@ -43,7 +52,8 @@ impl DeepSeekModels {
     /// # Errors
     ///
     /// dsh's messages (`config.ts:127-176` and `224-227`): an empty or
-    /// repeated id, or a window or limit of 0.
+    /// repeated id, a window or limit of 0, or an `input` that is empty or
+    /// repeats itself. dsh calls that field `inputModalities` here.
     pub fn resolve(
         models: Option<&[ModelEntry]>,
         default_context_window: Option<u64>,
@@ -72,6 +82,19 @@ impl DeepSeekModels {
                             model.id
                         ));
                     }
+                    let input = model.input.as_deref().unwrap_or(&[Modality::Text]);
+                    if input.is_empty() {
+                        return Err(format!(
+                            "llm-deepseek: catalog model \"{}\" inputModalities must not be empty",
+                            model.id
+                        ));
+                    }
+                    if (1..input.len()).any(|at| input[..at].contains(&input[at])) {
+                        return Err(format!(
+                            "llm-deepseek: catalog model \"{}\" inputModalities must not contain duplicates",
+                            model.id
+                        ));
+                    }
                     if seen.contains(&model.id.as_str()) {
                         return Err(format!(
                             "llm-deepseek: duplicate catalog model \"{}\"",
@@ -89,8 +112,8 @@ impl DeepSeekModels {
         })
     }
 
-    /// `model`'s window and default output limit, where `max_tokens` is the
-    /// profile's. (dsh: `modelInfo`, `model-info.ts:61-81`.)
+    /// `model`'s window, its default output limit, where `max_tokens` is the
+    /// profile's, and whether it reads images. (dsh: `modelInfo`, `model-info.ts:61-81`.)
     pub fn model_info(&self, model: &str, max_tokens: u32) -> ModelInfo {
         let listed = self.models.iter().find(|entry| entry.id == model);
         ModelInfo {
@@ -104,6 +127,7 @@ impl DeepSeekModels {
                     .and_then(|entry| entry.max_tokens)
                     .unwrap_or(max_tokens),
             ),
+            reads_images: listed.and_then(ModelEntry::reads_images).unwrap_or(false),
         }
     }
 
@@ -119,7 +143,7 @@ impl DeepSeekModels {
 
 #[cfg(test)]
 mod tests {
-    use karaka_model::{ModelEntry, ModelInfo};
+    use karaka_model::{Modality, ModelEntry, ModelInfo};
 
     use super::{DEFAULT_CONTEXT_WINDOW, DeepSeekModels};
 
@@ -132,6 +156,7 @@ mod tests {
                 ModelInfo {
                     context_window: Some(DEFAULT_CONTEXT_WINDOW),
                     default_max_tokens: Some(256_000),
+                    reads_images: model == "deepseek-flash",
                 },
                 "{model}"
             );
@@ -144,6 +169,7 @@ mod tests {
             id: "deepseek-small".into(),
             context_window: Some(64_000),
             max_tokens: Some(8_000),
+            input: None,
         }];
         let models = DeepSeekModels::resolve(Some(&listed), Some(128_000)).unwrap();
         assert_eq!(
@@ -151,15 +177,34 @@ mod tests {
             ModelInfo {
                 context_window: Some(64_000),
                 default_max_tokens: Some(8_000),
+                reads_images: false,
             }
         );
         assert_eq!(models.max_tokens("deepseek-small"), Some(8_000));
         // dsh's own models are now uncatalogued.
-        assert_eq!(
-            models.model_info("deepseek-flash", 256_000).context_window,
-            Some(128_000)
-        );
+        let flash = models.model_info("deepseek-flash", 256_000);
+        assert_eq!(flash.context_window, Some(128_000));
+        assert!(!flash.reads_images);
         assert_eq!(models.max_tokens("deepseek-flash"), None);
+    }
+
+    #[test]
+    fn a_listed_model_reads_images_if_its_input_says_so() {
+        use Modality::{Image, Text};
+        for (input, reads) in [
+            (None, false),
+            (Some(vec![Text]), false),
+            (Some(vec![Image]), true),
+            (Some(vec![Text, Image]), true),
+        ] {
+            let listed = [ModelEntry {
+                input: input.clone(),
+                ..ModelEntry::new("deepseek-flash")
+            }];
+            let models = DeepSeekModels::resolve(Some(&listed), None).unwrap();
+            let info = models.model_info("deepseek-flash", 1);
+            assert_eq!(info.reads_images, reads, "{input:?}");
+        }
     }
 
     #[test]
@@ -185,6 +230,18 @@ mod tests {
         assert_eq!(
             refused(&[ModelEntry::new("a"), ModelEntry::new("a")]),
             "llm-deepseek: duplicate catalog model \"a\""
+        );
+        let with_input = |input: &[Modality]| ModelEntry {
+            input: Some(input.to_vec()),
+            ..ModelEntry::new("a")
+        };
+        assert_eq!(
+            refused(&[with_input(&[])]),
+            "llm-deepseek: catalog model \"a\" inputModalities must not be empty"
+        );
+        assert_eq!(
+            refused(&[with_input(&[Modality::Image, Modality::Image])]),
+            "llm-deepseek: catalog model \"a\" inputModalities must not contain duplicates"
         );
         assert_eq!(
             DeepSeekModels::resolve(None, Some(0)).unwrap_err(),

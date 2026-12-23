@@ -586,7 +586,8 @@ fn content_block(block: &Block) -> Option<ContentBlock> {
             arguments: call.arguments.clone(),
             extra: Extra::new(),
         }),
-        Block::ToolResult(_) => return None,
+        // A model writes neither.
+        Block::ToolResult(_) | Block::Image(_) => return None,
     })
 }
 
@@ -602,6 +603,6 @@ fn model_block(block: &ContentBlock) -> Option<Block> {
             name: call.name.clone(),
             arguments: call.arguments.clone(),
         }),
-        ContentBlock::Other(_) => return None,
+        ContentBlock::Image(_) | ContentBlock::Other(_) => return None,
     })
 }

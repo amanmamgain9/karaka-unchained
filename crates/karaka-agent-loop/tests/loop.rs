@@ -19,11 +19,12 @@ use karaka_agent::{
     StreamOutcome,
 };
 use karaka_agent_loop::{AgentLoopPlugin, LoopConfig};
+use karaka_attachment::{ImageBytes, ImageMediaType, ImageRef, InMemoryAttachments};
 use karaka_kernel::Runtime;
 use karaka_model::{
-    Block, BlockAssembler, Effort, ErrorKind, Event, EventStream, FinishReason, Message, Model,
-    ModelError, ModelInfo, ModelInfoError, ModelRegistry, ModelsPlugin, Origin, Replay, Request,
-    RetryPolicy, Role, ToolCall, ToolResult, ToolSchema, UNKNOWN_MODEL, Usage, stream_of,
+    Block, BlockAssembler, Effort, ErrorKind, Event, EventStream, FinishReason, Image, Message,
+    Model, ModelError, ModelInfo, ModelInfoError, ModelRegistry, ModelsPlugin, Origin, Replay,
+    Request, RetryPolicy, Role, ToolCall, ToolResult, ToolSchema, UNKNOWN_MODEL, Usage, stream_of,
 };
 use karaka_scope::{ScopeChain, ScopeKey};
 use karaka_session::{
@@ -690,6 +691,61 @@ async fn a_tool_round_trip_logs_the_call_and_its_result() {
                 content: vec![Block::ToolResult(result)]
             },
         ]
+    );
+}
+
+/// The loop sends a photo as a reference; the registry's model reads it for
+/// each step's request. The log never holds the bytes.
+#[tokio::test]
+async fn a_photo_in_a_prompt_reaches_the_model_in_every_step() {
+    let ping = call("c1", "echo", r#"{"text":"ping"}"#);
+    let harness = Harness::new(vec![calls(&[ping]), text("a wall")]).await;
+    harness.model.describe(
+        MODEL,
+        Ok(ModelInfo {
+            reads_images: true,
+            ..ModelInfo::default()
+        }),
+    );
+    let photo = ImageRef::new("photo-1", ImageMediaType::Png, 3, 2, 1);
+    let photos = InMemoryAttachments::new();
+    photos.insert(id().as_str(), photo.clone(), vec![1, 2, 3]);
+    harness
+        ._runtime
+        .get::<ModelRegistry>()
+        .set_attachments(Arc::new(photos))
+        .unwrap();
+
+    let mut prompt = user("what is this?");
+    prompt.content.push(ContentBlock::image(photo.clone()));
+    let agent = harness.agent();
+    agent.followup(prompt).unwrap();
+    idle(agent.as_ref()).await;
+    assert_eq!(harness.endings(), [TurnEndReason::Completed]);
+
+    let sent = Block::Image(Box::new(Image {
+        reference: photo.clone(),
+        bytes: Some(Arc::new(ImageBytes {
+            media_type: ImageMediaType::Png,
+            data: vec![1, 2, 3],
+        })),
+    }));
+    let requests = harness.model.requests();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(
+            request.messages[0].content,
+            [Block::Text("what is this?".into()), sent.clone()]
+        );
+    }
+    let message = harness
+        .events()
+        .into_iter()
+        .find(|entry| matches!(entry.event, SessionEvent::UserMessage { .. }))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&message).unwrap()["data"]["content"][1],
+        json!({ "type": "image", "attachment": photo })
     );
 }
 
@@ -3693,6 +3749,7 @@ mod capacity {
         ModelInfo {
             context_window,
             default_max_tokens,
+            reads_images: false,
         }
     }
 

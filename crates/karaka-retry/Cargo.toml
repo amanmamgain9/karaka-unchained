@@ -24,6 +24,8 @@ tokio = { workspace = true, features = ["time", "macros"] }
 
 # The tests run the real loop over a scripted model, on paused time.
 [dev-dependencies]
+# A photo that can't be read the first time.
+karaka-attachment.workspace = true
 karaka-agent-loop.workspace = true
 karaka-session-projection.workspace = true
 karaka-tools.workspace = true

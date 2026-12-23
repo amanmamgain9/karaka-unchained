@@ -1,0 +1,19 @@
+[package]
+name = "karaka-attachment"
+description = "The attachment seam: references to photos an application stores, and the port that reads them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Below `karaka-model`, whose messages hold image references, so it depends
+# on no Karaka crate.
+[dependencies]
+# References are stored in session logs as dsh v4's JSON.
+serde.workspace = true
+# Keeps the fields of a reference Karaka doesn't know, in their order.
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

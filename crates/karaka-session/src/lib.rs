@@ -74,7 +74,7 @@ pub use karaka_jws::{random_uuid, try_random_uuid};
 pub use log::{LogError, SessionLog};
 pub use message::{
     AssistantMessage, AssistantRole, ContentBlock, ContextSection, DeveloperMessage, DeveloperRole,
-    Extra, ModelKind, ModelSource, PromptSource, ReasoningBlock, RuntimeContextSource,
+    Extra, ImageBlock, ModelKind, ModelSource, PromptSource, ReasoningBlock, RuntimeContextSource,
     SystemMessage, SystemPromptKind, SystemPromptSource, SystemRole, TextBlock, TokenUsage,
     ToolCallBlock, ToolKind, ToolResultMessage, ToolRole, ToolSource, UserMessage, UserRole,
     UserSource,

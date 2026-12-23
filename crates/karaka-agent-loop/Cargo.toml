@@ -35,6 +35,8 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "macros"] }
 
 [dev-dependencies]
+# A photo in a prompt.
+karaka-attachment.workspace = true
 # `rt-multi-thread` for one test that drives an agent from many threads.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 # The scripted model's stream.
