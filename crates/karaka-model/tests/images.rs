@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 
 use karaka_attachment::{
     AttachmentError, AttachmentErrorKind, AttachmentFuture, Attachments, ImageBytes, ImageLimits,
-    ImageMediaType, ImageRef, InMemoryAttachments,
+    ImageMediaType, ImageRef, InMemoryAttachments, SaveImage,
 };
 use karaka_model::{
     Backoff, Block, ErrorKind, Event, EventStream, FinishReason, IMAGE_UNAVAILABLE,
@@ -118,8 +118,12 @@ impl Attachments for Gated {
         ImageLimits::default()
     }
 
-    fn lookup<'a>(&'a self, _: &'a str, _: &'a [String]) -> AttachmentFuture<'a, Vec<ImageRef>> {
-        unreachable!("a model call reads photos, it doesn't look them up")
+    fn check<'a>(&'a self, _: &'a SaveImage) -> AttachmentFuture<'a, ImageRef> {
+        unreachable!("a model call only reads photos")
+    }
+
+    fn save<'a>(&'a self, _: &'a str, _: SaveImage) -> AttachmentFuture<'a, ImageRef> {
+        unreachable!("a model call only reads photos")
     }
 
     fn read<'a>(
@@ -138,7 +142,7 @@ impl Attachments for Gated {
             self.most_at_once.fetch_max(now, Ordering::SeqCst);
             self.gate.acquire().await.unwrap().forget();
             match self.failures.get(&id) {
-                Some(kind) => Err(AttachmentError::new(*kind, "the app said no")),
+                Some(kind) => Err(AttachmentError::new(*kind, "the store is down")),
                 None => Ok(bytes(&id)),
             }
         })
@@ -409,7 +413,10 @@ async fn a_temporary_failure_ends_the_call_and_can_be_retried() {
     .await;
     assert_eq!(error.kind, ErrorKind::Network);
     assert!(error.kind.is_retryable());
-    assert_eq!(error.message, "couldn't read image \"b\": the app said no");
+    assert_eq!(
+        error.message,
+        "couldn't read image \"b\": the store is down"
+    );
 }
 
 // The chat carries every photo it ever had, so one that can't be read must

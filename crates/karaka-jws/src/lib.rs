@@ -14,7 +14,7 @@ mod signing;
 mod spki;
 mod uuid;
 
-pub use base64::{decode_standard, decode_url, encode_standard, encode_url};
+pub use base64::{decode_canonical, decode_standard, decode_url, encode_standard, encode_url};
 pub use signing::{SigningKey, pem, random_bytes};
 pub use spki::{Algorithm, PublicKey, import};
 pub use uuid::{random_uuid, try_random_uuid};

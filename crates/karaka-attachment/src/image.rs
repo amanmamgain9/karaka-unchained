@@ -1,5 +1,6 @@
 use std::fmt;
 
+use bytes::Bytes;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -30,9 +31,15 @@ impl ImageMediaType {
         }
     }
 
+    /// The type a MIME type names, if it is one of these.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Png, Self::Jpeg, Self::Webp, Self::Gif]
+            .into_iter()
+            .find(|kind| kind.as_str() == name)
+    }
+
     /// What `data` is by the signature it starts with, or `None` for
-    /// anything else. (dsh: `detectImage`,
-    /// `attachment-local/src/image.ts:116`, which decodes the whole image.)
+    /// anything else.
     pub fn detect(data: &[u8]) -> Option<Self> {
         match data {
             [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, ..] => Some(Self::Png),
@@ -68,8 +75,7 @@ impl ImageMediaType {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageRef {
-    /// The application's own id for the photo. Opaque here; in a log dsh
-    /// wrote it is `sha256:` and the bytes' hash.
+    /// `sha256:` and the bytes' hash, in lower-case hex.
     pub attachment_id: String,
     pub media_type: ImageMediaType,
     /// The file's size.
@@ -165,6 +171,28 @@ where
     T: Deserialize<'de>,
 {
     T::deserialize(deserializer).map(Some)
+}
+
+/// A photo to check or save. (dsh: `SaveImageAttachment`.)
+#[derive(Clone, PartialEq, Eq)]
+pub struct SaveImage {
+    /// What its sender says it is, which the bytes must agree with.
+    pub media_type: ImageMediaType,
+    /// Shared, so a clone copies nothing.
+    pub data: Bytes,
+    /// A name to show. Never used as a path.
+    pub name: Option<String>,
+}
+
+/// Says how many bytes there are, as [`ImageBytes`] does.
+impl fmt::Debug for SaveImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SaveImage")
+            .field("media_type", &self.media_type)
+            .field("data", &format_args!("{} bytes", self.data.len()))
+            .field("name", &self.name)
+            .finish()
+    }
 }
 
 /// A photo as it was read, ready to send. (dsh: `StoredImageAttachment`.)

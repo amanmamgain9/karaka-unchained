@@ -26,7 +26,7 @@ use karaka_identity::ApplicationOwner;
 use karaka_session::{
     CancelCause, Entry, SessionId, UserMessage, UserRole, UserSource, random_uuid,
 };
-use karaka_transport_http::{Address, Content, Live, Prompt, Subscription, application_state};
+use karaka_transport_http::{Address, CheckedContent, Live, Subscription, application_state};
 use karaka_user_approval::{ApprovalAnswerer, ApprovalFuture, ApprovalNext, ApprovalRequest};
 use karaka_user_questions::{
     AnswerFuture, AnswerNext, QuestionAnswerer, QuestionError, QuestionRequest,
@@ -74,8 +74,10 @@ fn bounded(map: &Map<String, Value>, key: &str, max: usize) -> Option<String> {
 /// per `op`, `chatId` 1 to 128 characters, `after` an integer of at least
 /// -1, a prompt's `requestId` 1 to 128 characters and its `content` a
 /// list, an answer's `eventId` non-empty. `None` for anything else.
-pub fn parse_chat_request(value: &Value) -> Option<ChatRequest> {
-    let map = value.as_object()?;
+///
+/// The content is taken out rather than copied, since it may hold photos.
+pub fn parse_chat_request(mut value: Value) -> Option<ChatRequest> {
+    let map = value.as_object_mut()?;
     let op = map.get("op")?.as_str()?;
     let keys: &[&str] = match op {
         "prompt" => &["op", "chatId", "after", "requestId", "content"],
@@ -94,10 +96,7 @@ pub fn parse_chat_request(value: &Value) -> Option<ChatRequest> {
     let operation = match op {
         "prompt" => Operation::Prompt {
             request_id: bounded(map, "requestId", 128)?,
-            content: match map.get("content")? {
-                Value::Array(_) => map["content"].clone(),
-                _ => return None,
-            },
+            content: map.remove("content").filter(Value::is_array)?,
         },
         "answer" => Operation::Answer {
             event_id: map
@@ -308,10 +307,10 @@ impl Routes {
         B: http_body::Body<Data = bytes::Bytes> + Unpin,
         B::Error: std::fmt::Display,
     {
-        let Some(browser) = self.read_browser_request(request, headers).await? else {
+        let Some(browser) = self.read_browser_request(request, headers, true).await? else {
             return Ok(None);
         };
-        let Some(chat) = parse_chat_request(&browser.body) else {
+        let Some(chat) = parse_chat_request(browser.body) else {
             return Err(Failure::new("Invalid chat request.", 400));
         };
         if chat.chat_id != browser.caller.chat_id.as_str() {
@@ -328,17 +327,14 @@ impl Routes {
                 request_id,
                 content,
             } => {
-                let prompt = Prompt::parse(&json!({
-                    "tenantId": "-", "userId": "-", "requestId": request_id, "content": content.clone(),
-                }))
-                .map_err(|_| Failure::new("Invalid chat request.", 400))?;
+                let content = self.checked_content(content, browser.room).await?;
                 let admitted = self
                     .admission
                     .admit(
                         &browser.token,
                         &browser.caller,
                         "applicationPrompt",
-                        &json!({ "chatId": chat.chat_id, "requestId": request_id, "content": content }),
+                        &json!({ "chatId": chat.chat_id, "requestId": request_id, "content": content.facts() }),
                     )
                     .await?;
                 self.grants.save(
@@ -358,7 +354,7 @@ impl Routes {
                     response,
                     Run::Prompt {
                         request_id,
-                        content: prompt.content,
+                        content,
                     },
                 )
             }
@@ -500,7 +496,7 @@ impl Routes {
         chat_id: &SessionId,
         owner: &ApplicationOwner,
         request_id: &str,
-        content: &[Content],
+        content: &CheckedContent,
     ) -> Result<Option<bool>, Failure> {
         let identity = &self.identity;
         let refused = |error: karaka_identity::IdentityError| {
@@ -536,7 +532,8 @@ impl Routes {
                     .any(|id| id == request_id);
                 if !duplicate {
                     let content = self.chats.admit_content(&live, &session, content).await?;
-                    // The turn may have ended while images were looked up.
+                    // The turn may have ended while images were saved. Saving
+                    // them again for the next one is harmless.
                     let has_image = content.iter().any(|b| b.type_name() == Some("image"));
                     if has_image && !open_turn(&session.events()) {
                         return Ok(None);
@@ -566,7 +563,7 @@ impl Routes {
 enum Run {
     Prompt {
         request_id: String,
-        content: Vec<Content>,
+        content: CheckedContent,
     },
     Attach,
     Answer,
@@ -662,7 +659,7 @@ mod tests {
 
     #[test]
     fn a_chat_request_is_read_as_play_this_life_reads_it() {
-        let parse = |value: Value| parse_chat_request(&value);
+        let parse = parse_chat_request;
         assert_eq!(
             parse(json!({ "op": "attach", "chatId": "c", "after": -1 })),
             Some(ChatRequest {

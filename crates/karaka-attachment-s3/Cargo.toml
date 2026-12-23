@@ -1,0 +1,29 @@
+[package]
+name = "karaka-attachment-s3"
+description = "The lasting copy of each photo, in any store that speaks S3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The port this implements.
+karaka-attachment.workspace = true
+# The two access keys, resolved by reference for each call.
+karaka-credentials.workspace = true
+# For the plugin that provides the port.
+karaka-kernel.workspace = true
+# Writes the time a signature needs, in UTC.
+httpdate.workspace = true
+# The HTTP client the providers already use, and its URL type.
+reqwest.workspace = true
+# SHA-256 and HMAC, which are all a signature takes. Already in the tree
+# through rustls.
+ring = "0.17"
+# The row's config.
+serde_json.workspace = true
+
+[dev-dependencies]
+# A fake store on localhost.
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util", "time"] }

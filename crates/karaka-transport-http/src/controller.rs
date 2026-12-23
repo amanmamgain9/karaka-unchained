@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use bytes::Bytes;
 use karaka_agent::{Agent, Agents, ModelSelection};
 use karaka_agent_default_model::{AgentDefaultModel, list_providers, resolve_call_config};
 use karaka_agent_presets::AgentPresets;
@@ -25,10 +26,11 @@ use karaka_session_persistence::DurableSessions;
 use karaka_session_query::SessionQuery;
 use serde_json::{Value, json};
 
+use crate::body::{BodyError, BodyReader, RequestBody};
 use crate::error::AppError;
 use crate::hub::{Hub, Live, Subscription};
+use crate::prompt::CheckedContent;
 use crate::state::application_state;
-use crate::wire::Content;
 use karaka_session::random_uuid;
 
 /// A chat and its trusted owner, and the verified browser caller when a
@@ -73,6 +75,8 @@ pub struct ApplicationChats {
     handles: Mutex<HashSet<SessionId>>,
     /// The presets a browser may reach. (Karaka: `browserAgentIds`.)
     browser_presets: Mutex<Vec<String>>,
+    /// Every route's, so that they share its room for large bodies.
+    bodies: BodyReader,
 }
 
 /// What a follow yields after its snapshot. (Karaka: `FollowFrame`'s
@@ -159,7 +163,48 @@ impl ApplicationChats {
             hub,
             handles: Mutex::default(),
             browser_presets: Mutex::default(),
+            bodies: BodyReader::default(),
         })
+    }
+
+    /// Reads a request's body, at most `most` bytes. With `photos` it is a
+    /// prompt's, whose photos are allowed on top of that when this runtime
+    /// keeps any.
+    ///
+    /// # Errors
+    ///
+    /// See [`BodyError`].
+    pub async fn read_body<B>(
+        &self,
+        body: B,
+        most: usize,
+        photos: bool,
+    ) -> Result<RequestBody, BodyError>
+    where
+        B: http_body::Body<Data = Bytes>,
+        B::Error: std::fmt::Display,
+    {
+        let limits = photos.then(|| self.models().attachments()).flatten();
+        let limits = limits.map(|attachments| attachments.limits());
+        self.bodies.read(body, most, limits).await
+    }
+
+    /// [`read_body`](Self::read_body), for a body that must be an object.
+    pub(crate) async fn read_object<B>(
+        &self,
+        body: B,
+        most: usize,
+        photos: bool,
+    ) -> Result<RequestBody, AppError>
+    where
+        B: http_body::Body<Data = Bytes>,
+        B::Error: std::fmt::Display,
+    {
+        let body = self.read_body(body, most, photos).await?;
+        if !body.value.is_object() {
+            return Err(AppError::bad_request("request body must be an object"));
+        }
+        Ok(body)
     }
 
     pub(crate) fn models(&self) -> &ModelRegistry {
@@ -451,8 +496,8 @@ impl ApplicationChats {
     }
 
     /// Admits a prompt once per request id, acknowledged once durable.
-    /// (Karaka: `prompt`.) The chat's lock is held throughout, an image
-    /// lookup included.
+    /// (Karaka: `prompt`.) The chat's lock is held throughout, saving its
+    /// images included.
     ///
     /// # Errors
     ///
@@ -462,7 +507,7 @@ impl ApplicationChats {
         &self,
         address: &Address,
         request_id: &str,
-        content: &[Content],
+        content: &CheckedContent,
     ) -> Result<Value, AppError> {
         self.run(&address.chat_id, async {
             let agent = self.activate(address).await?;

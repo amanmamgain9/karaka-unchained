@@ -8,23 +8,22 @@
 //! - text saying it was left out, for a model that reads only text. (dsh:
 //!   `projectImagesForTextModel`, `llm/src/content.ts:334-365`, applied in
 //!   `llm/src/index.ts:1101-1105`.) dsh's text ends with the attachment's
-//!   hash; an application's id would tell the model nothing;
-//! - its bytes, read from the application;
+//!   hash, which here would tell the model nothing;
+//! - its bytes, read from where they were saved;
 //! - [`IMAGE_UNAVAILABLE`], when the photo is gone or nothing is set to
-//!   read it from. Karaka's own: dsh fails the request
-//!   (`llm-pi-ai/src/adapter.ts:394-403`), but there the photos are dsh's
-//!   own files. Here a user can delete one in the application, and the chat
-//!   has to keep working.
+//!   read it from;
+//! - [`IMAGE_UNREADABLE`], when it can't be read and trying again won't
+//!   help, such as when the file is damaged.
 //!
-//! - [`IMAGE_UNREADABLE`], when it can't be read and trying again won't help,
-//!   such as when the application refuses it. Every request repeats the whole
-//!   chat, so failing on it would end every later turn too.
+//! The two notes are Karaka's own: dsh fails the request
+//! (`llm-pi-ai/src/adapter.ts:394-403`). Every request repeats the whole
+//! chat, so one lost photo would end every later turn too.
 //!
 //! A temporary failure ends the call with a retryable kind, so the retry
 //! plugin tries the step again, photos and all.
 //!
 //! The bytes live as long as the request. The next step of the same turn
-//! reads them again (open ends).
+//! reads them again.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -49,7 +48,7 @@ pub const IMAGE_UNREADABLE: &str =
 const TEXT_ONLY: &str = "[image omitted because this model accepts text only]";
 
 /// How many photos of one request are read at once: enough that a chat of 20
-/// doesn't wait for them one by one, without flooding the application.
+/// doesn't wait for them one by one, without flooding a lasting store.
 const CONCURRENT_READS: usize = 4;
 
 /// Where photos are read from. Shared by a registry and its models, so it
@@ -154,7 +153,7 @@ async fn read_all(
     attachments: &dyn Attachments,
     request: &Request,
 ) -> Result<HashMap<String, Photo>, ModelError> {
-    // Whose photos these are is the application's to check, by the chat.
+    // Photos are kept by chat.
     let session_id = request.session_id.as_deref().ok_or_else(|| {
         ModelError::new(
             ErrorKind::InvalidRequest,

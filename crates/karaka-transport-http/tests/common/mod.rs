@@ -20,9 +20,9 @@ use karaka_agent_default_model::AgentDefaultModelPlugin;
 use karaka_agent_loop::{AgentLoopPlugin, LoopConfig};
 use karaka_agent_presets::{AgentPresetsConfig, AgentPresetsPlugin, PresetDefinition};
 use karaka_attachment::{
-    AttachmentError, AttachmentFuture, Attachments, ImageBytes, ImageLimits, ImageMediaType,
-    ImageRef, InMemoryAttachments,
+    AttachmentError, AttachmentFuture, Attachments, ImageBytes, ImageLimits, ImageRef, SaveImage,
 };
+use karaka_attachment_local::{AttachmentLocalConfig, LocalAttachments};
 use karaka_browser_auth::{
     Algorithm, BrowserAuthConfig, BrowserAuthPlugin, KeyConfig, encode_standard, encode_url,
 };
@@ -336,37 +336,60 @@ pub async fn start(options: Options) -> Server {
     }
 }
 
-/// The application's photos, for the chats of one test: how many lookups
-/// were made, and how the next one goes.
-#[derive(Default)]
+/// A PNG as far as its chunks go, `bytes` long, at least 58. Another `tag`
+/// is another photo.
+pub fn png(tag: u8, bytes: usize, width: u32, height: u32) -> Vec<u8> {
+    let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |name: &[u8], body: &[u8]| {
+        data.extend((body.len() as u32).to_be_bytes());
+        data.extend(name);
+        data.extend(body);
+        data.extend([0; 4]);
+    };
+    let size = [width.to_be_bytes(), height.to_be_bytes()].concat();
+    chunk(b"IHDR", &[&size[..], &[8, 2, 0, 0, 0]].concat());
+    chunk(b"IDAT", &vec![tag; bytes - 57]);
+    chunk(b"IEND", b"");
+    data
+}
+
+/// The prompt part that carries `data`.
+pub fn part(data: &[u8]) -> Value {
+    json!({ "type": "image", "mediaType": "image/png", "data": encode_standard(data) })
+}
+
+/// A small photo's part.
+pub fn photo(tag: u8) -> Value {
+    part(&png(tag, 100, 4, 3))
+}
+
+/// The photos of one test, in a folder of its own: how many were saved, and
+/// how the next save goes.
 pub struct Photos {
-    pub stored: InMemoryAttachments,
-    pub lookups: AtomicU64,
-    /// Every lookup fails with it.
+    pub stored: LocalAttachments,
+    saves: AtomicU64,
+    /// Every save fails with it.
     pub failure: Mutex<Option<AttachmentError>>,
-    /// The next lookup says it began, then waits for its answer.
+    /// The next save says it began, then waits.
     pub hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
 }
 
 impl Photos {
-    /// A small photo of `chat`'s for each of `ids`, `bytes` long.
-    pub fn new(limits: ImageLimits, chat: &str, ids: &[(&str, u64)]) -> Arc<Self> {
-        let photos = Self {
-            stored: InMemoryAttachments::new().with_limits(limits),
-            ..Self::default()
+    pub fn new(limits: ImageLimits) -> Arc<Self> {
+        let config = AttachmentLocalConfig {
+            limits,
+            ..AttachmentLocalConfig::default()
         };
-        for (id, bytes) in ids {
-            photos.add(chat, ImageRef::new(*id, ImageMediaType::Png, *bytes, 4, 3));
-        }
-        Arc::new(photos)
+        Arc::new(Self {
+            stored: LocalAttachments::open(scratch(), &config, None, Arc::new(|_: &str| {})),
+            saves: AtomicU64::new(0),
+            failure: Mutex::default(),
+            hold: Mutex::default(),
+        })
     }
 
-    pub fn add(&self, chat: &str, image: ImageRef) {
-        self.stored.insert(chat, image, vec![1]);
-    }
-
-    pub fn lookups(&self) -> u64 {
-        self.lookups.load(Ordering::Relaxed)
+    pub fn saves(&self) -> u64 {
+        self.saves.load(Ordering::Relaxed)
     }
 }
 
@@ -375,12 +398,12 @@ impl Attachments for Photos {
         self.stored.limits()
     }
 
-    fn lookup<'a>(
-        &'a self,
-        session_id: &'a str,
-        ids: &'a [String],
-    ) -> AttachmentFuture<'a, Vec<ImageRef>> {
-        self.lookups.fetch_add(1, Ordering::Relaxed);
+    fn check<'a>(&'a self, image: &'a SaveImage) -> AttachmentFuture<'a, ImageRef> {
+        self.stored.check(image)
+    }
+
+    fn save<'a>(&'a self, session_id: &'a str, image: SaveImage) -> AttachmentFuture<'a, ImageRef> {
+        self.saves.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
             let hold = self.hold.lock().unwrap().take();
             if let Some((began, answer)) = hold {
@@ -390,7 +413,7 @@ impl Attachments for Photos {
             let failure = self.failure.lock().unwrap().clone();
             match failure {
                 Some(failure) => Err(failure),
-                None => self.stored.lookup(session_id, ids).await,
+                None => self.stored.save(session_id, image).await,
             }
         })
     }

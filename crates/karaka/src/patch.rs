@@ -618,7 +618,7 @@ mod tests {
             "@karaka-ai/browser-auth",
             "@karaka-ai/transport-http",
             "@karaka-ai/mcp-application",
-            "@karaka-ai/attachment-application",
+            "@deepseek-ai/dsh-attachment-local",
             "@play-this-life/session-postgres",
             "@play-this-life/assessment-events",
             "@play-this-life/application-run-policy",

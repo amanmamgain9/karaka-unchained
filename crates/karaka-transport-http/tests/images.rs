@@ -1,27 +1,27 @@
-//! Prompts with images, over the routes: what is looked up, what is logged,
-//! and every refusal, which logs nothing. (Karaka's own: dsh's prompts carry
-//! the images themselves.)
+//! Prompts with images, over the routes: what is saved and logged, every
+//! refusal, which does neither, and how large a request may be.
 
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use common::{Answer, Options, Photos, SEES, Server, browser, start, with};
-use karaka_attachment::{
-    AttachmentError, AttachmentErrorKind, ImageLimits, ImageMediaType, ImageRef,
+use common::{
+    Answer, CREDENTIAL, Options, Photos, SEES, Server, browser, part, photo, png, start, with,
 };
+use karaka_attachment::{AttachmentError, AttachmentErrorKind, ImageLimits};
 use karaka_model::{Block, ModelRegistry};
 use karaka_session::{
     Seq, Session, SessionEvent, SessionId, SessionStore, SurfaceIntent, SurfaceOp, UserMessage,
     UserSource,
 };
+use karaka_transport_http::TransportConfig;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
-/// A server whose chat `chat` can use `photos`, and whose model reads
-/// images.
+/// A server whose chat `chat` keeps `photos`, and whose model reads images.
 async fn server(photos: &Arc<Photos>) -> Server {
     server_with(photos, SEES).await
 }
@@ -33,6 +33,11 @@ async fn server_with(photos: &Arc<Photos>, model: &'static str) -> Server {
         ..Options::default()
     })
     .await;
+    attach(&server, photos).await;
+    server
+}
+
+async fn attach(server: &Server, photos: &Arc<Photos>) {
     server
         .runtime
         .get::<ModelRegistry>()
@@ -40,11 +45,6 @@ async fn server_with(photos: &Arc<Photos>, model: &'static str) -> Server {
         .unwrap();
     let created = json!({ "agentId": "main", "chatId": "chat" });
     assert_eq!(server.post("/api/chats", &with(created)).await.status, 201);
-    server
-}
-
-fn image(id: &str) -> Value {
-    json!({ "type": "image", "attachmentId": id })
 }
 
 fn text(text: &str) -> Value {
@@ -86,16 +86,22 @@ fn sent(server: &Server) -> Vec<Block> {
     requests.last().unwrap().messages[0].content.clone()
 }
 
+/// The id a photo gets.
+fn id(data: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, data);
+    let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_prompts_images_are_logged_by_reference_in_their_places() {
-    let photos = Photos::new(ImageLimits::default(), "chat", &[("p1", 10), ("p2", 20)]);
+async fn a_prompts_images_are_saved_and_logged_by_reference_in_their_places() {
+    let photos = Photos::new(ImageLimits::default());
     let server = server(&photos).await;
-    answered(
-        &server,
-        "r1",
-        json!([image("p2"), text("then"), image("p1"), image("p2")]),
-    )
-    .await;
+    let (one, two) = (png(1, 100, 4, 3), png(2, 200, 5, 6));
+    let mut named = part(&two);
+    named["name"] = json!("C:\\holiday\\two.png");
+    let content = json!([named, text("then"), part(&one), part(&two)]);
+    answered(&server, "r1", content).await;
     let logged = session(&server)
         .events()
         .into_iter()
@@ -104,43 +110,52 @@ async fn a_prompts_images_are_logged_by_reference_in_their_places() {
             _ => None,
         })
         .unwrap();
-    let reference = |id: &str, bytes: u64| {
-        json!({ "type": "image", "attachment": { "attachmentId": id, "mediaType": "image/png",
-                                                 "bytes": bytes, "width": 4, "height": 3 } })
+    let reference = |data: &[u8], width: u32, height: u32| {
+        json!({ "type": "image", "attachment": {
+            "attachmentId": id(data), "mediaType": "image/png", "bytes": data.len(),
+            "width": width, "height": height } })
     };
+    let mut first = reference(&two, 5, 6);
+    first["attachment"]["name"] = json!("two.png");
     assert_eq!(
         serde_json::to_value(&logged.content).unwrap(),
         json!([
-            reference("p2", 20),
+            first,
             text("then"),
-            reference("p1", 10),
-            reference("p2", 20)
+            reference(&one, 4, 3),
+            reference(&two, 5, 6)
         ])
     );
-    // One lookup for the message, and the model got the photos' bytes.
-    assert_eq!(photos.lookups(), 1);
+    // The model got the bytes, and the history holds none.
     let bytes = |block: &Block| match block {
-        Block::Image(image) => image.bytes.is_some(),
-        _ => false,
+        Block::Image(image) => image.bytes.as_ref().map(|bytes| bytes.data.clone()),
+        _ => None,
     };
     assert_eq!(
         sent(&server).iter().map(bytes).collect::<Vec<_>>(),
-        [true, false, true, true]
+        [
+            Some(two.clone()),
+            None,
+            Some(one.clone()),
+            Some(two.clone())
+        ]
     );
+    let history = server
+        .post("/api/chats/chat/history", &with(json!({})))
+        .await;
+    assert!(history.body.contains(&id(&two)), "{history:?}");
+    assert!(!history.body.contains(part(&two)["data"].as_str().unwrap()));
 
-    // The same request id again is answered before anything is looked up.
-    let again = prompt(&server, "r1", json!([image("gone")])).await;
+    // The same request id again is answered with nothing saved.
+    assert_eq!(photos.saves(), 3);
+    let again = prompt(&server, "r1", json!([photo(9)])).await;
     assert_eq!(again.json()["duplicate"], true);
-    assert_eq!(photos.lookups(), 1);
+    assert_eq!(photos.saves(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_text_prompt_never_reaches_the_photos() {
-    let photos = Photos::new(ImageLimits::default(), "chat", &[]);
-    *photos.failure.lock().unwrap() = Some(AttachmentError::new(
-        AttachmentErrorKind::ReadFailed,
-        "never asked",
-    ));
+    let photos = Photos::new(ImageLimits::default());
     // Nor does it matter that the model reads only text.
     let server = server_with(&photos, "chat").await;
     answered(&server, "r1", json!([text("one"), text("two")])).await;
@@ -148,128 +163,107 @@ async fn a_text_prompt_never_reaches_the_photos() {
         sent(&server),
         [Block::Text("one".into()), Block::Text("two".into())]
     );
-    assert_eq!(photos.lookups(), 0);
-}
-
-/// Each refusal comes before those after it: every prompt here would fail
-/// all the later checks too.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_image_is_refused_for_the_first_thing_wrong_before_any_lookup() {
-    let limits = ImageLimits {
-        max_images_per_message: 1,
-        ..ImageLimits::default()
-    };
-    let inline = json!({ "type": "image", "mediaType": "image/png", "data": "eA==" });
-    let too_many = json!([image("nope"), image("nope")]);
-
-    let photos = Photos::new(limits, "chat", &[]);
-    let blind = server_with(&photos, "chat").await;
-    let model = "Model \"chat\" does not support image input.";
-    assert_eq!(
-        refused(&blind, too_many.clone()).await,
-        (400, model.to_owned())
-    );
-    assert_eq!(
-        refused(&blind, json!([inline, image("nope"), image("nope")])).await,
-        (
-            400,
-            "Send an image as its attachmentId, not as inline data.".into()
-        )
-    );
-    let seeing = server(&photos).await;
-    assert_eq!(
-        refused(&seeing, too_many.clone()).await,
-        (400, "A message can have at most 1 image.".into())
-    );
-    assert_eq!(photos.lookups(), 0);
-
-    // Nothing set to look one up with.
-    let none = start(Options::default()).await;
-    let created = json!({ "agentId": "main", "chatId": "chat" });
-    none.post("/api/chats", &with(created)).await;
-    for content in [too_many, json!([inline])] {
-        assert_eq!(
-            refused(&none, content).await,
-            (400, "Image attachments are unavailable".into())
-        );
-    }
+    assert_eq!(photos.saves(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_photo_out_of_bounds_is_refused_by_the_limit_it_passes() {
+async fn a_photo_that_cant_be_used_is_refused_with_its_reason_and_not_saved() {
     let limits = ImageLimits {
-        max_image_bytes: 2_500_000,
+        max_image_bytes: 25_000,
         max_image_dimension: 100,
-        max_chat_image_bytes: 3_000_000,
+        max_images_per_message: 3,
+        max_chat_image_bytes: 30_000,
         ..ImageLimits::default()
     };
-    let photos = Photos::new(limits, "chat", &[("whole", 2_500_000)]);
-    let png = |id: &str, bytes: u64, width: u32, height: u32| {
-        photos.add(
-            "chat",
-            ImageRef::new(id, ImageMediaType::Png, bytes, width, height),
-        );
-    };
-    png("empty", 0, 1, 1);
-    png("heavy", 2_500_001, 101, 1);
-    png("wide", 1, 101, 1);
-    png("tall", 1, 1, 101);
-    png("edge", 1, 100, 100);
-    png("half", 500_000, 1, 1);
+    let photos = Photos::new(limits);
     let server = server(&photos).await;
+    let with_data = |data: &str| {
+        let mut part = photo(1);
+        part["data"] = json!(data);
+        part
+    };
+    let mut mislabelled = photo(1);
+    mislabelled["mediaType"] = json!("image/jpeg");
+    let not_whole = "This isn't a whole PNG, JPEG, WebP or GIF image.";
     let side = "An image can be at most 100 pixels on each side.";
-    for (ids, message) in [
-        (vec!["empty"], "bytes must be a positive integer."),
-        (vec!["heavy"], "An image can be at most 2.5 MB."),
-        (vec!["wide"], side),
-        (vec!["edge", "tall"], side),
+    for (content, message) in [
         (
-            vec!["whole", "half", "edge"],
-            "The images in a chat can add up to at most 3 MB. Start a new chat to send more.",
+            json!([with_data("eA=")]),
+            "Image upload is not canonical base64.",
         ),
         (
-            vec!["edge", "someone-elses"],
-            "An image in this message is no longer available. Attach it again.",
+            json!([with_data("eB==")]),
+            "Image upload is not canonical base64.",
+        ),
+        (json!([with_data("eA==")]), not_whole),
+        (
+            json!([text("look"), part(&png(1, 100, 4, 3)[..99])]),
+            not_whole,
+        ),
+        (json!([part(&png(1, 100, 0, 3))]), not_whole),
+        (
+            json!([mislabelled]),
+            "The image was sent as image/jpeg, but it is image/png.",
+        ),
+        (
+            json!([part(&png(1, 25_001, 101, 3))]),
+            "An image can be at most 25 KB.",
+        ),
+        (json!([part(&png(1, 100, 101, 1))]), side),
+        (json!([photo(1), part(&png(1, 100, 1, 101))]), side),
+        // Before any of them is looked at.
+        (
+            json!([with_data("eA="), photo(1), photo(2), photo(3)]),
+            "A message can have at most 3 images.",
+        ),
+        (
+            json!([part(&png(1, 25_000, 4, 3)), part(&png(2, 5_001, 4, 3))]),
+            "The images in a chat can add up to at most 30 KB. Start a new chat to send more.",
         ),
     ] {
-        let content = ids.iter().map(|id| image(id)).collect();
-        assert_eq!(
-            refused(&server, content).await,
-            (400, message.to_owned()),
-            "{ids:?}"
-        );
+        assert_eq!(refused(&server, content).await, (400, message.to_owned()));
     }
+    assert_eq!(photos.saves(), 0);
     // The chat still works, at each limit exactly, the id refused before
     // included.
-    answered(&server, "refused", json!([image("whole"), image("half")])).await;
+    let content = json!([part(&png(1, 25_000, 100, 100)), part(&png(2, 5_000, 4, 3))]);
+    answered(&server, "refused", content).await;
     assert_eq!(session(&server).images().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_lookup_is_the_servers_failure_and_keeps_its_reason() {
-    let photos = Photos::new(ImageLimits::default(), "chat", &[("p1", 1)]);
+async fn a_model_without_images_and_a_runtime_without_photos_refuse_them() {
+    let photos = Photos::new(ImageLimits::default());
+    let blind = server_with(&photos, "chat").await;
+    let model = "Model \"chat\" does not support image input.";
+    assert_eq!(
+        refused(&blind, json!([photo(1)])).await,
+        (400, model.to_owned())
+    );
+    assert_eq!(photos.saves(), 0);
+
+    let none = start(Options::default()).await;
+    let created = json!({ "agentId": "main", "chatId": "chat" });
+    none.post("/api/chats", &with(created)).await;
+    assert_eq!(
+        refused(&none, json!([photo(1)])).await,
+        (400, "Image attachments are unavailable".into())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_photo_that_cant_be_saved_is_the_servers_failure() {
+    let photos = Photos::new(ImageLimits::default());
     let server = server(&photos).await;
-    for (kind, status, message) in [
-        (
-            AttachmentErrorKind::Unavailable,
-            503,
-            "Images are unavailable",
-        ),
-        (
-            AttachmentErrorKind::ReadFailed,
-            500,
-            "Internal server error",
-        ),
-    ] {
-        *photos.failure.lock().unwrap() = Some(AttachmentError::new(kind, "private"));
-        assert_eq!(
-            refused(&server, json!([image("p1")])).await,
-            (status, message.to_owned())
-        );
-    }
-    // The same prompt goes through once the application is back.
+    let failure = AttachmentError::new(AttachmentErrorKind::WriteFailed, "private");
+    *photos.failure.lock().unwrap() = Some(failure);
+    assert_eq!(
+        refused(&server, json!([photo(1)])).await,
+        (503, "Images are unavailable".to_owned())
+    );
+    // The same prompt goes through once the disk is back.
     *photos.failure.lock().unwrap() = None;
-    answered(&server, "refused", json!([image("p1")])).await;
+    answered(&server, "refused", json!([photo(1)])).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -278,16 +272,17 @@ async fn a_chats_limit_counts_what_the_model_would_see() {
         max_images_per_chat: 2,
         ..ImageLimits::default()
     };
-    let photos = Photos::new(limits, "chat", &[("p1", 1), ("p2", 1), ("p3", 1)]);
+    let photos = Photos::new(limits);
     let server = server(&photos).await;
-    answered(&server, "r1", json!([image("p1"), image("p2")])).await;
+    answered(&server, "r1", json!([photo(1), photo(2)])).await;
     let full = "A chat can have at most 2 images, and this one has 2. Start a new chat to send \
                 more.";
-    let third = json!([image("p3")]);
+    let third = png(3, 100, 4, 3);
     assert_eq!(
-        refused(&server, third.clone()).await,
+        refused(&server, json!([part(&third)])).await,
         (400, full.to_owned())
     );
+    assert_eq!(photos.saves(), 2);
     // Text goes on.
     answered(&server, "r2", json!([text("and?")])).await;
 
@@ -301,13 +296,13 @@ async fn a_chats_limit_counts_what_the_model_would_see() {
         .unwrap()
         .seq;
     replace(&session, first, "summary");
-    answered(&server, "r3", third).await;
+    answered(&server, "r3", json!([part(&third)])).await;
     let left: Vec<String> = session
         .images()
         .into_iter()
         .map(|image| image.attachment_id)
         .collect();
-    assert_eq!(left, ["p3"]);
+    assert_eq!(left, [id(&third)]);
 }
 
 /// Puts a summary in the place of the surface node `seq`.
@@ -327,35 +322,31 @@ fn replace(session: &Session, seq: Seq, summary: &str) {
         .unwrap();
 }
 
-/// The first prompt's lookup is still open when the second arrives. The
-/// second waits for the chat's lock, then counts the first's image, queued
-/// or logged.
+/// The first prompt's photo is still being saved when the second arrives.
+/// The second waits for the chat's lock, then counts the first's image,
+/// queued or logged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_prompts_at_once_dont_pass_a_chats_limit_together() {
     let limits = ImageLimits {
         max_images_per_chat: 1,
         ..ImageLimits::default()
     };
-    let photos = Photos::new(limits, "chat", &[("p1", 1), ("p2", 1)]);
+    let photos = Photos::new(limits);
     let server = server(&photos).await;
-    server
-        .model
-        .replies
-        .lock()
-        .unwrap()
-        .push_back("Seen.".into());
+    let replies = &server.model.replies;
+    replies.lock().unwrap().push_back("Seen.".into());
     let (began, begun) = oneshot::channel();
     let (answer, held) = oneshot::channel();
     *photos.hold.lock().unwrap() = Some((began, held));
-    let first = prompt(&server, "r1", json!([image("p1")]));
+    let first = prompt(&server, "r1", json!([photo(1)]));
     let second = async {
         begun.await.unwrap();
         let release = async {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            assert_eq!(photos.lookups.load(Ordering::Relaxed), 1);
+            assert_eq!(photos.saves(), 1);
             answer.send(()).unwrap();
         };
-        tokio::join!(prompt(&server, "r2", json!([image("p2")])), release).0
+        tokio::join!(prompt(&server, "r2", json!([photo(2)])), release).0
     };
     let (first, second) = tokio::join!(first, second);
     assert_eq!((first.status, second.status), (202, 400));
@@ -368,16 +359,147 @@ async fn two_prompts_at_once_dont_pass_a_chats_limit_together() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_browser_is_told_why_its_image_is_refused() {
-    let photos = Photos::new(ImageLimits::default(), "chat", &[]);
+async fn a_browser_sends_a_photo_and_is_told_why_one_is_refused() {
+    let photos = Photos::new(ImageLimits::default());
     let server = server(&photos).await;
     let token = server.signer.token("user", "chat", 60);
-    let body = json!({ "chatId": "chat", "requestId": "r1", "content": [image("gone")] });
-    let answer = server.browser("applicationPrompt", &body, &token).await;
+    let mut mislabelled = photo(1);
+    mislabelled["mediaType"] = json!("image/webp");
+    let body = |part: Value| json!({ "chatId": "chat", "requestId": "r1", "content": [part] });
+    let answer = server
+        .browser("applicationPrompt", &body(mislabelled), &token)
+        .await;
     assert_eq!(answer.status, 400, "{answer:?}");
     assert_eq!(
         answer.json()["error"],
         json!({ "code": "session/attachment-invalid", "details": {},
-                "message": "An image in this message is no longer available. Attach it again." })
+                "message": "The image was sent as image/webp, but it is image/png." })
     );
+    let replies = &server.model.replies;
+    replies.lock().unwrap().push_back("Seen.".into());
+    let answer = server
+        .browser("applicationPrompt", &body(photo(1)), &token)
+        .await;
+    assert_eq!(answer.status, 200, "{answer:?}");
+    server.idle("chat").await;
+    assert_eq!(session(&server).images().len(), 1);
+}
+
+/// A body may have photos on top of the ordinary limit, and nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_photos_may_make_a_request_larger() {
+    let limits = ImageLimits {
+        max_image_bytes: 1_600_000,
+        max_images_per_message: 2,
+        ..ImageLimits::default()
+    };
+    let photos = Photos::new(limits);
+    let server = start(Options {
+        default_model: SEES,
+        browser: Some(browser()),
+        config: TransportConfig {
+            path: "/api".into(),
+            max_body_bytes: 2_000,
+            ..TransportConfig::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    attach(&server, &photos).await;
+    let both = json!([
+        part(&png(1, 1_600_000, 4, 3)),
+        part(&png(2, 1_600_000, 4, 3))
+    ]);
+    answered(&server, "r1", both.clone()).await;
+
+    let long = "x".repeat(2_001);
+    let small = json!(vec![0; 1_500]);
+    let mut long_name = photo(3);
+    long_name["name"] = json!(long);
+    for content in [
+        json!([text(&long)]),
+        json!([text(&long), photo(3)]),
+        json!([long_name]),
+        json!([{ "type": "text", "text": "x", "data": long }]),
+        small,
+    ] {
+        let refusal = refused(&server, content.clone()).await;
+        assert_eq!(refusal, (400, "Invalid request".to_owned()), "{content}");
+    }
+    // Only a prompt has photos.
+    let answer = server.post("/api/chats/chat/history", &both).await;
+    assert_eq!(answer.status, 400);
+
+    let too_large = "The images in a message can add up to at most 3.2 MB.";
+    let three = json!([both[0], both[1], both[0]]);
+    assert_eq!(
+        refused(&server, three.clone()).await,
+        (413, too_large.into())
+    );
+    let body = json!({ "chatId": "chat", "requestId": "r", "content": three });
+    let token = server.signer.token("user", "chat", 60);
+    let answer = server.browser("applicationPrompt", &body, &token).await;
+    assert_eq!(answer.status, 413);
+    assert_eq!(
+        answer.json()["error"],
+        json!({ "code": "gateway/bad-request", "message": too_large, "details": {} })
+    );
+    assert_eq!(photos.saves(), 2);
+}
+
+/// Sends the head of a prompt of `length` bytes, and the first `sent`.
+async fn begin(server: &Server, credential: &str, length: usize, sent: usize) -> TcpStream {
+    let mut socket = TcpStream::connect(("127.0.0.1", server.port))
+        .await
+        .unwrap();
+    let head = format!(
+        "POST /api/chats/chat/messages HTTP/1.1\r\nHost: x\r\nAuthorization: {credential}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
+    // The server stops reading a body that has to wait.
+    let body = vec![b' '; sent];
+    let _ = tokio::time::timeout(Duration::from_millis(500), socket.write_all(&body)).await;
+    socket
+}
+
+/// The status answered, if that is within a second.
+async fn status(socket: &mut TcpStream) -> Option<String> {
+    let mut head = [0; 12];
+    let read = socket.read_exact(&mut head);
+    let read = tokio::time::timeout(Duration::from_secs(1), read).await;
+    read.ok()?.ok()?;
+    Some(String::from_utf8_lossy(&head[9..]).into_owned())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_body_is_read_only_for_a_verified_sender_and_four_at_once() {
+    const LENGTH: usize = 3_000_000;
+    let photos = Photos::new(ImageLimits::default());
+    let server = server(&photos).await;
+    // Refused by its head alone.
+    let mut stranger = begin(&server, "Bearer wrong", LENGTH, 0).await;
+    assert_eq!(status(&mut stranger).await.as_deref(), Some("401"));
+
+    // Four large ones, unfinished, take all the room.
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(begin(&server, CREDENTIAL, LENGTH, 2_000_000).await);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let content = json!([part(&png(1, 2_000_000, 4, 3))]);
+    let replies = &server.model.replies;
+    replies.lock().unwrap().push_back("Seen.".into());
+    let fifth = prompt(&server, "r1", content);
+    tokio::pin!(fifth);
+    let waited = tokio::time::timeout(Duration::from_millis(500), &mut fifth).await;
+    assert!(waited.is_err(), "{waited:?}");
+    // A small one needs none.
+    assert_eq!(
+        refused(&server, json!([])).await,
+        (400, "Invalid request".to_owned())
+    );
+    // One that goes away gives its room back.
+    held.pop();
+    let answer = tokio::time::timeout(Duration::from_secs(20), fifth).await;
+    assert_eq!(answer.unwrap().status, 202);
 }

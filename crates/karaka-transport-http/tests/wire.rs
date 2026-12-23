@@ -3,6 +3,7 @@
 //! `application-state.spec.ts`.)
 
 use karaka_agent::ModelSelection;
+use karaka_attachment::ImageMediaType;
 use karaka_session::{Entry, Passthrough, Seq, SessionEvent, Time};
 use karaka_transport_http::{
     ATTACHMENT_INVALID, ATTACHMENT_UNAVAILABLE, AddressRequest, AppError, ApplicationState,
@@ -55,7 +56,7 @@ fn a_refused_image_says_why() {
                     "message": "A message can have at most 20 images.", "details": {} } })
         )
     );
-    // Why a lookup failed is the operator's to know.
+    // Why it couldn't be saved is the operator's to know.
     let (status, body) = failure(&AppError::coded(ATTACHMENT_UNAVAILABLE, "private"));
     assert_eq!(status, 503);
     assert_eq!(body["error"]["code"], "session/attachment-unavailable");
@@ -63,42 +64,52 @@ fn a_refused_image_says_why() {
 }
 
 #[test]
-fn an_image_part_names_the_applications_photo() {
+fn an_image_part_is_the_sdks() {
     let parse = |part: serde_json::Value| {
-        Prompt::parse(&json!({ "tenantId": "t", "userId": "u", "requestId": "r",
-                               "content": [part] }))
-        .map(|mut prompt| prompt.content.remove(0))
+        Content::parse_list(json!([part])).map(|mut content| content.remove(0))
     };
-    assert_eq!(
-        parse(json!({ "type": "image", "attachmentId": "p1" })),
-        Ok(Content::Image {
-            attachment_id: "p1".into()
-        })
-    );
-    // The SDK's inline image is read, to be refused with a reason.
-    for inline in [
-        json!({ "type": "image", "mediaType": "image/png", "data": "eA==" }),
-        json!({ "type": "image", "mediaType": "image/gif", "data": "eA==", "name": "a.gif" }),
+    for (part, name) in [
+        (
+            json!({ "type": "image", "mediaType": "image/gif", "data": "eA==" }),
+            None,
+        ),
+        (
+            json!({ "type": "image", "mediaType": "image/gif", "data": "eA==", "name": "a.gif" }),
+            Some("a.gif".to_owned()),
+        ),
     ] {
-        assert_eq!(parse(inline), Ok(Content::InlineImage));
+        assert_eq!(
+            parse(part),
+            Ok(Content::Image {
+                media_type: ImageMediaType::Gif,
+                data: "eA==".into(),
+                name
+            })
+        );
     }
+    // Another type is refused with its reason, as phones send some.
+    let heic = parse(json!({ "type": "image", "mediaType": "image/heic", "data": "eA==" }));
+    let error = heic.unwrap_err();
+    assert_eq!(error.code.as_deref(), Some(ATTACHMENT_INVALID));
+    assert_eq!(error.message, "An image must be a PNG, JPEG, WebP or GIF.");
     for bad in [
         json!({ "type": "image" }),
-        json!({ "type": "image", "attachmentId": "" }),
-        json!({ "type": "image", "attachmentId": 7 }),
-        json!({ "type": "image", "attachmentId": null }),
-        json!({ "type": "image", "attachmentId": "p1", "name": "a.png" }),
-        json!({ "type": "image", "attachmentId": "p1", "mediaType": "image/png", "data": "eA==" }),
+        json!({ "type": "image", "attachmentId": "p1" }),
+        json!({ "type": "image", "mediaType": "image/png" }),
+        json!({ "type": "image", "mediaType": "image/png", "data": 7 }),
         json!({ "type": "image", "mediaType": "image/png", "data": "" }),
         json!({ "type": "image", "mediaType": "image/png", "data": "eA==", "name": "" }),
+        json!({ "type": "image", "mediaType": "image/png", "data": "eA==", "attachmentId": "p1" }),
+        json!("image"),
     ] {
-        assert!(parse(bad.clone()).is_err(), "{bad}");
+        let error = parse(bad.clone()).unwrap_err();
+        assert_eq!(error.code.as_deref(), Some("BAD_REQUEST"), "{bad}");
     }
 }
 
 #[test]
 fn the_schemas_take_what_the_sdk_takes() {
-    let prompt = Prompt::parse(&json!({
+    let prompt = Prompt::parse(json!({
         "tenantId": "t", "userId": "u", "requestId": "r",
         "content": [
             { "type": "text", "text": "hello" },
@@ -114,7 +125,7 @@ fn the_schemas_take_what_the_sdk_takes() {
         json!({ "tenantId": "t", "userId": "u", "requestId": "r", "content": [{ "type": "audio" }] }),
         json!({ "tenantId": "", "userId": "u", "requestId": "r", "content": [{ "type": "text", "text": "x" }] }),
     ] {
-        assert!(Prompt::parse(&bad).is_err(), "{bad}");
+        assert!(Prompt::parse(bad.clone()).is_err(), "{bad}");
     }
     assert_eq!(
         AddressRequest::parse(&json!({ "tenantId": "t", "userId": "u", "cursor": -1 }))

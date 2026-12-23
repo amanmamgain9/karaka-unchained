@@ -4,7 +4,7 @@
 
 use http::StatusCode;
 use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderMap, HeaderValue};
-use karaka_transport_http::{ATTACHMENT_INVALID, AppError};
+use karaka_transport_http::{ATTACHMENT_INVALID, AppError, BodyError};
 use karaka_webserver::{Response, body};
 use serde_json::json;
 
@@ -90,16 +90,37 @@ impl Failure {
 }
 
 /// An operation's failure carries its code but no status, as Karaka's
-/// errors do, so the browser sees 503 with that code. An image that can't
-/// be used is the exception, a 400 whose message the user reads. (Karaka's
-/// own.)
+/// errors do, so the browser sees 503 with that code. A request that doesn't
+/// parse and an image that can't be used are the exceptions, 400s, the
+/// second with a message the user reads. (Karaka's own.)
 impl From<AppError> for Failure {
     fn from(error: AppError) -> Self {
-        let refused_image = error.code.as_deref() == Some(ATTACHMENT_INVALID);
+        let status = match error.code.as_deref() {
+            Some("BAD_REQUEST") => return Self::new("Invalid chat request.", 400),
+            Some(ATTACHMENT_INVALID) => Some(400),
+            _ => None,
+        };
         Self {
-            status: refused_image.then_some(400),
+            status,
             code: error.code,
             message: error.message,
+        }
+    }
+}
+
+/// (Play This Life: `readJson`'s failures, and the two about photos,
+/// Karaka's own.)
+impl From<BodyError> for Failure {
+    fn from(error: BodyError) -> Self {
+        let shown = error.shown();
+        let shown = shown.as_deref();
+        match error {
+            BodyError::Broken(message) => Self::server(message),
+            BodyError::NotJson(_) => Self::new("Invalid JSON.", 400),
+            BodyError::TooLarge(_) | BodyError::TooLargeWithPhotos(_) => {
+                Self::new(shown.unwrap_or("Request is too large."), 413)
+            }
+            BodyError::TooSlow => Self::new(shown.unwrap_or("Request is too slow."), 408),
         }
     }
 }

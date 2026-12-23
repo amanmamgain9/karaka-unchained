@@ -2,7 +2,7 @@
 
 use karaka_attachment::{
     AttachmentError, AttachmentErrorKind, Attachments, ImageBytes, ImageLimits, ImageMediaType,
-    ImageRef, InMemoryAttachments,
+    ImageRef, InMemoryAttachments, SaveImage, attachment_key,
 };
 use serde_json::{Value, json};
 
@@ -104,23 +104,146 @@ fn a_reference_needs_an_id_and_positive_sizes() {
 }
 
 #[test]
-fn an_error_has_dshs_code_and_says_whether_to_try_again() {
+fn an_error_has_dshs_code_and_says_what_can_be_done() {
     use AttachmentErrorKind::*;
-    for (kind, code, gone, temporary) in [
-        (NotFound, "ATTACHMENT_NOT_FOUND", true, false),
-        (Unavailable, "ATTACHMENT_READ_FAILED", false, true),
-        (ReadFailed, "ATTACHMENT_READ_FAILED", false, false),
-        (Corrupt, "ATTACHMENT_CORRUPT", false, false),
-        (InvalidRef, "INVALID_ATTACHMENT_REF", false, false),
+    for (kind, code) in [
+        (TooMany, "TOO_MANY_IMAGES"),
+        (TotalTooLarge, "IMAGES_TOO_LARGE"),
+        (InvalidImage, "INVALID_IMAGE"),
+        (TypeMismatch, "IMAGE_TYPE_MISMATCH"),
+        (TooLarge, "IMAGE_TOO_LARGE"),
+        (DimensionTooLarge, "IMAGE_DIMENSION_TOO_LARGE"),
+        (InvalidRef, "INVALID_ATTACHMENT_REF"),
+        (WriteFailed, "ATTACHMENT_WRITE_FAILED"),
+        (NotFound, "ATTACHMENT_NOT_FOUND"),
+        (Unavailable, "ATTACHMENT_READ_FAILED"),
+        (ReadFailed, "ATTACHMENT_READ_FAILED"),
+        (Corrupt, "ATTACHMENT_CORRUPT"),
     ] {
         let error = AttachmentError::new(kind, "why");
         assert_eq!(error.code(), code);
-        assert_eq!(
-            (error.is_gone(), error.is_temporary()),
-            (gone, temporary),
-            "{kind:?}"
+        assert_eq!(error.is_gone(), kind == NotFound);
+        assert_eq!(error.is_temporary(), kind == Unavailable);
+        let sent = !matches!(
+            kind,
+            WriteFailed | NotFound | Unavailable | ReadFailed | Corrupt
         );
+        assert_eq!(error.is_refusal(), sent, "{kind:?}");
     }
+}
+
+/// Applications compute the same keys, so these never change.
+#[test]
+fn a_photos_key_is_its_chat_and_its_hash() {
+    let hash = "0123456789abcdef".repeat(4);
+    let id = format!("sha256:{hash}");
+    for (chat, folder) in [
+        ("3f2a-Main_1", "3f2a-Main_1"),
+        ("user:42", "user=3A42"),
+        ("a/b c", "a=2Fb=20c"),
+        ("..", "=2E=2E"),
+        ("é=", "=C3=A9=3D"),
+        ("%\0\\", "=25=00=5C"),
+        ("x".repeat(255).as_str(), "x".repeat(255).as_str()),
+    ] {
+        let key = attachment_key(chat, &id).unwrap();
+        assert_eq!(key, format!("{folder}/{hash}"), "{chat:?}");
+    }
+    for chat in ["", &"x".repeat(256), &"é".repeat(43)] {
+        let error = attachment_key(chat, &id).unwrap_err();
+        assert_eq!(error.kind, AttachmentErrorKind::InvalidRef);
+    }
+    for id in [
+        "",
+        "photo-1",
+        &hash,
+        "sha256:",
+        &id[..70],
+        &format!("{id}0"),
+        &id.to_uppercase(),
+        &format!("sha256:{}", "g".repeat(64)),
+        &format!("sha256:../{}", &hash[3..]),
+    ] {
+        assert!(attachment_key("chat", id).is_err(), "{id}");
+    }
+}
+
+#[test]
+fn each_limit_is_checked_and_says_what_it_is() {
+    let limits = ImageLimits {
+        max_image_bytes: 2_500_000,
+        max_image_dimension: 100,
+        max_images_per_message: 1,
+        max_images_per_chat: 2,
+        max_chat_image_bytes: 3_000_000,
+    };
+    let of = |bytes: u64| ImageRef::new("a", ImageMediaType::Png, bytes, 1, 1);
+    let chat = |held: &[ImageRef], added: &[ImageRef]| limits.check_chat(held, added.iter());
+    for passes in [
+        limits.check_bytes(2_500_000),
+        limits.check_dimensions(100, 100),
+        limits.check_message(1),
+        chat(&[of(1_000_000)], &[of(2_000_000)]),
+        chat(&[], &[]),
+    ] {
+        assert_eq!(passes, Ok(()));
+    }
+    use AttachmentErrorKind::*;
+    let side = "An image can be at most 100 pixels on each side.";
+    for (refused, kind, message) in [
+        (
+            limits.check_bytes(2_500_001),
+            TooLarge,
+            "An image can be at most 2.5 MB.",
+        ),
+        (limits.check_dimensions(101, 1), DimensionTooLarge, side),
+        (limits.check_dimensions(1, 101), DimensionTooLarge, side),
+        (
+            limits.check_message(2),
+            TooMany,
+            "A message can have at most 1 image.",
+        ),
+        (
+            chat(&[of(1), of(1)], &[of(1)]),
+            TooMany,
+            "A chat can have at most 2 images, and this one has 2. Start a new chat to send more.",
+        ),
+        (
+            chat(&[of(1_000_001)], &[of(2_000_000)]),
+            TotalTooLarge,
+            "The images in a chat can add up to at most 3 MB. Start a new chat to send more.",
+        ),
+        (
+            chat(&[of(u64::MAX)], &[of(1)]),
+            TotalTooLarge,
+            "The images in a chat can add up to at most 3 MB. Start a new chat to send more.",
+        ),
+    ] {
+        assert_eq!(refused, Err(AttachmentError::new(kind, message)));
+    }
+}
+
+/// What bounds the size of a prompt's request.
+#[test]
+fn a_messages_base64_is_bounded_by_the_strictest_limits() {
+    // The chat's bytes, and a 4-character end for each image.
+    let default = ImageLimits::default();
+    assert_eq!(default.max_message_base64(), 20_971_520 + 80);
+    let one = ImageLimits {
+        max_images_per_message: 1,
+        ..default
+    };
+    assert_eq!(one.max_message_base64(), 10_000_004);
+    assert_eq!(
+        one.too_large_message(),
+        "The images in a message can add up to at most 7.5 MB."
+    );
+    let endless = ImageLimits {
+        max_image_bytes: u64::MAX,
+        max_chat_image_bytes: u64::MAX,
+        ..default
+    };
+    assert_eq!(endless.max_message_base64(), u64::MAX);
 }
 
 /// The two byte limits are set by what they become in base64.
@@ -145,6 +268,15 @@ fn debug_output_says_how_many_bytes_not_which() {
         format!("{bytes:?}"),
         "ImageBytes { media_type: Gif, data: 4096 bytes }"
     );
+    let image = SaveImage {
+        media_type: ImageMediaType::Gif,
+        data: vec![7; 4096].into(),
+        name: None,
+    };
+    assert_eq!(
+        format!("{image:?}"),
+        "SaveImage { media_type: Gif, data: 4096 bytes, name: None }"
+    );
 }
 
 #[tokio::test]
@@ -159,11 +291,6 @@ async fn photos_in_memory_belong_to_one_chat() {
     store.insert("chat-2", photo("c"), vec![3]);
     assert_eq!(store.limits(), limits);
 
-    let ids = ["b".to_owned(), "a".to_owned()];
-    assert_eq!(
-        store.lookup("chat-1", &ids).await.unwrap(),
-        [photo("b"), photo("a")]
-    );
     assert_eq!(
         store.read("chat-1", &photo("b")).await.unwrap(),
         ImageBytes {
@@ -172,11 +299,8 @@ async fn photos_in_memory_belong_to_one_chat() {
         }
     );
 
-    // Another chat's photo looks the same as one that never existed, and
-    // fails the ids beside it.
+    // Another chat's photo looks the same as one that never existed.
     for id in ["c", "nope"] {
-        let ids = ["a".to_owned(), id.to_owned()];
-        assert!(store.lookup("chat-1", &ids).await.unwrap_err().is_gone());
         assert!(
             store
                 .read("chat-1", &photo(id))
@@ -195,6 +319,15 @@ async fn photos_in_memory_belong_to_one_chat() {
             .unwrap_err()
             .is_gone()
     );
+
+    // Its host sets them; nobody saves here.
+    let image = SaveImage {
+        media_type: ImageMediaType::Png,
+        data: vec![1].into(),
+        name: None,
+    };
+    let error = store.save("chat-1", image).await.unwrap_err();
+    assert_eq!(error.kind, AttachmentErrorKind::WriteFailed);
 }
 
 #[test]

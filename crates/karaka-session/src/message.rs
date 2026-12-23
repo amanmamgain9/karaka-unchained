@@ -113,7 +113,7 @@ impl ContentBlock {
         })
     }
 
-    /// An image block for a photo the application stores.
+    /// An image block for a saved photo.
     pub fn image(attachment: ImageRef) -> Self {
         Self::Image(ImageBlock {
             attachment,
