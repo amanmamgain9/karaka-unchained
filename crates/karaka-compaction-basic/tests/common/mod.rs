@@ -119,6 +119,7 @@ impl Model for Windowed {
         Ok(ModelInfo {
             context_window: self.window,
             default_max_tokens: self.default_max_tokens,
+            reads_images: false,
         })
     }
 

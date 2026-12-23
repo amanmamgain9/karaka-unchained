@@ -13,12 +13,27 @@
 
 use std::future::Future;
 
+use crate::AuthFuture;
+
 /// The application and the grant one tool call runs under.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolAuthority {
     pub application_id: String,
     /// The application's grant, unopened.
     pub grant: String,
+}
+
+/// The port for calls Karaka makes to the application for a chat outside any
+/// tool call, such as reading its photos. (Karaka's own.)
+pub trait ChatAuthority: Send + Sync {
+    /// Whose authority the chat `session_id` has now, or `None` when it has
+    /// none: nobody owns it, it is a worker's, or every grant given for it
+    /// has expired.
+    ///
+    /// # Errors
+    ///
+    /// The chat's owner couldn't be read.
+    fn chat_authority<'a>(&'a self, session_id: &'a str) -> AuthFuture<'a, Option<ToolAuthority>>;
 }
 
 tokio::task_local! {

@@ -1,3 +1,9 @@
+use std::sync::Arc;
+
+use karaka_attachment::{ImageBytes, ImageRef};
+
+use crate::{ErrorKind, ModelError};
+
 /// Who said a message.
 ///
 /// The system prompt a conversation starts with isn't a message: it is
@@ -68,6 +74,9 @@ impl Message {
 pub enum Block {
     /// Text the end user sees.
     Text(String),
+    /// A photo the user sent. Only in user messages. Boxed because it is
+    /// several times the size of any other block.
+    Image(Box<Image>),
     /// The model thinking before it answers.
     Reasoning {
         text: String,
@@ -79,6 +88,66 @@ pub enum Block {
     ToolCall(ToolCall),
     /// What a tool returned. Only in user messages.
     ToolResult(ToolResult),
+}
+
+/// A photo in a message: which one it is and, once it has been read, its
+/// bytes. (dsh: `ImageBlock`, `llm/src/types.ts:73-89`; dsh looks its bytes
+/// up beside the message instead.)
+///
+/// A history holds only the reference. The model a
+/// [`ModelRegistry`](crate::ModelRegistry) hands out reads the bytes before
+/// the provider formats the request, so a provider can count on them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub reference: ImageRef,
+    /// Shared, since one photo can be in a request twice and requests are
+    /// cloned to retry them.
+    pub bytes: Option<Arc<ImageBytes>>,
+}
+
+/// An [`Image`] as every provider's format takes one inline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineImage {
+    /// Such as `image/png`.
+    pub media_type: &'static str,
+    /// The bytes in base64.
+    pub data: String,
+}
+
+impl Image {
+    /// The photo as a provider sends it.
+    ///
+    /// # Errors
+    ///
+    /// The bytes were never read: the request didn't come through a
+    /// registry's model. Sending it without the photo would have the model
+    /// answer about something it never saw. (dsh: `DeepSeek Messages request
+    /// image is missing`, `llm-deepseek/src/serialize.ts:70`.)
+    pub fn inline(&self) -> Result<InlineImage, ModelError> {
+        let bytes = self.bytes.as_ref().ok_or_else(|| {
+            ModelError::new(
+                ErrorKind::InvalidRequest,
+                format!(
+                    "image \"{}\" has no bytes to send",
+                    self.reference.attachment_id
+                ),
+            )
+        })?;
+        Ok(InlineImage {
+            media_type: bytes.media_type.as_str(),
+            data: karaka_jws::encode_standard(&bytes.data),
+        })
+    }
+}
+
+impl Block {
+    /// A photo whose bytes haven't been read.
+    pub fn image(reference: ImageRef) -> Self {
+        Self::Image(Box::new(Image {
+            reference,
+            bytes: None,
+        }))
+    }
 }
 
 /// Opaque data a provider attached to a reasoning block, such as Anthropic's
@@ -162,7 +231,39 @@ pub struct ToolResult {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Message, Role, ToolCall};
+    use std::sync::Arc;
+
+    use karaka_attachment::{ImageBytes, ImageMediaType, ImageRef};
+
+    use super::{Block, Image, InlineImage, Message, Role, ToolCall};
+    use crate::ErrorKind;
+
+    #[test]
+    fn an_image_goes_out_in_base64_once_its_bytes_are_read() {
+        let mut image = Image {
+            reference: ImageRef::new("photo-1", ImageMediaType::Png, 4, 2, 2),
+            bytes: None,
+        };
+        let error = image.inline().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidRequest);
+        assert_eq!(error.message, "image \"photo-1\" has no bytes to send");
+
+        // The type is what the bytes are, whatever the reference says.
+        image.bytes = Some(Arc::new(ImageBytes {
+            media_type: ImageMediaType::Jpeg,
+            data: vec![0xff, 0xd8, 0xff, 0xe0],
+        }));
+        assert_eq!(
+            image.inline().unwrap(),
+            InlineImage {
+                media_type: "image/jpeg",
+                data: "/9j/4A==".into(),
+            }
+        );
+        let shown = format!("{:?}", Block::Image(Box::new(image)));
+        assert!(shown.contains("4 bytes"), "{shown}");
+        assert!(!shown.contains("255"), "{shown}");
+    }
 
     #[test]
     fn a_user_message_holds_its_text() {

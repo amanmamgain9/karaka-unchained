@@ -102,6 +102,9 @@ karaka-application-run-policy.workspace = true
 karaka-assessment-events.workspace = true
 # Play This Life's delegated access: admission, and the grants it gives.
 karaka-delegated-access.workspace = true
+# The photos its chats hold, read from the application, from an
+# attachment-application row.
+karaka-attachment-application.workspace = true
 # The arguments a tool takes.
 serde_json.workspace = true
 # Writes the time `current_time` answers with.

@@ -24,13 +24,22 @@
 //! (`configuredMaxTokens`). The catalog's limit is the most the model can
 //! write, and dsh keeps it out of requests.
 //!
+//! # Images
+//!
+//! A model reads images if its entry's `input` says so; else if the
+//! installed catalog does; else it doesn't. "Under-claiming refuses the
+//! image before it is attached", dsh says, while over-claiming leaves "the
+//! session repeating a request that cannot succeed" (`DEFAULT_INPUT`,
+//! `config.ts:70-80`).
+//!
 //! # The installed catalog
 //!
 //! dsh v4 locks pi-ai 1.1.0 (`pnpm-workspace.yaml:67`, with its patch,
 //! `pnpm-lock.yaml:13`). Its chat models for the three routes Karaka's
 //! providers are most often named are copied below; pi-ai's other
-//! providers' catalogs aren't (open ends). Only the window is kept, since
-//! nothing else here reads the catalog.
+//! providers' catalogs aren't (open ends). Only the window and whether the
+//! model reads images (pi-ai's `input`) are kept, since nothing else here
+//! reads the catalog.
 
 use crate::info::{ModelInfo, ModelInfoError, UNKNOWN_MODEL};
 
@@ -39,8 +48,33 @@ use crate::info::{ModelInfo, ModelInfoError, UNKNOWN_MODEL};
 /// config.ts:65`.)
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 262_144;
 
+/// One kind of input a model takes. (dsh: `PiAiModality`,
+/// `catalog.ts:41-54`, and llm-deepseek's `inputModalities`.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Deserialize),
+    serde(rename_all = "lowercase")
+)]
+pub enum Modality {
+    Text,
+    Image,
+}
+
+impl Modality {
+    /// The modality dsh calls `name`: `text` or `image`.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "text" => Some(Self::Text),
+            "image" => Some(Self::Image),
+            _ => None,
+        }
+    }
+}
+
 /// A model a route's config lists. (dsh: `PiAiModelProfile`'s `id`,
-/// `contextWindow` and `maxTokens`; its other fields aren't ported.)
+/// `contextWindow`, `maxTokens` and `input`; its other fields aren't
+/// ported.)
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",
@@ -56,6 +90,11 @@ pub struct ModelEntry {
     /// The output limit sent when a request names none.
     #[cfg_attr(feature = "serde", serde(default))]
     pub max_tokens: Option<u32>,
+    /// What the model takes, when the installed catalog is wrong or doesn't
+    /// have it. "This is a claim about the endpoint, not a check of it", as
+    /// dsh says (`catalog.ts:618-628`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub input: Option<Vec<Modality>>,
 }
 
 impl ModelEntry {
@@ -65,7 +104,17 @@ impl ModelEntry {
             id: id.into(),
             context_window: None,
             max_tokens: None,
+            input: None,
         }
+    }
+
+    /// Whether the entry says the model reads images, if it says. An empty
+    /// `input` says nothing, as in dsh (`declaredInput`, `catalog.ts:65-67`).
+    pub fn reads_images(&self) -> Option<bool> {
+        self.input
+            .as_ref()
+            .filter(|input| !input.is_empty())
+            .map(|input| input.contains(&Modality::Image))
     }
 }
 
@@ -81,6 +130,7 @@ struct RouteModel {
     id: String,
     context_window: u64,
     max_tokens: Option<u32>,
+    reads_images: bool,
 }
 
 impl RouteModels {
@@ -99,16 +149,10 @@ impl RouteModels {
     ) -> Result<Self, String> {
         let invalid = |detail: String| format!("llm-pi-ai: provider \"{route}\" {detail}");
         let installed = installed_catalog(route).unwrap_or(&[]);
-        let installed_window = |id: &str| {
-            installed
-                .iter()
-                .find(|(model, _)| *model == id)
-                .map(|&(_, window)| window)
-        };
         let entries: Vec<ModelEntry> = if configured.is_empty() {
             installed
                 .iter()
-                .map(|(id, _)| ModelEntry::new(*id))
+                .map(|model| ModelEntry::new(model.id))
                 .collect()
         } else {
             configured.to_vec()
@@ -129,9 +173,10 @@ impl RouteModels {
                     entry.id
                 )));
             }
+            let known = installed.iter().find(|model| model.id == entry.id);
             let context_window = entry
                 .context_window
-                .or_else(|| installed_window(&entry.id))
+                .or(known.map(|model| model.context_window))
                 .unwrap_or(default_context_window.unwrap_or(DEFAULT_CONTEXT_WINDOW));
             if context_window == 0 {
                 return Err(invalid(format!(
@@ -145,10 +190,15 @@ impl RouteModels {
                     entry.id
                 )));
             }
+            let reads_images = entry
+                .reads_images()
+                .or(known.map(|model| model.reads_images))
+                .unwrap_or(false);
             models.push(RouteModel {
                 id: entry.id,
                 context_window,
                 max_tokens: entry.max_tokens,
+                reads_images,
             });
         }
         Ok(Self {
@@ -162,8 +212,8 @@ impl RouteModels {
         &self.route
     }
 
-    /// `model`'s window and listed output limit. (dsh: `modelInfo`,
-    /// `adapter.ts:325-341`.)
+    /// `model`'s window, its listed output limit and whether it reads
+    /// images. (dsh: `modelInfo`, `adapter.ts:325-341`.)
     ///
     /// # Errors
     ///
@@ -187,6 +237,7 @@ impl RouteModels {
         Ok(ModelInfo {
             context_window: Some(found.context_window),
             default_max_tokens: found.max_tokens,
+            reads_images: found.reads_images,
         })
     }
 
@@ -200,10 +251,36 @@ impl RouteModels {
     }
 }
 
-/// The chat models pi-ai 1.1.0 installs for `route`, with their windows,
-/// if it installs any of the ones copied here. (dsh: `catalogModels`,
-/// `catalog.ts:217-221`.)
-pub fn installed_catalog(route: &str) -> Option<&'static [(&'static str, u64)]> {
+/// A model pi-ai's catalog describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstalledModel {
+    pub id: &'static str,
+    pub context_window: u64,
+    /// Whether its `input` includes `image`.
+    pub reads_images: bool,
+}
+
+/// A catalog model whose `input` is text and images.
+const fn seeing(id: &'static str, context_window: u64) -> InstalledModel {
+    InstalledModel {
+        id,
+        context_window,
+        reads_images: true,
+    }
+}
+
+/// A catalog model whose `input` is text alone.
+const fn text_only(id: &'static str, context_window: u64) -> InstalledModel {
+    InstalledModel {
+        id,
+        context_window,
+        reads_images: false,
+    }
+}
+
+/// The chat models pi-ai 1.1.0 installs for `route`, if it installs any of
+/// the ones copied here. (dsh: `catalogModels`, `catalog.ts:217-221`.)
+pub fn installed_catalog(route: &str) -> Option<&'static [InstalledModel]> {
     match route {
         "anthropic" => Some(ANTHROPIC),
         "deepseek" => Some(DEEPSEEK),
@@ -213,82 +290,83 @@ pub fn installed_catalog(route: &str) -> Option<&'static [(&'static str, u64)]> 
 }
 
 /// `providers/data/anthropic.json`, its chat models.
-const ANTHROPIC: &[(&str, u64)] = &[
-    ("claude-fable-5", 1_000_000),
-    ("claude-fable-5-1", 1_000_000),
-    ("claude-haiku-4-5", 200_000),
-    ("claude-haiku-4-5-20251001", 200_000),
-    ("claude-haiku-5-5", 1_000_000),
-    ("claude-opus-4-5", 200_000),
-    ("claude-opus-4-5-20251101", 200_000),
-    ("claude-opus-4-6", 1_000_000),
-    ("claude-opus-4-7", 1_000_000),
-    ("claude-opus-4-8", 1_000_000),
-    ("claude-opus-5", 1_000_000),
-    ("claude-opus-5-5", 1_000_000),
-    ("claude-sonnet-4-5", 1_000_000),
-    ("claude-sonnet-4-5-20250929", 1_000_000),
-    ("claude-sonnet-4-6", 1_000_000),
-    ("claude-sonnet-5", 1_000_000),
-    ("claude-sonnet-5-5", 1_000_000),
+const ANTHROPIC: &[InstalledModel] = &[
+    seeing("claude-fable-5", 1_000_000),
+    seeing("claude-fable-5-1", 1_000_000),
+    seeing("claude-haiku-4-5", 200_000),
+    seeing("claude-haiku-4-5-20251001", 200_000),
+    seeing("claude-haiku-5-5", 1_000_000),
+    seeing("claude-opus-4-5", 200_000),
+    seeing("claude-opus-4-5-20251101", 200_000),
+    seeing("claude-opus-4-6", 1_000_000),
+    seeing("claude-opus-4-7", 1_000_000),
+    seeing("claude-opus-4-8", 1_000_000),
+    seeing("claude-opus-5", 1_000_000),
+    seeing("claude-opus-5-5", 1_000_000),
+    seeing("claude-sonnet-4-5", 1_000_000),
+    seeing("claude-sonnet-4-5-20250929", 1_000_000),
+    seeing("claude-sonnet-4-6", 1_000_000),
+    seeing("claude-sonnet-5", 1_000_000),
+    seeing("claude-sonnet-5-5", 1_000_000),
 ];
 
 /// `providers/data/deepseek.json`, its chat models.
-const DEEPSEEK: &[(&str, u64)] = &[
-    ("deepseek-flash", 1_000_000),
-    ("deepseek-v4-pro", 1_000_000),
+const DEEPSEEK: &[InstalledModel] = &[
+    seeing("deepseek-flash", 1_000_000),
+    text_only("deepseek-v4-pro", 1_000_000),
 ];
 
 /// `providers/data/openai.json`, its chat models.
-const OPENAI: &[(&str, u64)] = &[
-    ("gpt-4", 8_192),
-    ("gpt-4-turbo", 128_000),
-    ("gpt-4.1", 1_047_576),
-    ("gpt-4.1-mini", 1_047_576),
-    ("gpt-4.1-nano", 1_047_576),
-    ("gpt-4o", 128_000),
-    ("gpt-4o-2024-05-13", 128_000),
-    ("gpt-4o-2024-08-06", 128_000),
-    ("gpt-4o-2024-11-20", 128_000),
-    ("gpt-4o-mini", 128_000),
-    ("gpt-5", 400_000),
-    ("gpt-5-chat-latest", 128_000),
-    ("gpt-5-mini", 400_000),
-    ("gpt-5-nano", 400_000),
-    ("gpt-5-pro", 400_000),
-    ("gpt-5.1", 400_000),
-    ("gpt-5.2", 400_000),
-    ("gpt-5.2-chat-latest", 128_000),
-    ("gpt-5.2-pro", 400_000),
-    ("gpt-5.3-chat-latest", 128_000),
-    ("gpt-5.3-codex", 400_000),
-    ("gpt-5.3-codex-spark", 128_000),
-    ("gpt-5.4", 272_000),
-    ("gpt-5.4-mini", 400_000),
-    ("gpt-5.4-nano", 400_000),
-    ("gpt-5.4-pro", 1_050_000),
-    ("gpt-5.5", 272_000),
-    ("gpt-5.5-pro", 1_050_000),
-    ("gpt-5.6-luna", 272_000),
-    ("gpt-5.6-sol", 272_000),
-    ("gpt-5.6-terra", 272_000),
-    ("gpt-6-astra", 272_000),
-    ("gpt-6-luna", 272_000),
-    ("gpt-6-sol", 272_000),
-    ("gpt-6.1-sol", 272_000),
-    ("gpt-daybreak-blue-latest", 1_050_000),
-    ("gpt-daybreak-red-latest", 400_000),
-    ("gpt-realtime-2.1", 128_000),
-    ("o1", 200_000),
-    ("o1-pro", 200_000),
-    ("o3", 200_000),
-    ("o3-mini", 200_000),
-    ("o3-pro", 200_000),
-    ("o4-mini", 200_000),
+const OPENAI: &[InstalledModel] = &[
+    text_only("gpt-4", 8_192),
+    seeing("gpt-4-turbo", 128_000),
+    seeing("gpt-4.1", 1_047_576),
+    seeing("gpt-4.1-mini", 1_047_576),
+    seeing("gpt-4.1-nano", 1_047_576),
+    seeing("gpt-4o", 128_000),
+    seeing("gpt-4o-2024-05-13", 128_000),
+    seeing("gpt-4o-2024-08-06", 128_000),
+    seeing("gpt-4o-2024-11-20", 128_000),
+    seeing("gpt-4o-mini", 128_000),
+    seeing("gpt-5", 400_000),
+    seeing("gpt-5-chat-latest", 128_000),
+    seeing("gpt-5-mini", 400_000),
+    seeing("gpt-5-nano", 400_000),
+    seeing("gpt-5-pro", 400_000),
+    seeing("gpt-5.1", 400_000),
+    seeing("gpt-5.2", 400_000),
+    seeing("gpt-5.2-chat-latest", 128_000),
+    seeing("gpt-5.2-pro", 400_000),
+    seeing("gpt-5.3-chat-latest", 128_000),
+    seeing("gpt-5.3-codex", 400_000),
+    seeing("gpt-5.3-codex-spark", 128_000),
+    seeing("gpt-5.4", 272_000),
+    seeing("gpt-5.4-mini", 400_000),
+    seeing("gpt-5.4-nano", 400_000),
+    seeing("gpt-5.4-pro", 1_050_000),
+    seeing("gpt-5.5", 272_000),
+    seeing("gpt-5.5-pro", 1_050_000),
+    seeing("gpt-5.6-luna", 272_000),
+    seeing("gpt-5.6-sol", 272_000),
+    seeing("gpt-5.6-terra", 272_000),
+    seeing("gpt-6-astra", 272_000),
+    seeing("gpt-6-luna", 272_000),
+    seeing("gpt-6-sol", 272_000),
+    seeing("gpt-6.1-sol", 272_000),
+    seeing("gpt-daybreak-blue-latest", 1_050_000),
+    seeing("gpt-daybreak-red-latest", 400_000),
+    seeing("gpt-realtime-2.1", 128_000),
+    seeing("o1", 200_000),
+    seeing("o1-pro", 200_000),
+    seeing("o3", 200_000),
+    text_only("o3-mini", 200_000),
+    seeing("o3-pro", 200_000),
+    seeing("o4-mini", 200_000),
 ];
+
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_CONTEXT_WINDOW, ModelEntry, RouteModels};
+    use super::{DEFAULT_CONTEXT_WINDOW, Modality, ModelEntry, RouteModels, installed_catalog};
     use crate::{ModelInfo, UNKNOWN_MODEL};
 
     #[test]
@@ -299,6 +377,7 @@ mod tests {
             ModelInfo {
                 context_window: Some(1_000_000),
                 default_max_tokens: None,
+                reads_images: true,
             }
         );
         assert_eq!(
@@ -323,11 +402,13 @@ mod tests {
                 id: "gpt-5".into(),
                 context_window: None,
                 max_tokens: Some(4096),
+                input: None,
             },
             ModelEntry {
                 id: "gpt-4".into(),
                 context_window: Some(9000),
                 max_tokens: None,
+                input: None,
             },
             ModelEntry::new("llama"),
         ];
@@ -337,6 +418,7 @@ mod tests {
             ModelInfo {
                 context_window: Some(400_000),
                 default_max_tokens: Some(4096),
+                reads_images: true,
             }
         );
         assert_eq!(models.max_tokens("gpt-5"), Some(4096));
@@ -356,6 +438,61 @@ mod tests {
             ollama.model_info("llama").unwrap().context_window,
             Some(8192)
         );
+    }
+
+    /// Every id pi-ai 1.1.0 records as text alone, and none besides.
+    #[test]
+    fn the_installed_catalog_says_which_models_read_images() {
+        let text_only = |route: &str| -> Vec<&str> {
+            installed_catalog(route)
+                .unwrap()
+                .iter()
+                .filter(|model| !model.reads_images)
+                .map(|model| model.id)
+                .collect()
+        };
+        assert!(text_only("anthropic").is_empty());
+        assert_eq!(text_only("deepseek"), ["deepseek-v4-pro"]);
+        assert_eq!(text_only("openai"), ["gpt-4", "o3-mini"]);
+
+        let models = RouteModels::resolve("deepseek", &[], None).unwrap();
+        assert!(models.model_info("deepseek-flash").unwrap().reads_images);
+        assert!(!models.model_info("deepseek-v4-pro").unwrap().reads_images);
+    }
+
+    /// dsh's catalog.spec.ts: "takes a model's declared modalities, then the
+    /// catalog's, then the route's" (`:185`) and "reads an entry's empty
+    /// modality list as no answer" (`:255`).
+    #[test]
+    fn an_entrys_input_overrides_the_catalog_and_unknown_means_text() {
+        use Modality::{Image, Text};
+        let listed = |id: &str, input: Option<Vec<Modality>>| ModelEntry {
+            input,
+            ..ModelEntry::new(id)
+        };
+        let reads = |route: &str, entry: ModelEntry| {
+            let id = entry.id.clone();
+            RouteModels::resolve(route, &[entry], None)
+                .unwrap()
+                .model_info(&id)
+                .unwrap()
+                .reads_images
+        };
+        assert!(reads("openai", listed("gpt-5", None)));
+        assert!(!reads("openai", listed("gpt-5", Some(vec![Text]))));
+        assert!(reads("openai", listed("gpt-5", Some(vec![]))));
+        assert!(!reads("ollama", listed("llava", None)));
+        assert!(!reads("ollama", listed("llava", Some(vec![]))));
+        assert!(reads("ollama", listed("llava", Some(vec![Text, Image]))));
+    }
+
+    #[test]
+    fn a_modality_is_text_or_image() {
+        assert_eq!(Modality::parse("text"), Some(Modality::Text));
+        assert_eq!(Modality::parse("image"), Some(Modality::Image));
+        for name in ["audio", "Image", ""] {
+            assert_eq!(Modality::parse(name), None, "{name:?}");
+        }
     }
 
     #[test]

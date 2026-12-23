@@ -31,8 +31,13 @@
 //!   `attach`, each catching up from `after`; `answer`, settling an
 //!   approval or question held for the browser (`interactions.rs`), and
 //!   `cancel`, stopping the turn and its unread messages.
+//!
+//! - **a chat's authority** (`authority.rs`): the newest grant of a chat,
+//!   provided as [`ChatAuthority`] for the calls Karaka makes for a chat
+//!   outside its tools, such as reading its photos.
 
 mod admission;
+mod authority;
 mod chat;
 mod config;
 mod failure;
@@ -42,6 +47,7 @@ mod routes;
 mod tools;
 
 pub use admission::{Admission, USER_CREDENTIAL_HEADER};
+pub use authority::GrantedChats;
 pub use chat::{
     CHAT_PATH, ChatRequest, DEFAULT_CHAT_AGENT, KEEPALIVE, Operation, open_turn, parse_chat_request,
 };
@@ -60,7 +66,7 @@ use karaka_agent::Agents;
 use karaka_browser_auth::BrowserAuthentication;
 use karaka_identity::KarakaIdentity;
 use karaka_kernel::{BoxError, Plugin, PluginContext, PortId};
-use karaka_server_auth::ServiceCredentials;
+use karaka_server_auth::{ChatAuthority, ServiceCredentials};
 use karaka_session::SessionStore;
 use karaka_session_persistence::SessionPersistence;
 use karaka_tools::{ExecuteListener, PreExecuteListener, ToolRegistry};
@@ -117,7 +123,7 @@ impl Plugin for DelegatedAccessPlugin {
     }
 
     fn provides(&self) -> Vec<PortId> {
-        vec![PortId::of::<Grants>()]
+        vec![PortId::of::<Grants>(), PortId::of::<dyn ChatAuthority>()]
     }
 
     fn requires(&self) -> Vec<PortId> {
@@ -222,6 +228,10 @@ impl Plugin for DelegatedAccessPlugin {
                 .on_pre_execute_first(None, Arc::clone(&access) as Arc<dyn PreExecuteListener>);
             let _ = tools.on_execute_first(None, access as Arc<dyn ExecuteListener>);
         }
+        ctx.provide::<dyn ChatAuthority>(Arc::new(GrantedChats {
+            grants: Arc::clone(&grants),
+            identity: ctx.get::<KarakaIdentity>(),
+        }));
         ctx.provide(grants);
         Ok(())
     }

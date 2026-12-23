@@ -10,11 +10,19 @@ publish.workspace = true
 # Kept small. Provider crates such as Anthropic's depend on this one and
 # bring their own HTTP and JSON libraries.
 [dependencies]
+# The photos messages refer to, and the port they are read through.
+karaka-attachment.workspace = true
 # For the plugin that puts the model registry in a runtime. The kernel has
 # no dependencies of its own, so this adds almost nothing to the build.
 karaka-kernel.workspace = true
 # Only the `Stream` trait, which every async library agrees on. No executor.
 futures-core.workspace = true
+# Reads a request's photos a few at a time before the model's stream starts.
+# `alloc` holds the reads in flight.
+futures-util = { workspace = true, features = ["alloc"] }
+# Its base64, which providers take photos in. It brings `ring`, already in
+# every build through the providers' TLS.
+karaka-jws.workspace = true
 # Off unless a crate asks for the `serde` feature. Providers turn it on so
 # their configs can name an `Effort`; the seam itself never needs it.
 serde = { workspace = true, optional = true }
@@ -27,4 +35,4 @@ httpdate.workspace = true
 
 # Only for running the async tests.
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }

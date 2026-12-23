@@ -42,4 +42,18 @@ tokio = { workspace = true, features = ["rt", "time", "macros"] }
 
 [dev-dependencies]
 karaka-jws.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "net", "io-util"] }
+# The whole runtime karaka-transport-http's tests run, whose `common` the
+# steering tests share, and the photos a prompt names.
+karaka-attachment.workspace = true
+karaka-model.workspace = true
+karaka-agent-default-model.workspace = true
+karaka-agent-loop.workspace = true
+karaka-agent-presets.workspace = true
+karaka-session-jsonl.workspace = true
+karaka-session-projection.workspace = true
+karaka-session-query.workspace = true
+karaka-startup.workspace = true
+karaka-system-prompt.workspace = true
+futures-core.workspace = true
+ring = "0.17"
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "net", "io-util"] }

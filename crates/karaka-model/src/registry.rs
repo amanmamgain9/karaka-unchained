@@ -2,6 +2,9 @@ use std::error::Error;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
+use karaka_attachment::Attachments;
+
+use crate::images::{AttachmentsCell, WithImages};
 use crate::{Model, ModelInfo, ModelInfoError, NO_ADAPTER, resolve_model_info};
 
 /// Every model provider in a runtime, each under its own route.
@@ -24,6 +27,13 @@ use crate::{Model, ModelInfo, ModelInfoError, NO_ADAPTER, resolve_model_info};
 /// that read [`routes`](Self::routes) earlier won't hear about it. There is
 /// no way to remove a route.
 ///
+/// # Images
+///
+/// A history refers to photos by id. The models [`get`](Self::get) gives
+/// back read them, through what
+/// [`set_attachments`](Self::set_attachments) was given, before the
+/// provider formats a request. The model a provider registered doesn't.
+///
 /// # Locking
 ///
 /// One `RwLock` guards the list. A `get` holds the read lock only long
@@ -36,6 +46,8 @@ pub struct ModelRegistry {
     /// routes, so finding one by walking the list is as fast as a map, and
     /// the list keeps the order for free.
     routes: RwLock<Vec<(String, Arc<dyn Model>)>>,
+    /// Where the models read photos from, which each of them shares.
+    attachments: AttachmentsCell,
 }
 
 impl ModelRegistry {
@@ -63,11 +75,32 @@ impl ModelRegistry {
         if routes.iter().any(|(name, _)| *name == route) {
             return Err(RegistryError::DuplicateRoute(route));
         }
-        routes.push((route, model));
+        let model = WithImages::new(model, Arc::clone(&self.attachments));
+        routes.push((route, Arc::new(model)));
         Ok(())
     }
 
-    /// The model registered under `route`, if there is one.
+    /// Sets where every model here reads photos from, those registered
+    /// already included. Until then a photo reads as no longer available.
+    /// (dsh: the `attachments` service, which its adapters resolve per
+    /// request.)
+    ///
+    /// Fails if it was set before, for the reason two models can't share a
+    /// route.
+    pub fn set_attachments(&self, attachments: Arc<dyn Attachments>) -> Result<(), RegistryError> {
+        self.attachments
+            .set(attachments)
+            .map_err(|_| RegistryError::AttachmentsAlreadySet)
+    }
+
+    /// Where the models read photos from, for whoever admits a prompt's
+    /// images. `None` when this runtime has no photos.
+    pub fn attachments(&self) -> Option<Arc<dyn Attachments>> {
+        self.attachments.get().cloned()
+    }
+
+    /// The model registered under `route`, if there is one. It reads a
+    /// request's photos before the provider sees it.
     pub fn get(&self, route: &str) -> Option<Arc<dyn Model>> {
         self.read()
             .iter()
@@ -119,7 +152,7 @@ impl fmt::Debug for ModelRegistry {
     }
 }
 
-/// Why [`ModelRegistry::register`] refused a model.
+/// Why a [`ModelRegistry`] refused a model or an image reader.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegistryError {
     /// The route was empty, or only spaces.
@@ -127,6 +160,8 @@ pub enum RegistryError {
     /// Another model is registered under this route already.
     /// (dsh: `DUPLICATE_ADAPTER`.)
     DuplicateRoute(String),
+    /// [`ModelRegistry::set_attachments`] was called twice.
+    AttachmentsAlreadySet,
 }
 
 impl fmt::Display for RegistryError {
@@ -141,6 +176,9 @@ impl fmt::Display for RegistryError {
                     f,
                     "a model is already registered under the route \"{route}\""
                 )
+            }
+            Self::AttachmentsAlreadySet => {
+                write!(f, "something already reads images for these models")
             }
         }
     }
@@ -161,12 +199,13 @@ mod tests {
     use crate::{Event, EventStream, Model, ModelError, Request};
 
     /// A model that is never called. The tests only check which model a
-    /// route gives back, by comparing pointers.
-    struct Idle;
+    /// route gives back, by its provider's name: the registry wraps each
+    /// one, so it isn't the same pointer.
+    struct Idle(&'static str);
 
     impl Model for Idle {
         fn provider(&self) -> &str {
-            "idle"
+            self.0
         }
 
         fn stream(&self, _request: Request) -> EventStream {
@@ -186,34 +225,30 @@ mod tests {
     }
 
     fn idle() -> Arc<dyn Model> {
-        Arc::new(Idle)
+        named("idle")
+    }
+
+    fn named(provider: &'static str) -> Arc<dyn Model> {
+        Arc::new(Idle(provider))
     }
 
     #[test]
     fn a_registered_model_comes_back_by_its_route() {
         let registry = ModelRegistry::new();
-        let anthropic = idle();
-        let deepseek = idle();
-        registry
-            .register("anthropic", Arc::clone(&anthropic))
-            .unwrap();
-        registry
-            .register("deepseek", Arc::clone(&deepseek))
-            .unwrap();
+        registry.register("anthropic", named("first")).unwrap();
+        registry.register("deepseek", named("second")).unwrap();
 
         let found = registry.get("deepseek").expect("the route is registered");
-        assert!(Arc::ptr_eq(&found, &deepseek));
-        assert!(!Arc::ptr_eq(&found, &anthropic));
+        assert_eq!(found.provider(), "second");
     }
 
     #[test]
     fn a_second_model_on_the_same_route_is_rejected() {
         let registry = ModelRegistry::new();
-        let first = idle();
-        registry.register("deepseek", Arc::clone(&first)).unwrap();
+        registry.register("deepseek", named("first")).unwrap();
 
         let error = registry
-            .register("deepseek", idle())
+            .register("deepseek", named("second"))
             .expect_err("the route is taken");
         assert_eq!(error, RegistryError::DuplicateRoute("deepseek".into()));
         assert_eq!(
@@ -221,7 +256,7 @@ mod tests {
             "a model is already registered under the route \"deepseek\""
         );
         // The first model keeps the route.
-        assert!(Arc::ptr_eq(&registry.get("deepseek").unwrap(), &first));
+        assert_eq!(registry.get("deepseek").unwrap().provider(), "first");
     }
 
     #[test]
@@ -272,29 +307,23 @@ mod tests {
     #[test]
     fn many_threads_can_look_up_models_at_once() {
         let registry = ModelRegistry::new();
-        let anthropic = idle();
-        let deepseek = idle();
-        registry
-            .register("anthropic", Arc::clone(&anthropic))
-            .unwrap();
-        registry
-            .register("deepseek", Arc::clone(&deepseek))
-            .unwrap();
+        registry.register("anthropic", named("first")).unwrap();
+        registry.register("deepseek", named("second")).unwrap();
 
         // Scoped threads may borrow `registry`, and all of them have
         // finished when the scope ends.
         thread::scope(|scope| {
             for index in 0..8 {
                 let (route, expected) = if index % 2 == 0 {
-                    ("anthropic", &anthropic)
+                    ("anthropic", "first")
                 } else {
-                    ("deepseek", &deepseek)
+                    ("deepseek", "second")
                 };
                 let registry = &registry;
                 scope.spawn(move || {
                     for _ in 0..100 {
                         let found = registry.get(route).expect("the route is registered");
-                        assert!(Arc::ptr_eq(&found, expected));
+                        assert_eq!(found.provider(), expected);
                     }
                 });
             }

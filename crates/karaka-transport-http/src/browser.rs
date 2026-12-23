@@ -37,7 +37,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::controller::{Address, ApplicationChats, Follow, FollowFrame};
-use crate::error::AppError;
+use crate::error::{ATTACHMENT_INVALID, ATTACHMENT_UNAVAILABLE, AppError};
 use crate::routes::{json_response, read_object};
 use crate::wire;
 use crate::ws::{self, Incoming, ReadError};
@@ -190,17 +190,17 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-/// A failure as a browser sees it, and its status. (Karaka: `failure`.)
+/// A failure as a browser sees it, and its status. (Karaka: `failure`,
+/// which has no case for an image.)
 pub fn failure(error: &AppError) -> (u16, Value) {
-    let code = error.code.as_deref();
-    let denied = matches!(code, Some("forbidden" | "CHAT_FORBIDDEN"));
-    let bad = code == Some("BAD_REQUEST");
-    let (status, code, message) = if denied {
-        (403, "gateway/forbidden", "Chat access is forbidden")
-    } else if bad {
-        (400, "gateway/bad-request", "Invalid request")
-    } else {
-        (500, "gateway/internal", "Browser operation failed")
+    let (status, code, message) = match error.code.as_deref() {
+        Some("forbidden" | "CHAT_FORBIDDEN") => {
+            (403, "gateway/forbidden", "Chat access is forbidden")
+        }
+        Some("BAD_REQUEST") => (400, "gateway/bad-request", "Invalid request"),
+        Some(ATTACHMENT_INVALID) => (400, ATTACHMENT_INVALID, error.message.as_str()),
+        Some(ATTACHMENT_UNAVAILABLE) => (503, ATTACHMENT_UNAVAILABLE, "Images are unavailable"),
+        _ => (500, "gateway/internal", "Browser operation failed"),
     };
     (
         status,

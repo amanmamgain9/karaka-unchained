@@ -26,7 +26,7 @@
 
 use std::borrow::Cow;
 
-use karaka_model::{Block, Effort, ErrorKind, Message, ModelError, Replay, Request, Role};
+use karaka_model::{Block, Effort, ErrorKind, Image, Message, ModelError, Replay, Request, Role};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -208,6 +208,11 @@ enum WireBlock<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_control: Option<CacheControl>,
     },
+    Image {
+        source: ImageSource,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<CacheControl>,
+    },
     /// Thinking can't carry a cache marker, so it has no field for one.
     Thinking {
         thinking: &'a str,
@@ -243,6 +248,7 @@ impl<'a> WireBlock<'a> {
     fn mark(&mut self, marker: CacheControl) -> bool {
         match self {
             Self::Text { cache_control, .. }
+            | Self::Image { cache_control, .. }
             | Self::ToolUse { cache_control, .. }
             | Self::ToolResult { cache_control, .. } => {
                 *cache_control = Some(marker);
@@ -250,6 +256,31 @@ impl<'a> WireBlock<'a> {
             }
             Self::Thinking { .. } => false,
         }
+    }
+}
+
+/// A photo inline, which DeepSeek takes in the same form. (dsh:
+/// `llm-deepseek/src/wire-types.ts:6`.) The API also takes a URL or an
+/// uploaded file's id. Karaka sends neither: the application's photos have
+/// no public address, and an upload would have to be deleted again.
+#[derive(Serialize)]
+pub(crate) struct ImageSource {
+    /// Always `"base64"`.
+    #[serde(rename = "type")]
+    kind: &'static str,
+    media_type: &'static str,
+    data: String,
+}
+
+impl ImageSource {
+    /// Fails when the photo's bytes were never read.
+    pub(crate) fn of(image: &Image) -> Result<Self, ModelError> {
+        let image = image.inline()?;
+        Ok(Self {
+            kind: "base64",
+            media_type: image.media_type,
+            data: image.data,
+        })
     }
 }
 
@@ -268,8 +299,9 @@ fn is_false(value: &bool) -> bool {
 
 /// Builds the streaming body for `request`.
 ///
-/// Fails only if a tool's parameters aren't a JSON object, which is a bug in
-/// whoever defined the tool, so it's reported before anything is sent.
+/// Fails, before anything is sent, on a tool whose parameters aren't a JSON
+/// object, which is a bug in whoever defined it, and on an image whose bytes
+/// were never read or that isn't in a user message.
 pub(crate) fn body<'a>(request: &'a Request, settings: &Settings) -> Result<Body<'a>, ModelError> {
     let mut tools: Vec<WireTool<'_>> = request
         .tools
@@ -292,7 +324,7 @@ pub(crate) fn body<'a>(request: &'a Request, settings: &Settings) -> Result<Body
             })
         })
         .collect::<Result<_, ModelError>>()?;
-    let (mut messages, folded) = messages(request);
+    let (mut messages, folded) = messages(request)?;
 
     // Three breakpoints at most, so the limit of four is never reached. The
     // markers all keep the cache for the same time, which matters because
@@ -429,7 +461,9 @@ fn takes_system_messages(model: &str) -> bool {
 /// where pi-ai puts them (`anthropic-messages.js:1007-1018,1088,1174`): Anthropic
 /// wants a tool's results right after its call, so nothing may come between
 /// them, and it wants a system message to follow a user turn.
-fn messages(request: &Request) -> (Vec<WireMessage<'_>>, Vec<Cow<'_, str>>) {
+///
+/// Fails on an image it can't send.
+fn messages(request: &Request) -> Result<(Vec<WireMessage<'_>>, Vec<Cow<'_, str>>), ModelError> {
     let in_history = takes_system_messages(&request.model);
     let mut wire = Vec::new();
     let mut folded = Vec::new();
@@ -438,6 +472,13 @@ fn messages(request: &Request) -> (Vec<WireMessage<'_>>, Vec<Cow<'_, str>>) {
         let role = match message.role {
             Role::User => "user",
             Role::Assistant => {
+                // dsh's pi-ai refuses it too (`llm-pi-ai/src/replay.ts:165-166`).
+                if message.content.iter().any(|b| matches!(b, Block::Image(_))) {
+                    return Err(ModelError::new(
+                        ErrorKind::InvalidRequest,
+                        "Anthropic can't take an image in an assistant message",
+                    ));
+                }
                 // pi-ai lets them out even when the assistant message
                 // itself turns out empty and is skipped.
                 wire.append(&mut waiting);
@@ -464,8 +505,8 @@ fn messages(request: &Request) -> (Vec<WireMessage<'_>>, Vec<Cow<'_, str>>) {
         let content: Vec<_> = message
             .content
             .iter()
-            .filter_map(|block| wire_block(block, &request.model))
-            .collect();
+            .filter_map(|block| wire_block(block, &request.model).transpose())
+            .collect::<Result<_, _>>()?;
         // Anthropic refuses a message with no content. Leaving one out can
         // put two messages with the same role next to each other, which
         // Anthropic accepts and reads as one turn.
@@ -474,7 +515,7 @@ fn messages(request: &Request) -> (Vec<WireMessage<'_>>, Vec<Cow<'_, str>>) {
         }
     }
     wire.append(&mut waiting);
-    (wire, folded)
+    Ok((wire, folded))
 }
 
 /// The text of a system or developer message: its text blocks joined with
@@ -521,11 +562,15 @@ fn is_own(replay: &Replay, model: &str) -> bool {
 
 /// One block on the wire for a request to `model`, or `None` for a block
 /// with nothing to send.
-fn wire_block<'a>(block: &'a Block, model: &str) -> Option<WireBlock<'a>> {
-    Some(match block {
+fn wire_block<'a>(block: &'a Block, model: &str) -> Result<Option<WireBlock<'a>>, ModelError> {
+    Ok(Some(match block {
         // Anthropic refuses text that is empty or only whitespace.
-        Block::Text(text) if text.trim().is_empty() => return None,
+        Block::Text(text) if text.trim().is_empty() => return Ok(None),
         Block::Text(text) => WireBlock::text(text.as_str()),
+        Block::Image(image) => WireBlock::Image {
+            source: ImageSource::of(image)?,
+            cache_control: None,
+        },
         // Anthropic accepts thinking back only with the signature it issued,
         // to the model it issued it for. A signed block is kept even when
         // its text is empty: with display "omitted" every block is, and the
@@ -541,7 +586,7 @@ fn wire_block<'a>(block: &'a Block, model: &str) -> Option<WireBlock<'a>> {
         // a stream that broke off. Anthropic won't take it as thinking, but
         // as text it keeps what the model had worked out. pi-ai does the
         // same (`transform-messages.js:82-90`, `anthropic-messages.js:1112-1124`).
-        Block::Reasoning { text, .. } if text.trim().is_empty() => return None,
+        Block::Reasoning { text, .. } if text.trim().is_empty() => return Ok(None),
         Block::Reasoning { text, .. } => WireBlock::text(text.as_str()),
         Block::ToolCall(call) => WireBlock::ToolUse {
             id: &call.id,
@@ -559,7 +604,7 @@ fn wire_block<'a>(block: &'a Block, model: &str) -> Option<WireBlock<'a>> {
             is_error: result.is_error,
             cache_control: None,
         },
-    })
+    }))
 }
 
 /// `text` as raw JSON, if it is a JSON object. Checked, but not parsed into
@@ -575,9 +620,12 @@ pub(crate) fn empty_object() -> &'static RawValue {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use karaka_attachment::{ImageBytes, ImageMediaType, ImageRef};
     use karaka_model::{
-        Block, Effort, ErrorKind, Message, Origin, Replay, Request, Role, ToolCall, ToolResult,
-        ToolSchema,
+        Block, Effort, ErrorKind, Image, Message, Origin, Replay, Request, Role, ToolCall,
+        ToolResult, ToolSchema,
     };
     use serde_json::{Value, json};
 
@@ -629,6 +677,22 @@ mod tests {
 
     fn text(text: &str) -> Block {
         Block::Text(text.into())
+    }
+
+    /// A photo whose bytes, [1, 2, 3], are `AQID` in base64.
+    fn photo() -> Block {
+        Block::Image(Box::new(Image {
+            reference: ImageRef::new("photo-1", ImageMediaType::Png, 3, 2, 1),
+            bytes: Some(Arc::new(ImageBytes {
+                media_type: ImageMediaType::Png,
+                data: vec![1, 2, 3],
+            })),
+        }))
+    }
+
+    /// The same photo, its bytes never read.
+    fn unread_photo() -> Block {
+        Block::image(ImageRef::new("photo-1", ImageMediaType::Png, 3, 2, 1))
     }
 
     /// Reasoning that `MODEL` signed with `signature`, or no one did.
@@ -1108,6 +1172,73 @@ mod tests {
             sent["messages"][2]["content"][1]["cache_control"],
             json!({"type": "ephemeral"})
         );
+    }
+
+    // Images.
+
+    #[test]
+    fn images_go_out_inline_in_their_places() {
+        let request = Request::new(
+            MODEL,
+            vec![
+                user(vec![photo(), text("what is this?"), photo()]),
+                assistant(vec![text("a wall")]),
+                user(vec![photo()]),
+            ],
+        );
+        let image = json!({"type": "image", "source":
+            {"type": "base64", "media_type": "image/png", "data": "AQID"}});
+        assert_eq!(
+            to_json(&request),
+            json!({
+                "model": MODEL,
+                "max_tokens": 1000,
+                "messages": [
+                    {"role": "user", "content": [
+                        image, {"type": "text", "text": "what is this?"}, image
+                    ]},
+                    {"role": "assistant", "content": [{"type": "text", "text": "a wall"}]},
+                    {"role": "user", "content": [image]}
+                ],
+                "stream": true
+            })
+        );
+    }
+
+    #[test]
+    fn an_image_can_carry_the_cache_marker() {
+        let request = Request::new(MODEL, vec![user(vec![text("this?"), photo()])]);
+        let sent = json_with(&request, &cached(CacheMode::Short));
+        assert_eq!(markers(&sent), 1, "{sent}");
+        assert_eq!(
+            sent["messages"][0]["content"][1],
+            json!({
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": "AQID"},
+                "cache_control": {"type": "ephemeral"}
+            })
+        );
+    }
+
+    #[test]
+    fn an_image_that_cant_be_sent_is_an_error() {
+        for (message, expected) in [
+            (
+                user(vec![text("this?"), unread_photo()]),
+                "image \"photo-1\" has no bytes to send",
+            ),
+            (
+                assistant(vec![text("here"), photo()]),
+                "Anthropic can't take an image in an assistant message",
+            ),
+        ] {
+            let request = Request::new(MODEL, vec![message]);
+            let Err(error) = body(&request, &plain()) else {
+                panic!("expected the body to be refused");
+            };
+            assert_eq!(error.kind, ErrorKind::InvalidRequest);
+            assert_eq!(error.message, expected);
+        }
     }
 
     // Empty blocks.

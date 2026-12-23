@@ -9,13 +9,14 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use karaka_attachment::{ImageMediaType, ImageRef, InMemoryAttachments};
 use karaka_kernel::{BoxError, DynPlugin, Plugin, PluginContext, PortId, Runtime, StartError};
 use karaka_model::{
-    DEFAULT_CONTEXT_WINDOW, Effort, Message, Model, ModelEntry, ModelInfo, ModelRegistry,
-    ModelsPlugin, Request, RetryPolicy, RetryPolicyConfig, UNKNOWN_MODEL, complete,
+    Block, DEFAULT_CONTEXT_WINDOW, Effort, Message, Modality, Model, ModelEntry, ModelInfo,
+    ModelRegistry, ModelsPlugin, Request, RetryPolicy, RetryPolicyConfig, UNKNOWN_MODEL, complete,
 };
 use karaka_openai::{MaxTokensField, OpenAiConfig, OpenAiModel, OpenAiPlugin};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -384,6 +385,7 @@ async fn a_route_without_a_catalog_must_list_its_models() {
         ModelInfo {
             context_window: Some(400_000),
             default_max_tokens: None,
+            reads_images: true,
         }
     );
     let unknown = registry.resolve_model_info("openai", "llama").unwrap_err();
@@ -405,11 +407,13 @@ async fn a_listed_models_limit_goes_out_when_a_request_names_none() {
             id: "llama".into(),
             context_window: None,
             max_tokens: Some(77),
+            input: None,
         },
         ModelEntry {
             id: "qwen".into(),
             context_window: Some(32_768),
             max_tokens: None,
+            input: None,
         },
     ];
     let runtime = Runtime::start(with_registry(vec![OpenAiPlugin::new(listed)]))
@@ -421,6 +425,7 @@ async fn a_listed_models_limit_goes_out_when_a_request_names_none() {
         ModelInfo {
             context_window: Some(DEFAULT_CONTEXT_WINDOW),
             default_max_tokens: Some(77),
+            reads_images: false,
         }
     );
     assert_eq!(
@@ -428,6 +433,7 @@ async fn a_listed_models_limit_goes_out_when_a_request_names_none() {
         ModelInfo {
             context_window: Some(32_768),
             default_max_tokens: None,
+            reads_images: false,
         }
     );
     assert_eq!(ask(&registry, "ollama", "llama").await, "hi");
@@ -435,4 +441,44 @@ async fn a_listed_models_limit_goes_out_when_a_request_names_none() {
     let (_, body) = sent.split_once("\r\n\r\n").expect("headers, then a body");
     let body: Value = serde_json::from_str(body).expect("the body is JSON");
     assert_eq!(body["max_tokens"], 77);
+}
+
+/// Through the registry, a photo goes from its reference to the wire, for a
+/// model whose entry says it reads images.
+#[tokio::test]
+async fn a_photo_is_read_and_sent_inline() {
+    let (address, server) = serve_once(answer_of("a wall")).await;
+    let mut listed = config("ollama", format!("http://{address}/v1"));
+    listed.models = vec![ModelEntry {
+        input: Some(vec![Modality::Text, Modality::Image]),
+        ..ModelEntry::new("llava")
+    }];
+    let runtime = Runtime::start(with_registry(vec![OpenAiPlugin::new(listed)]))
+        .await
+        .expect("the runtime starts");
+    let registry = runtime.get::<ModelRegistry>();
+    let photo = ImageRef::new("photo-1", ImageMediaType::Jpeg, 3, 2, 1);
+    let photos = InMemoryAttachments::new();
+    photos.insert("chat-1", photo.clone(), vec![1, 2, 3]);
+    registry.set_attachments(Arc::new(photos)).unwrap();
+
+    let mut message = Message::user("what is this?");
+    message.content.push(Block::image(photo));
+    let mut request = Request::new("llava", vec![message]);
+    request.session_id = Some("chat-1".into());
+    let route = registry.get("ollama").unwrap();
+    complete(route.as_ref(), request)
+        .await
+        .expect("the call works");
+
+    let sent = server.await.expect("the server ran");
+    let (_, body) = sent.split_once("\r\n\r\n").expect("headers, then a body");
+    let body: Value = serde_json::from_str(body).expect("the body is JSON");
+    assert_eq!(
+        body["messages"][0]["content"],
+        json!([
+            {"type": "text", "text": "what is this?"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AQID"}}
+        ])
+    );
 }

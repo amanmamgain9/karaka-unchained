@@ -48,7 +48,8 @@
 //! # User, assistant and tool messages
 //!
 //! - A user message becomes one user message, even with no content, as in
-//!   v4. A user message right after tool results stays its own message,
+//!   v4. An image an `image/offload` event marked becomes text (see
+//!   `convert.rs`), as v4's `imageOffloadProjection` marks the block. A user message right after tool results stays its own message,
 //!   after the results' one.
 //! - An assistant message becomes one assistant message. One with no
 //!   content is left out, as in v4: it exists to carry a step's usage, and a
@@ -61,6 +62,7 @@
 //!   does a system or developer message, which waits until after them (see
 //!   above).
 
+use std::collections::{BTreeSet, HashMap};
 use std::mem;
 
 use karaka_model::{Block, Message, Role};
@@ -81,8 +83,14 @@ pub struct History {
     pub messages: Vec<Message>,
 }
 
-/// The history of `entries`, read at the surface `nodes`.
-pub(crate) fn history(entries: &[Entry], nodes: &[Seq]) -> History {
+/// The history of `entries`, read at the surface `nodes`, without the images
+/// `offloaded` marks in each.
+pub(crate) fn history(
+    entries: &[Entry],
+    nodes: &[Seq],
+    offloaded: &HashMap<Seq, BTreeSet<u64>>,
+) -> History {
+    let none = BTreeSet::new();
     let mut builder = Builder::default();
     for seq in nodes {
         // A node is always the seq of an admitted event, which is its index.
@@ -98,7 +106,8 @@ pub(crate) fn history(entries: &[Entry], nodes: &[Seq]) -> History {
                 builder.developer(developer_texts(&data.message.content));
             }
             SessionEvent::UserMessage { message, .. } => {
-                builder.push(Role::User, message.blocks());
+                let offloaded = offloaded.get(seq).unwrap_or(&none);
+                builder.push(Role::User, message.blocks_without(offloaded));
             }
             SessionEvent::AssistantMessage { data, .. } => {
                 if !data.message.content.is_empty() {
@@ -855,7 +864,7 @@ mod tests {
     fn blocks_a_model_cannot_read_are_left_out_of_the_history() {
         let mut message = UserMessage::text("u", UserSource::user(), "look");
         message.content.push(ContentBlock::Other(
-            json!({ "type": "image", "attachment": { "attachmentId": "img-1" } }),
+            json!({ "type": "file", "attachment": { "attachmentId": "file-1", "name": "a.pdf", "bytes": 3 } }),
         ));
         let log = log_of(vec![SessionEvent::user(message)]);
         assert_eq!(log.messages(), [Message::user("look")]);

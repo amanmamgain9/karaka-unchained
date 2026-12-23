@@ -14,15 +14,20 @@ use karaka_agent::{
     RequestErrorHooks, cancellation,
 };
 use karaka_agent_loop::{AgentLoopPlugin, LoopConfig};
+use karaka_attachment::{
+    AttachmentError, AttachmentErrorKind, AttachmentFuture, Attachments, ImageBytes, ImageLimits,
+    ImageMediaType, ImageRef,
+};
 use karaka_kernel::Runtime;
 use karaka_model::{
-    Backoff, Block, ErrorKind, Event, EventStream, FinishReason, Model, ModelError, ModelRegistry,
-    ModelsPlugin, Request, RetryPolicy, ToolCall, ToolSchema, Usage, stream_of,
+    Backoff, Block, ErrorKind, Event, EventStream, FinishReason, Model, ModelError, ModelInfo,
+    ModelInfoError, ModelRegistry, ModelsPlugin, Request, RetryPolicy, ToolCall, ToolSchema, Usage,
+    stream_of,
 };
 use karaka_retry::{RETRY, RETRY_STARTED, RetryHandler, RetryPlugin, policy_key};
 use karaka_session::{
-    CancelCause, Entry, Failure, SessionEvent, SessionId, SessionStore, SessionsPlugin,
-    TurnEndReason, UserMessage, UserSource,
+    CancelCause, ContentBlock, Entry, Failure, SessionEvent, SessionId, SessionStore,
+    SessionsPlugin, TurnEndReason, UserMessage, UserSource,
 };
 use karaka_session_projection::SessionProjectionsPlugin;
 use karaka_system_prompt::SystemPromptPlugin;
@@ -47,6 +52,13 @@ impl Model for Scripted {
 
     fn retry_policy(&self) -> RetryPolicy {
         self.policy.clone()
+    }
+
+    fn model_info(&self, _: &str) -> Result<ModelInfo, ModelInfoError> {
+        Ok(ModelInfo {
+            reads_images: true,
+            ..ModelInfo::default()
+        })
     }
 
     fn stream(&self, _request: Request) -> EventStream {
@@ -334,6 +346,70 @@ async fn one_retry_then_success() {
     );
     assert_eq!(harness.calls(), 2);
     assert_eq!(harness.endings(), [TurnEndReason::Completed]);
+}
+
+/// Photos that can't be read the first time.
+struct DownOnce(Mutex<usize>);
+
+impl Attachments for DownOnce {
+    fn limits(&self) -> ImageLimits {
+        ImageLimits::default()
+    }
+
+    fn lookup<'a>(&'a self, _: &'a str, _: &'a [String]) -> AttachmentFuture<'a, Vec<ImageRef>> {
+        unreachable!("a model call doesn't look photos up")
+    }
+
+    fn read<'a>(&'a self, _: &'a str, image: &'a ImageRef) -> AttachmentFuture<'a, ImageBytes> {
+        *self.0.lock().unwrap() += 1;
+        let first = *self.0.lock().unwrap() == 1;
+        Box::pin(async move {
+            if first {
+                return Err(AttachmentError::new(
+                    AttachmentErrorKind::Unavailable,
+                    "the application is down",
+                ));
+            }
+            Ok(ImageBytes {
+                media_type: image.media_type,
+                data: vec![1],
+            })
+        })
+    }
+}
+
+/// Karaka's own: a photo that couldn't be read for now is retried like a
+/// request that failed for now, under dsh's default policy.
+#[tokio::test(start_paused = true)]
+async fn a_photo_that_cant_be_read_for_now_is_retried() {
+    let harness = Harness::new(RetryPolicy::default(), vec![text("a wall")], Vec::new()).await;
+    let photos = Arc::new(DownOnce(Mutex::new(0)));
+    harness
+        ._runtime
+        .get::<ModelRegistry>()
+        .set_attachments(photos.clone())
+        .unwrap();
+    let mut prompt = user("look");
+    let photo = ImageRef::new("photo-1", ImageMediaType::Png, 1, 1, 1);
+    prompt.content.push(ContentBlock::image(photo));
+    let agent = harness.agent();
+    agent.followup(prompt).unwrap();
+    agent.when_idle().await;
+
+    assert_eq!(harness.endings(), [TurnEndReason::Completed]);
+    let [retry] = &harness.data(RETRY)[..] else {
+        panic!("one retry");
+    };
+    assert_eq!(
+        retry["failure"],
+        json!({
+            "message": "couldn't read image \"photo-1\": the application is down",
+            "code": "TRANSPORT"
+        })
+    );
+    assert_eq!(*photos.0.lock().unwrap(), 2);
+    // The provider was asked only once the photo was there.
+    assert_eq!(harness.calls(), 1);
 }
 
 /// dsh: "applies bounded exponential jitter and stops after the configured

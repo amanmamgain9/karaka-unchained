@@ -194,7 +194,7 @@ impl SessionLog {
     /// It's built anew on each call. v4 caches it and extends it per new
     /// node; that can come later if derivation shows up as slow.
     pub fn history(&self) -> History {
-        derive::history(&self.entries, self.surface.nodes())
+        self.history_of(self.surface.nodes())
     }
 
     /// The history of the surface nodes `nodes` alone, in their order, by
@@ -204,7 +204,7 @@ impl SessionLog {
     /// `compaction-basic/src/region.ts:544-563`.) Each must be a surface
     /// node, or the seq of a surface event.
     pub fn history_of(&self, nodes: &[Seq]) -> History {
-        derive::history(&self.entries, nodes)
+        derive::history(&self.entries, nodes, self.surface.offloaded())
     }
 
     /// Just the conversation part of [`history`](Self::history).

@@ -11,12 +11,13 @@ use std::sync::Arc;
 use karaka_anthropic::{
     AnthropicConfig, AnthropicPlugin, CacheMode, DeepSeekThinking, Profile, ThinkingDisplay,
 };
+use karaka_attachment::{ImageMediaType, ImageRef, InMemoryAttachments};
 use karaka_kernel::{DynPlugin, Runtime, StartError};
 use karaka_model::{
-    Backoff, Effort, Message, Model, ModelEntry, ModelInfo, ModelRegistry, ModelsPlugin, Request,
-    RetryPolicy, RetryPolicyConfig, UNKNOWN_MODEL, complete,
+    Backoff, Block, Effort, Message, Model, ModelEntry, ModelInfo, ModelRegistry, ModelsPlugin,
+    Request, RetryPolicy, RetryPolicyConfig, UNKNOWN_MODEL, complete,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -397,6 +398,7 @@ async fn the_anthropic_profile_serves_pi_ais_catalog() {
         ModelInfo {
             context_window: Some(200_000),
             default_max_tokens: Some(100),
+            reads_images: true,
         }
     );
     let unknown = registry
@@ -452,6 +454,7 @@ async fn the_deepseek_profile_states_every_models_window_and_limit() {
             ModelInfo {
                 context_window: Some(1_000_000),
                 default_max_tokens: Some(393_216),
+                reads_images: model == "deepseek-flash",
             },
             "{model}"
         );
@@ -462,6 +465,7 @@ async fn the_deepseek_profile_states_every_models_window_and_limit() {
             id: "deepseek-small".into(),
             context_window: Some(64_000),
             max_tokens: Some(8_000),
+            input: None,
         }]),
         default_context_window: Some(128_000),
         ..deepseek_config(address)
@@ -477,6 +481,7 @@ async fn the_deepseek_profile_states_every_models_window_and_limit() {
         ModelInfo {
             context_window: Some(64_000),
             default_max_tokens: Some(8_000),
+            reads_images: false,
         }
     );
     assert_eq!(
@@ -495,4 +500,51 @@ async fn the_deepseek_profile_states_every_models_window_and_limit() {
         deepseek_start_error(repeated).await,
         "llm-deepseek: duplicate catalog model \"a\""
     );
+}
+
+/// Through the registry, a photo goes from its reference to the wire in
+/// both profiles.
+#[tokio::test]
+async fn a_photo_is_read_and_sent_inline() {
+    for (profile, model, image_goes_out) in [
+        (Profile::Anthropic, "claude-opus-5-5", true),
+        (Profile::DeepSeek, "deepseek-flash", true),
+        (Profile::DeepSeek, "deepseek-v4-pro", false),
+    ] {
+        let (address, server) = serve_once(streamed(HELLO)).await;
+        let provider = AnthropicPlugin::new(AnthropicConfig {
+            profile,
+            thinking_display: None,
+            ..config("anthropic", "test-key", address)
+        });
+        let runtime = Runtime::start(with_registry(provider))
+            .await
+            .expect("the runtime starts");
+        let registry = runtime.get::<ModelRegistry>();
+        let photo = ImageRef::new("photo-1", ImageMediaType::Webp, 3, 2, 1);
+        let photos = InMemoryAttachments::new();
+        photos.insert("chat-1", photo.clone(), vec![1, 2, 3]);
+        registry.set_attachments(Arc::new(photos)).unwrap();
+
+        let mut message = Message::user("what is this?");
+        message.content.push(Block::image(photo));
+        let mut request = Request::new(model, vec![message]);
+        request.session_id = Some("chat-1".into());
+        let route = registry.get("anthropic").unwrap();
+        complete(route.as_ref(), request)
+            .await
+            .expect("the call works");
+
+        let sent = server.await.expect("the server ran");
+        let (_, body) = sent.split_once("\r\n\r\n").expect("headers, then a body");
+        let body: Value = serde_json::from_str(body).expect("the body is JSON");
+        let expected = if image_goes_out {
+            json!({"type": "image", "source":
+                {"type": "base64", "media_type": "image/webp", "data": "AQID"}})
+        } else {
+            json!({"type": "text",
+                "text": "[image omitted because this model accepts text only]"})
+        };
+        assert_eq!(body["messages"][0]["content"][1], expected, "{model}");
+    }
 }

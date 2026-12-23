@@ -25,6 +25,8 @@ karaka-agent.workspace = true
 karaka-agent-presets.workspace = true
 karaka-agent-default-model.workspace = true
 karaka-model.workspace = true
+# The images a prompt names, and the limits they stay within.
+karaka-attachment.workspace = true
 # Sessions: live, durable, and observed.
 karaka-session.workspace = true
 karaka-session-persistence.workspace = true

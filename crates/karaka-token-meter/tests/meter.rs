@@ -4,7 +4,7 @@
 //! JSON and restored into a session.
 //!
 //! Not ported: route image and file pricing (`route-pricing.spec.ts`;
-//! Karaka's providers have neither), `deriveTurnTokenUsage`
+//! Karaka's providers price neither), `deriveTurnTokenUsage`
 //! (`turn-usage.spec.ts`, a browser fold), the frozen-snapshot cases (a
 //! measurement is an owned value), eager observation and service reload
 //! (the meter catches up as it measures, and never unloads), and the
@@ -214,6 +214,36 @@ fn tools_the_system_node_and_the_surface_are_estimated_without_usage() {
     let overridden = meter.measure(&session, Some(&other)).unwrap();
     assert_eq!(overridden.nodes, measured.nodes);
     assert_eq!(overridden.total_tokens, measured.surface_tokens);
+}
+
+/// An image is priced by its reference's JSON, whether the session reads it
+/// as an image or, malformed, keeps it as it was; its mark costs nothing.
+#[test]
+fn an_image_is_priced_by_its_json() {
+    let attachment = json!({ "attachmentId": "photo-1", "mediaType": "image/png", "bytes": 3,
+        "width": 320, "height": 200, "name": "wall.png", "later": 1 });
+    let image = json!({ "type": "image", "attachment": attachment });
+    let mut offloaded = image.clone();
+    offloaded["offloaded"] = json!(true);
+    let mut malformed = image.clone();
+    malformed["attachment"]["width"] = json!(0);
+    let price = |block: &Value| {
+        let mut log = Log::default();
+        log.push(
+            json!({ "type": "user/message", "surfaceOp": "append", "data": {
+            "id": "u", "role": "user", "content": [block], "source": { "kind": "user" } } }),
+        );
+        let store = SessionStore::new();
+        let session = log.session(&store, "s");
+        TokenMeter::new()
+            .measure(&session, None)
+            .unwrap()
+            .surface_tokens
+    };
+    let json_tokens = |block: &Value| 4 + 4 + (block.to_string().len() as u64).div_ceil(4);
+    assert_eq!(price(&image), json_tokens(&image));
+    assert_eq!(price(&offloaded), json_tokens(&image));
+    assert_eq!(price(&malformed), json_tokens(&malformed));
 }
 
 const USAGE: fn() -> Value = || json!({ "inputTokens": 20, "cacheReadTokens": 3, "cacheWriteTokens": 4, "outputTokens": 7, "reasoningTokens": 6 });

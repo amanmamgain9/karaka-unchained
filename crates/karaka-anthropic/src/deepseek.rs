@@ -39,7 +39,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::decoder::classify;
-use crate::request::{empty_object, json_object};
+use crate::request::{ImageSource, empty_object, json_object};
 
 /// DeepSeek's public Messages API (`config.ts:115`).
 pub(crate) const BASE_URL: &str = "https://api.deepseek.com/anthropic";
@@ -160,6 +160,9 @@ enum WireBlock<'a> {
         /// Owned only for a system message whose text blocks are joined.
         text: Cow<'a, str>,
     },
+    Image {
+        source: ImageSource,
+    },
     Thinking {
         thinking: &'a str,
         /// Left out when there is none to send.
@@ -178,8 +181,8 @@ enum WireBlock<'a> {
     },
 }
 
-/// The only kind of block a tool result holds here. dsh also sends images
-/// (`wire-types.ts:4-7`), which Karaka doesn't have yet.
+/// The only kind of block a tool result holds here. dsh's can hold images
+/// too (`wire-types.ts:4-7`); a Karaka tool result is text.
 #[derive(Serialize)]
 struct TextBlock<'a> {
     /// Always `"text"`.
@@ -198,8 +201,8 @@ struct WireTool<'a> {
 /// Builds the streaming body for `request`.
 ///
 /// Fails, before anything is sent, on a tool whose parameters aren't a JSON
-/// object, on tool calls and results that don't pair up, and on an effort
-/// DeepSeek doesn't have.
+/// object, on an image it can't send, on tool calls and results that don't
+/// pair up, and on an effort DeepSeek doesn't have.
 pub(crate) fn body<'a>(request: &'a Request, settings: &Settings) -> Result<Body<'a>, ModelError> {
     let tools = request
         .tools
@@ -231,7 +234,7 @@ pub(crate) fn body<'a>(request: &'a Request, settings: &Settings) -> Result<Body
     let mut updates: Vec<WireMessage<'a>> = Vec::new();
     for message in &request.messages {
         let (role, content) = match message.role {
-            Role::User => ("user", user(message)),
+            Role::User => ("user", user(message)?),
             Role::Assistant => ("assistant", assistant(message, &request.model)?),
             // Always in place, whatever the model (`serialize.ts:91-101`).
             Role::Developer => {
@@ -358,17 +361,22 @@ fn developer(message: &Message) -> Vec<WireBlock<'_>> {
 }
 
 /// A user message's blocks. Reasoning and tool calls belong to the model,
-/// so they are dropped here (`serialize.ts:67`).
-fn user(message: &Message) -> Vec<WireBlock<'_>> {
-    message
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            Block::Text(text) if text.is_empty() => None,
-            Block::Text(text) => Some(WireBlock::Text {
+/// so they are dropped here (`serialize.ts:67`). An image whose bytes were
+/// never read is an error, as in dsh (`serialize.ts:69-70`). dsh writes a
+/// text block with the image's id and size before each one (`:74`); see the
+/// port notes, "Images", for why Karaka doesn't.
+fn user(message: &Message) -> Result<Vec<WireBlock<'_>>, ModelError> {
+    let mut blocks = Vec::new();
+    for block in &message.content {
+        blocks.push(match block {
+            Block::Text(text) if text.is_empty() => continue,
+            Block::Text(text) => WireBlock::Text {
                 text: Cow::Borrowed(text),
-            }),
-            Block::ToolResult(result) => Some(WireBlock::ToolResult {
+            },
+            Block::Image(image) => WireBlock::Image {
+                source: ImageSource::of(image)?,
+            },
+            Block::ToolResult(result) => WireBlock::ToolResult {
                 tool_use_id: &result.call_id,
                 // An empty result stays empty, rather than gaining text the
                 // tool never wrote (`serialize.ts:66,121`).
@@ -381,10 +389,11 @@ fn user(message: &Message) -> Vec<WireBlock<'_>> {
                     }]
                 },
                 is_error: result.is_error,
-            }),
-            Block::Reasoning { .. } | Block::ToolCall(_) => None,
-        })
-        .collect()
+            },
+            Block::Reasoning { .. } | Block::ToolCall(_) => continue,
+        });
+    }
+    Ok(blocks)
 }
 
 /// An assistant message's blocks, for a request to `model`
@@ -414,10 +423,15 @@ fn assistant<'a>(message: &'a Message, model: &str) -> Result<Vec<WireBlock<'a>>
                 name: &call.name,
                 input: json_object(&call.arguments).unwrap_or_else(|| empty_object()),
             },
-            // dsh can't represent this either (`serialize.ts:36`).
+            // dsh can't represent these either (`serialize.ts:36`).
             Block::ToolResult(_) => {
                 return Err(invalid(
                     "DeepSeek can't take a tool result in an assistant message",
+                ));
+            }
+            Block::Image(_) => {
+                return Err(invalid(
+                    "DeepSeek can't take an image in an assistant message",
                 ));
             }
         });
@@ -613,9 +627,12 @@ pub(crate) struct ErrorEvent {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use karaka_attachment::{ImageBytes, ImageMediaType, ImageRef};
     use karaka_model::{
-        Block, Effort, ErrorKind, Message, Origin, Replay, Request, Role, ToolCall, ToolResult,
-        ToolSchema,
+        Block, Effort, ErrorKind, Image, Message, Origin, Replay, Request, Role, ToolCall,
+        ToolResult, ToolSchema,
     };
     use serde_json::{Value, json};
 
@@ -671,6 +688,22 @@ mod tests {
             text: text.into(),
             replay,
         }
+    }
+
+    /// A photo whose bytes, [1, 2, 3], are `AQID` in base64.
+    fn photo() -> Block {
+        Block::Image(Box::new(Image {
+            reference: ImageRef::new("photo-1", ImageMediaType::Png, 3, 2, 1),
+            bytes: Some(Arc::new(ImageBytes {
+                media_type: ImageMediaType::Png,
+                data: vec![1, 2, 3],
+            })),
+        }))
+    }
+
+    /// The same photo, its bytes never read.
+    fn unread_photo() -> Block {
+        Block::image(ImageRef::new("photo-1", ImageMediaType::Png, 3, 2, 1))
     }
 
     /// A signature this profile received from `model`.
@@ -739,6 +772,67 @@ mod tests {
         Settings {
             thinking: DeepSeekThinking::Disabled,
             ..Settings::default()
+        }
+    }
+
+    // Images.
+
+    #[test]
+    fn images_go_out_inline_in_their_places() {
+        let image = json!({"type": "image", "source":
+            {"type": "base64", "media_type": "image/png", "data": "AQID"}});
+        let request = Request::new(
+            MODEL,
+            vec![
+                user(vec![photo(), text("what is this?")]),
+                answer("a wall"),
+                user(vec![photo()]),
+            ],
+        );
+        assert_eq!(
+            to_json(&request),
+            json!({
+                "model": MODEL,
+                "stream": true,
+                "messages": [
+                    {"role": "user", "content": [image, {"type": "text", "text": "what is this?"}]},
+                    {"role": "assistant", "content": [{"type": "text", "text": "a wall"}]},
+                    {"role": "user", "content": [image]}
+                ],
+                "max_tokens": DEFAULT_MAX_TOKENS,
+                "thinking": {"type": "enabled"},
+                "output_config": {"effort": "high"}
+            })
+        );
+        // After a tool round, results still come first.
+        assert_eq!(
+            messages(vec![
+                Message::user("read a"),
+                assistant(vec![call("c1")]),
+                user(vec![photo(), result("c1", "ok", false)]),
+            ])[2]["content"],
+            json!([
+                {"type": "tool_result", "tool_use_id": "c1",
+                 "content": [{"type": "text", "text": "ok"}], "is_error": false},
+                image
+            ])
+        );
+    }
+
+    #[test]
+    fn an_image_that_cant_be_sent_is_an_error() {
+        for (message, expected) in [
+            (
+                user(vec![text("this?"), unread_photo()]),
+                "image \"photo-1\" has no bytes to send",
+            ),
+            (
+                assistant(vec![text("here"), photo()]),
+                "DeepSeek can't take an image in an assistant message",
+            ),
+        ] {
+            let request = Request::new(MODEL, vec![Message::user("hi"), message]);
+            assert_eq!(refusal(&request, &Settings::default()), expected);
         }
     }
 

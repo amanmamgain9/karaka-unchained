@@ -58,6 +58,12 @@ impl SurfaceFold {
         &self.replacements
     }
 
+    /// The images `image/offload` events have marked, by the surface node
+    /// that holds them, as indexes among the message's image blocks.
+    pub(crate) fn offloaded(&self) -> &HashMap<Seq, BTreeSet<u64>> {
+        &self.offloaded
+    }
+
     /// How many replacements were admitted so far.
     pub(crate) fn generation(&self) -> u64 {
         self.generation
@@ -161,9 +167,6 @@ impl SurfaceFold {
     /// Checks one `image/offload` and records the images it marks, all or
     /// nothing. (dsh: `imageOffloadProjection.project` and
     /// `offloadMessageImages`, in its words.)
-    ///
-    /// Karaka sends no images to models, so the marks change no history;
-    /// only what the log admits follows dsh.
     fn offload(&mut self, log: &[Entry], data: &Value) -> Result<(), String> {
         let targets = data
             .as_object()

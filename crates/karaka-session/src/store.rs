@@ -5,6 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use karaka_attachment::ImageRef;
 use karaka_kernel::BoxError;
 use karaka_model::Message;
 
@@ -264,6 +265,11 @@ impl Session {
     /// See [`SessionLog::messages`].
     pub fn messages(&self) -> Vec<Message> {
         self.lock().messages()
+    }
+
+    /// See [`SessionLog::images`].
+    pub fn images(&self) -> Vec<ImageRef> {
+        self.lock().images()
     }
 
     /// A copy of every event so far. Later appends don't change it.

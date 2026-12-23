@@ -1,12 +1,13 @@
-//! What a route knows about one of its models: its context window, and the
-//! output limit it sends when a request names none. (dsh:
+//! What a route knows about one of its models: its context window, the
+//! output limit it sends when a request names none, and whether it reads
+//! images. (dsh:
 //! `LlmResolvedModelInfo`, `llm/src/types.ts:428-439`, each adapter's
 //! `resolveModel`, and the checks `normalizeModelInfo` makes,
 //! `llm/src/index.ts:774-836`.)
 //!
-//! dsh's result also names the model and carries its input modalities,
-//! reasoning levels and how it takes a changed system prompt or tool list.
-//! Karaka reads only the two numbers so far; the rest is in open ends.
+//! dsh's result also names the model and carries its reasoning levels and
+//! how it takes a changed system prompt or tool list. Karaka reads none of
+//! those yet; they are in open ends.
 
 use std::error::Error;
 use std::fmt;
@@ -29,7 +30,7 @@ pub const INVALID_MODEL_CONTEXT: &str = "INVALID_MODEL_CONTEXT";
 /// number (`llm/src/index.ts:825`).
 pub const INVALID_MODEL_MAX_TOKENS: &str = "INVALID_MODEL_MAX_TOKENS";
 
-/// One model's facts, as its route states them. Each is `None` when the
+/// One model's facts, as its route states them. A number is `None` when the
 /// route doesn't say, as dsh's base adapter says neither (`llm/src/
 /// index.ts:273-279`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,6 +43,10 @@ pub struct ModelInfo {
     /// isn't one. (dsh: `defaultMaxTokens`, which `prepareCall` writes into
     /// the request and marks as the adapter's in `adapterDefaults`.)
     pub default_max_tokens: Option<u32>,
+    /// Whether the model reads images. A route that doesn't say is taken to
+    /// mean no. (dsh: `inputModalities`, whose default is text alone:
+    /// `DEFAULT_INPUT`, `llm-pi-ai/src/config.ts:80`.)
+    pub reads_images: bool,
 }
 
 /// Why a route couldn't describe a model. dsh throws an `LlmError` with a

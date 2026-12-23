@@ -7,7 +7,8 @@
 //!   DeepSeek profile honours: `apiKeyEnv` (`DEEPSEEK_API_KEY` unless set),
 //!   `baseURL` (else `DEEPSEEK_BASE_URL`, else DeepSeek's), `thinking`,
 //!   `reasoningEffort`, `maxTokens`, `defaultContextWindow` and `models`
-//!   (`id`, `contextWindow`, `maxTokens`). (dsh:
+//!   (`id`, `contextWindow`, `maxTokens`, and `inputModalities` or
+//!   `input`). (dsh:
 //!   `llm/llm-deepseek-api-key/src/config.ts`, `llm/llm-deepseek/src/config.ts:91-110`.)
 //!
 //! - `llm-pi-ai` (`@deepseek-ai/dsh-llm-pi-ai`): one route per entry of
@@ -15,8 +16,8 @@
 //!   pi-ai's `anthropic-messages` and its OpenAI-compatible one for
 //!   `openai-completions`. Each takes `apiKeyEnv`, `api` (else pi-ai's
 //!   catalog's, for `anthropic` and `deepseek`), `baseURL` (else the
-//!   catalog's), `models` (`id`, `contextWindow`, `maxTokens`),
-//!   `defaultContextWindow`, `defaultMaxTokens` (Anthropic), `reasoning`,
+//!   catalog's), `models` (`id`, `contextWindow`, `maxTokens`,
+//!   `input`), `defaultContextWindow`, `defaultMaxTokens` (Anthropic), `reasoning`,
 //!   `cacheRetention` (Anthropic) and `displayName`, which nothing shows.
 //!   (dsh: `llm/llm-pi-ai/src/config.ts:323-345`, `catalog.ts:857-986`.)
 //!
@@ -28,7 +29,7 @@
 //! key.
 
 use karaka_anthropic::{AnthropicConfig, CacheMode, DeepSeekThinking, Profile, ThinkingDisplay};
-use karaka_model::{Effort, ModelEntry};
+use karaka_model::{Effort, Modality, ModelEntry};
 use karaka_openai::OpenAiConfig;
 use serde_json::{Map, Value};
 
@@ -118,7 +119,7 @@ impl RouteRow {
             Adapter::Anthropic { .. } | Adapter::OpenAi => {
                 karaka_model::installed_catalog(&self.route)
                     .and_then(|models| models.first())
-                    .map(|(id, _)| (*id).to_owned())
+                    .map(|model| model.id.to_owned())
                     .unwrap_or_default()
             }
         }
@@ -302,7 +303,7 @@ pub fn deepseek(config: &Value, at: &str) -> Result<ProviderRow, String> {
             max_tokens: positive(map, "maxTokens", at, "llm-deepseek")?
                 .map(|tokens| u32::try_from(tokens).unwrap_or(u32::MAX)),
             context_window: positive(map, "defaultContextWindow", at, "llm-deepseek")?,
-            models: models(map, at, "llm-deepseek")?,
+            models: models(map, at, "llm-deepseek", &["input", "inputModalities"])?,
         }],
     })
 }
@@ -494,7 +495,7 @@ fn pi_ai_route(route: &str, profile: &Value, at: &str) -> Result<RouteRow, Strin
         effort,
         max_tokens,
         context_window: positive(map, "defaultContextWindow", &place, "llm-pi-ai")?,
-        models: models(map, &place, "llm-pi-ai")?,
+        models: models(map, &place, "llm-pi-ai", &["input"])?,
     })
 }
 
@@ -539,11 +540,15 @@ fn positive(
     }
 }
 
-/// A `models` list: `id`, `contextWindow`, `maxTokens`.
+/// A `models` list: `id`, `contextWindow`, `maxTokens`, and what the model
+/// takes, under any one of `input_keys`. pi-ai's key for that is `input` and
+/// llm-deepseek's is `inputModalities`; the DeepSeek row takes both, so one
+/// key works for every kind of row.
 fn models(
     map: &Map<String, Value>,
     at: &str,
     adapter: &str,
+    input_keys: &[&str],
 ) -> Result<Option<Vec<ModelEntry>>, String> {
     let Some(value) = map.get("models") else {
         return Ok(None);
@@ -551,10 +556,11 @@ fn models(
     let Value::Array(items) = value else {
         return Err(format!("{at}: \"models\" must be a list"));
     };
+    let known_keys = [&["id", "contextWindow", "maxTokens"], input_keys].concat();
     let mut models: Vec<ModelEntry> = Vec::new();
     for (index, item) in items.iter().enumerate() {
         let place = format!("{at}: model {}", index + 1);
-        let entry = object(item, &place, &["id", "contextWindow", "maxTokens"])?;
+        let entry = object(item, &place, &known_keys)?;
         let id = string(entry, "id", &place)?
             .filter(|id| !id.is_empty())
             .ok_or_else(|| format!("{at}: {adapter}: catalog model ids must be non-empty"))?;
@@ -572,7 +578,10 @@ fn models(
                 })
             })
         };
+        let input = input(entry, input_keys)
+            .map_err(|problem| format!("{at}: {adapter}: catalog model \"{id}\" {problem}"))?;
         models.push(ModelEntry {
+            input,
             context_window: size("contextWindow")?,
             max_tokens: size("maxTokens")?.map(|tokens| u32::try_from(tokens).unwrap_or(u32::MAX)),
             id,
@@ -581,14 +590,41 @@ fn models(
     Ok(Some(models))
 }
 
+/// What a model takes, under the one of `keys` its entry has.
+///
+/// # Errors
+///
+/// Two of them, or a list of anything but dsh's `text` and `image`. Whether
+/// the list may be empty or repeat itself is each adapter's to say, as it is
+/// in dsh.
+fn input(entry: &Map<String, Value>, keys: &[&str]) -> Result<Option<Vec<Modality>>, String> {
+    let mut given = keys.iter().filter_map(|key| Some((key, entry.get(*key)?)));
+    let Some((key, value)) = given.next() else {
+        return Ok(None);
+    };
+    if let Some((other, _)) = given.next() {
+        return Err(format!("sets both {key} and {other}, which mean the same"));
+    }
+    value
+        .as_array()
+        .and_then(|names| {
+            names
+                .iter()
+                .map(|name| Modality::parse(name.as_str()?))
+                .collect()
+        })
+        .map(Some)
+        .ok_or_else(|| format!("{key} must contain only \"text\" and \"image\""))
+}
+
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::{Adapter, DEEPSEEK_ROUTE, deepseek, pi_ai};
     use crate::config::Provider;
     use karaka_anthropic::DeepSeekThinking;
-    use karaka_model::Effort;
+    use karaka_model::{Effort, Modality};
 
     #[test]
     fn a_deepseek_row_takes_the_keys_its_adapter_honours() {
@@ -627,6 +663,54 @@ mod tests {
         assert_eq!(config.api_key, "sk-team");
         assert_eq!(config.default_max_tokens, Some(393216));
         assert_eq!(config.base_url, None);
+    }
+
+    /// dsh's keys for it: `input` in a pi-ai route's entries,
+    /// `inputModalities` in the DeepSeek row's.
+    #[test]
+    fn a_models_input_is_read_in_every_kind_of_row() {
+        let both = Some(vec![Modality::Text, Modality::Image]);
+        let list = |key: &str| json!([{ "id": "a", key: ["text", "image"] }, { "id": "b" }]);
+        for key in ["input", "inputModalities"] {
+            let row = deepseek(&json!({ "models": list(key) }), "at").unwrap();
+            let models = row.routes[0].models.as_ref().unwrap();
+            assert_eq!((&models[0].input, &models[1].input), (&both, &None));
+        }
+        let row = pi_ai(
+            &json!({ "providers": {
+                "anthropic": { "models": list("input") },
+                "openai": { "api": "openai-completions", "models": list("input") },
+            } }),
+            "at",
+        )
+        .unwrap();
+        for route in &row.routes {
+            let models = route.models.as_ref().unwrap();
+            assert_eq!((&models[0].input, &models[1].input), (&both, &None));
+        }
+    }
+
+    #[test]
+    fn a_models_input_that_isnt_dshs_is_refused() {
+        let refused = |entry: Value| deepseek(&json!({ "models": [entry] }), "at").unwrap_err();
+        for input in [json!(["audio"]), json!("image"), json!([1]), json!(null)] {
+            assert_eq!(
+                refused(json!({ "id": "a", "input": input })),
+                "at: llm-deepseek: catalog model \"a\" input must contain only \"text\" and \"image\""
+            );
+        }
+        assert_eq!(
+            refused(json!({ "id": "a", "input": ["text"], "inputModalities": ["text"] })),
+            "at: llm-deepseek: catalog model \"a\" sets both input and inputModalities, which mean the same"
+        );
+        // pi-ai has no such key.
+        let error = pi_ai(
+            &json!({ "providers": { "anthropic": {
+                "models": [{ "id": "a", "inputModalities": ["text"] }] } } }),
+            "at",
+        )
+        .unwrap_err();
+        assert!(error.contains("unknown key \"inputModalities\""), "{error}");
     }
 
     #[test]

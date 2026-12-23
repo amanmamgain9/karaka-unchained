@@ -94,6 +94,7 @@ impl Model for Scripted {
         Ok(ModelInfo {
             context_window: Some(self.window),
             default_max_tokens: None,
+            reads_images: false,
         })
     }
 

@@ -169,6 +169,19 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        ready) for applicationId's delegated-access and
                        health tokens. It needs browser-auth and
                        application-http rows
+  attachment-application
+                       under serve, the photos in the delegated
+                       application's chats: a prompt names one by its
+                       attachmentId, and Karaka reads it from the
+                       application before each model call, with a tools
+                       token carrying the chat's newest grant:
+                       applicationId, url, timeoutMs (15000) and limits
+                       (maxImageBytes 7500000, maxImageDimension 8000,
+                       maxImagesPerMessage 20, maxImagesPerChat 20,
+                       maxChatImageBytes 15728640). It needs that
+                       application's delegated-access row and its
+                       publicKeys in server-auth. Without it, a prompt
+                       with an image is refused
   session-postgres     chat's and serve's sessions in Postgres, in Play
                        This Life's tables, in place of KARAKA_SESSIONS
                        (never both): urlEnvironment (KARAKA_DATABASE_URL),

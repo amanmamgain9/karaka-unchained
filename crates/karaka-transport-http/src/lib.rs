@@ -24,6 +24,7 @@ mod browser;
 mod controller;
 mod error;
 mod hub;
+mod prompt;
 mod questions;
 mod routes;
 mod state;
@@ -53,7 +54,7 @@ pub use browser::{
     CLOSE_PROTOCOL, CLOSE_UNAUTHORIZED, failure,
 };
 pub use controller::{Address, ApplicationChats, ControllerPorts, Follow, FollowFrame};
-pub use error::{AppError, Exposed, expose};
+pub use error::{ATTACHMENT_INVALID, ATTACHMENT_UNAVAILABLE, AppError, Exposed, expose};
 pub use hub::{Hub, Live, Subscription};
 pub use karaka_session::random_uuid;
 pub use questions::{ApplicationAnswerer, Interactions};

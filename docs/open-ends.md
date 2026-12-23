@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-30, after the SDK's service tokens.
+Last updated 2026-12-24, after images, step B.
 
 ## Needs you
 
@@ -188,6 +188,12 @@ Last updated 2026-11-30, after the SDK's service tokens.
 
 ### Tests
 
+- **Two tests fail now and then on a busy machine,** a few times in a
+  hundred, and did before images: karaka-cli's
+  `the_browser_chat_answers_questions_and_cancels`, where an attach may
+  also see the `tool/call` logged as the stream paused, and
+  karaka-fs-local's `a_dropped_write_leaves_no_staging`, which looks for
+  the staging file before the dropped write has removed it.
 - **`serve_listens_until_sigterm` failed once.** In one full workspace
   run during model capacity it failed at the SIGTERM shutdown's checks
   (`karaka/tests/cli.rs`, the child's status or its last stderr line);
@@ -339,7 +345,7 @@ Last updated 2026-11-30, after the SDK's service tokens.
 - **Full payload adoption.** The typed reader checks the shapes it
   models, in its own words. (Part C)
 - **Forks and seeded sessions.** (Part C)
-- **Message projections** other than `image/offload`'s admission.
+- **Message projections** other than `image/offload`'s.
   (Part C)
 - **The projection cache:** `hydrate` and `cachedSnapshot`, which come
   with the cache plugin. (Session projections)
@@ -388,8 +394,9 @@ Last updated 2026-11-30, after the SDK's service tokens.
   `read_mcp_resource` tools over every server's resources, isn't ported.
   (MCP client, step B)
 - **Images from MCP tools** are refused as text, as dsh refuses them
-  without an attachment store; admitting them waits on attachments and
-  image-capable routes. (MCP client, step B)
+  without an attachment store. Admitting them needs somewhere to save
+  them, which the attachment seam leaves to the application, and tool
+  results that carry images. (MCP client, step B; Images, step A)
 - **Not covered by a real-process test:** reconnecting after a stdio
   server crashes, and the official reference servers
   (`server-everything`, `server-filesystem`) of dsh's e2e suite. The
@@ -448,12 +455,28 @@ Last updated 2026-11-30, after the SDK's service tokens.
   snapshot carries dsh's in-memory `SessionHeader`, written here in the
   stored header's key order (`version`, `id`, `createdAt`, …), which dsh's
   in-memory object is assumed to share. (HTTP ingress, step 4)
-- **Images in application prompts.** A prompt with an image part is
-  refused (`Image attachments are unavailable`, 400), as Karaka's
-  controller refuses one without an attachment store. Admitting them
-  waits on attachments, and on the model's input modalities, which
-  Karaka's `model_info` doesn't state yet. (HTTP ingress, step 3;
-  Compaction, step C)
+- **The SDK's inline images are refused.** `@karaka-ai/sdk`'s image part
+  (`mediaType`, `data`) parses, and is refused with a message asking for an
+  `attachmentId`. The SDK needs the new part, and its application side the
+  two image calls. (Images, step B)
+- **Old images aren't offloaded.** `ImageLimits` caps a chat at 20 images
+  and 15 MiB, where dsh takes old images out as the chat grows
+  (`compaction-image-offload`), so a chat at the cap takes no more photos
+  until a compaction condenses the messages holding them. A photo deleted
+  in the application still counts. Karaka reads an `image/offload` mark
+  but never writes one. (Images, steps A and B)
+- **Photos are read again for every step.** Nothing keeps the bytes
+  between the model calls of one turn, so a turn with five tool rounds
+  reads each photo six times. (Images, step A)
+- **A turn that outlives its grant loses its photos.** A grant lasts 15
+  minutes at most, so in a turn that waits longer for an answer or an
+  approval, the model reads `[image could not be loaded this time; …]` for them until
+  the next message. (Images, step B)
+- **A slow image lookup holds the chat's lock,** for `timeoutMs` at most,
+  so a Stop sent meanwhile waits for it. (Images, step B)
+- **The chat API has no grants.** A prompt from an application's server
+  over `/v1` brings none, so its images can be used only while a browser
+  prompt's grant for the same chat is good. (Images, step B)
 - **Model selection doesn't check efforts per model.** `selectModel`'s
   `resolveCallConfig` checks the route, the exact model, and that the
   effort is one Karaka sends. dsh also rejects an effort that model
@@ -541,10 +564,10 @@ Last updated 2026-11-30, after the SDK's service tokens.
   `runMaintenance`, and so does the engine's `compactNow`, which the seam
   leaves out, and with it compaction-basic's manual transaction: a
   bracket of its own outside any turn, a selected-span stability check,
-  and the durability flush. Image offload waits on image content, which
-  Karaka's providers don't carry; with it, the pruner should prune the
-  derived message, as dsh's does, so an offloaded mark survives, where it
-  reads the stored one. (Compaction, steps A, B, D1 and E)
+  and the durability flush. The pruner prunes the stored message, where
+  dsh's prunes the derived one so that an offloaded mark survives; that
+  matters once a tool result can hold an image. (Compaction, steps A, B,
+  D1 and E)
 - **Compaction is mounted for the process, not per preset.** dsh's web-app
   bundle turns the host's `compaction-basic` and `tool-result-pruner`
   rows off and mounts both per preset (`bundle/web-app/presets/*.patch.yml`,
@@ -587,9 +610,9 @@ Last updated 2026-11-30, after the SDK's service tokens.
   dsh caches its scan per session. dsh's `x-deepseek-harness-*` headers,
   the session id's among them, stay unsent, as before: they name dsh.
   (DeepSeek request extensions)
-- **Model info is two numbers.** A route states a model's context window
-  and default output limit. dsh's model info also names the model and
-  carries its input modalities, its reasoning levels and default effort,
+- **Model info is three facts.** A route states a model's context window,
+  its default output limit and whether it reads images. dsh's model info
+  also names the model and carries its reasoning levels and default effort,
   and its `systemPromptUpdate` and `toolUpdate` modes. So the header
   never records a default effort (DeepSeek's profile sends `high`
   unrecorded, where dsh marks `adapterDefaults.reasoningEffort`), and
@@ -597,12 +620,13 @@ Last updated 2026-11-30, after the SDK's service tokens.
   only for a model that declares it. (Compaction, step C)
 - **Three of pi-ai's catalogs.** Only the `anthropic`, `openai` and
   `deepseek` routes' chat models from pi-ai 1.1.0 are copied, with their
-  windows. A route named after another pi-ai provider has to list its
-  models, and a listed model reads only `id`, `context_window` and
-  `max_tokens`: not pi-ai's `name`, `api`, `baseURL`, `input`, reasoning,
-  `compat` or `modelOverrides`. DeepSeek's catalog entries likewise read
-  none of dsh's names, modalities, image limits or update modes.
-  (Compaction, step C)
+  windows and whether they read images. A route named after another pi-ai
+  provider has to list its models, and a listed model reads only `id`,
+  `context_window`, `max_tokens` and `input`: not pi-ai's `name`, `api`,
+  `baseURL`, reasoning, `compat` or `modelOverrides`, nor a route's
+  `defaultInput`. DeepSeek's catalog entries likewise read none of dsh's
+  names, image limits or update modes. (Compaction, step C; Images, step
+  A)
 - **The env setup can't list models.** `KARAKA_PROVIDER=openai` serves
   `KARAKA_MODEL` alone, sized by pi-ai's catalog or its 262,144 guess, and
   no variable sets a window; an `anthropic` setup whose model is outside
@@ -611,9 +635,11 @@ Last updated 2026-11-30, after the SDK's service tokens.
   config. (Compaction, step C)
 - **The token meter prices with the heuristic alone.** dsh prices a
   route's images at its declared visual tokens and files as their handle
-  text, through `llm.imageRequestPricing` and `fileRequestText`; Karaka's
-  providers have neither images nor files, so every node is priced as
-  text. `deriveTurnTokenUsage`, the browser's per-turn fold, isn't ported
+  text, through `llm.imageRequestPricing` and `fileRequestText`. Karaka
+  prices an image by its reference's JSON, a few dozen tokens, where a
+  model may count over a thousand. Until a provider's own usage anchors the
+  count, a chat full of photos is measured too small, and compacts late.
+  `deriveTurnTokenUsage`, the browser's per-turn fold, isn't ported
   either. (Compaction, step A)
 - **Projections aren't served to clients.** The browser follow's snapshot
   sends `projections` with no values, so the meter's `tokenUsage`,
@@ -698,7 +724,8 @@ From Play This Life's plugin list:
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,
   `application-http`, `browser-auth`, `application-run-policy`,
-  `assessment-events`, `session-postgres`, `compaction-basic`,
+  `assessment-events`, `attachment-application`, `session-postgres`,
+  `compaction-basic`,
   `tool-result-pruner`, `deepseek-llm-api-extensions`,
   `session-log-deepseek`, `session-query-sqlite` and `tool-todo`. Play This
   Life's own file can't be read as it is: it names its plugins by path

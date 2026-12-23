@@ -18,8 +18,12 @@
 //! tells a field that is absent from one that is `null`, since both are valid
 //! v4 and they must not be confused when written back.
 
+use karaka_attachment::ImageRef;
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
+
+use crate::data::{is_false, only_true};
 
 /// The fields of a v4 object that Karaka doesn't name, kept as they were.
 pub type Extra = Map<String, Value>;
@@ -76,15 +80,18 @@ fixed_tag!(
 
 /// One piece of a message. (dsh v4: `ContentBlock`.)
 ///
-/// Only the three blocks Karaka can send a model are typed. Images, files,
-/// tool additions and removals, and any block a plugin adds stay in `Other`
-/// as raw JSON.
+/// Only the four blocks Karaka can send a model are typed. Files, tool
+/// additions and removals, and any block a plugin adds stay in `Other` as
+/// raw JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ContentBlock {
     /// dsh v4: `{ type: "text", text }`.
     #[serde(rename = "text")]
     Text(TextBlock),
+    /// dsh v4: `{ type: "image", attachment, offloaded? }`.
+    #[serde(rename = "image")]
+    Image(ImageBlock),
     /// dsh v4: `{ type: "reasoning", text }`. The provider's signature isn't
     /// here: v4 keeps it in the assistant message's `source.replayState`.
     #[serde(rename = "reasoning")]
@@ -106,10 +113,20 @@ impl ContentBlock {
         })
     }
 
+    /// An image block for a photo the application stores.
+    pub fn image(attachment: ImageRef) -> Self {
+        Self::Image(ImageBlock {
+            attachment,
+            offloaded: false,
+            extra: Extra::new(),
+        })
+    }
+
     /// The block's `type` tag, such as `"text"` or `"image"`.
     pub fn type_name(&self) -> Option<&str> {
         match self {
             Self::Text(_) => Some("text"),
+            Self::Image(_) => Some("image"),
             Self::Reasoning(_) => Some("reasoning"),
             Self::ToolCall(_) => Some("tool-call"),
             Self::Other(value) => value.get("type").and_then(Value::as_str),
@@ -122,6 +139,32 @@ pub struct TextBlock {
     pub text: String,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// A photo, by reference: the log never holds its bytes. (dsh v4:
+/// `ImageBlock`, `llm/src/types.ts:73-89`.)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImageBlock {
+    /// A reference that couldn't name a photo ([`ImageRef::check`]) isn't
+    /// read as one, so such a block stays in [`ContentBlock::Other`].
+    #[serde(deserialize_with = "usable")]
+    pub attachment: ImageRef,
+    /// Taken out of what models see, to keep requests small. Karaka doesn't
+    /// mark images yet; a log dsh wrote may hold the mark.
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        deserialize_with = "only_true"
+    )]
+    pub offloaded: bool,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+fn usable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ImageRef, D::Error> {
+    let image = ImageRef::deserialize(deserializer)?;
+    image.check().map_err(D::Error::custom)?;
+    Ok(image)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

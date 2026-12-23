@@ -363,8 +363,8 @@ pub fn stream_of(blocks: &[Block], reason: FinishReason, usage: Usage) -> Vec<Ev
                     arguments_delta: call.arguments.clone(),
                 },
             ),
-            // A model never writes a tool result.
-            Block::ToolResult(_) => continue,
+            // A model never writes a tool result or an image.
+            Block::ToolResult(_) | Block::Image(_) => continue,
         };
         events.push(Event::BlockStart { index, block_type });
         events.push(delta);

@@ -144,7 +144,7 @@ impl BlockAssembler {
                     text,
                     replay: replay.filter(|_| finished),
                 }),
-                Block::ToolCall(_) | Block::ToolResult(_) => None,
+                Block::ToolCall(_) | Block::ToolResult(_) | Block::Image(_) => None,
             })
             .filter(|block| match block {
                 Block::Text(text) | Block::Reasoning { text, .. } => !text.trim().is_empty(),
@@ -183,9 +183,9 @@ fn block_type(block: &Block) -> BlockType {
     match block {
         Block::Text(_) => BlockType::Text,
         Block::Reasoning { .. } => BlockType::Reasoning,
-        // A model never writes a tool result; a fake that sends one gets it
-        // treated as a call it can't make.
-        Block::ToolCall(_) | Block::ToolResult(_) => BlockType::ToolCall,
+        // A model never writes a tool result or an image; a fake that sends
+        // one gets it treated as a call it can't make.
+        Block::ToolCall(_) | Block::ToolResult(_) | Block::Image(_) => BlockType::ToolCall,
     }
 }
 

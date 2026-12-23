@@ -15,7 +15,7 @@ use crate::error::AppError;
 /// The default route prefix. (sdk: `KARAKA_APPLICATION_API_PATH`.)
 pub const KARAKA_APPLICATION_API_PATH: &str = "/v1";
 
-/// The image types a prompt may carry. (sdk: `ApplicationChatContentSchema`.)
+/// The types an inline image may have. (sdk: `ApplicationChatContentSchema`.)
 const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 fn invalid() -> AppError {
@@ -92,15 +92,20 @@ impl CreateChat {
     }
 }
 
-/// One part of a prompt. (sdk: `ApplicationChatContentSchema`.)
+/// One part of a prompt. (sdk: `ApplicationChatContentSchema`, whose image
+/// is the inline one.)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
     Text(String),
+    /// `{ type: "image", attachmentId }`: a photo the application stores, by
+    /// the application's id. (Karaka's own.)
     Image {
-        media_type: String,
-        data: String,
-        name: Option<String>,
+        attachment_id: String,
     },
+    /// `{ type: "image", mediaType, data, name? }`: the photo itself, as the
+    /// SDK sends it. It still parses, so that its sender is told what to
+    /// send instead rather than `Invalid request`; the bytes aren't kept.
+    InlineImage,
 }
 
 impl Content {
@@ -110,19 +115,20 @@ impl Content {
                 let map = strict(value, &["type", "text"])?;
                 Ok(Self::Text(text(map, "text")?))
             }
+            Some("image") if value.get("attachmentId").is_some() => {
+                let map = strict(value, &["type", "attachmentId"])?;
+                Ok(Self::Image {
+                    attachment_id: text(map, "attachmentId")?,
+                })
+            }
             Some("image") => {
                 let map = strict(value, &["type", "mediaType", "data", "name"])?;
-                let media_type = match map.get("mediaType") {
-                    Some(Value::String(kind)) if IMAGE_TYPES.contains(&kind.as_str()) => {
-                        kind.clone()
-                    }
-                    _ => return Err(invalid()),
-                };
-                Ok(Self::Image {
-                    media_type,
-                    data: text(map, "data")?,
-                    name: optional_text(map, "name")?,
-                })
+                if !IMAGE_TYPES.contains(&text(map, "mediaType")?.as_str()) {
+                    return Err(invalid());
+                }
+                text(map, "data")?;
+                optional_text(map, "name")?;
+                Ok(Self::InlineImage)
             }
             _ => Err(invalid()),
         }
