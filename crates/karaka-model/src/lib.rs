@@ -23,7 +23,7 @@ pub use catalog::{
     DEFAULT_CONTEXT_WINDOW, InstalledModel, Modality, ModelEntry, RouteModels, installed_catalog,
 };
 pub use credential::MissingCredential;
-pub use images::IMAGE_UNAVAILABLE;
+pub use images::{IMAGE_UNAVAILABLE, IMAGE_UNREADABLE};
 pub use info::{
     INVALID_MODEL_CONTEXT, INVALID_MODEL_MAX_TOKENS, ModelInfo, ModelInfoError, NO_ADAPTER,
     UNKNOWN_MODEL, resolve_model_info,

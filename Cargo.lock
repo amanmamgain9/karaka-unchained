@@ -753,6 +753,7 @@ dependencies = [
  "karaka-anthropic",
  "karaka-application-run-policy",
  "karaka-assessment-events",
+ "karaka-attachment-application",
  "karaka-browser-auth",
  "karaka-compaction",
  "karaka-compaction-basic",
@@ -942,6 +943,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "karaka-attachment-application"
+version = "0.1.0"
+dependencies = [
+ "karaka-attachment",
+ "karaka-jws",
+ "karaka-kernel",
+ "karaka-model",
+ "karaka-server-auth",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "karaka-browser-auth"
 version = "0.1.0"
 dependencies = [
@@ -1028,24 +1044,36 @@ name = "karaka-delegated-access"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "futures-core",
  "http",
  "http-body",
  "http-body-util",
  "karaka-agent",
+ "karaka-agent-default-model",
+ "karaka-agent-loop",
+ "karaka-agent-presets",
+ "karaka-attachment",
  "karaka-browser-auth",
  "karaka-fs",
  "karaka-identity",
  "karaka-jws",
  "karaka-kernel",
+ "karaka-model",
  "karaka-server-auth",
  "karaka-session",
+ "karaka-session-jsonl",
  "karaka-session-persistence",
+ "karaka-session-projection",
+ "karaka-session-query",
+ "karaka-startup",
+ "karaka-system-prompt",
  "karaka-tools",
  "karaka-transport-http",
  "karaka-user-approval",
  "karaka-user-questions",
  "karaka-webserver",
  "reqwest",
+ "ring",
  "serde_json",
  "tokio",
 ]
@@ -1512,6 +1540,7 @@ dependencies = [
  "karaka-agent-default-model",
  "karaka-agent-loop",
  "karaka-agent-presets",
+ "karaka-attachment",
  "karaka-browser-auth",
  "karaka-fs",
  "karaka-identity",

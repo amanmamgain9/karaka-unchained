@@ -4542,6 +4542,277 @@ fn the_browser_chat_streams_a_prompt_steers_and_attaches() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The application [`the_browser_chat_sends_the_applications_photo`] talks
+/// to: it admits every prompt, says what its one photo is, and sends it
+/// until `gone`. Each image call is checked as an application checks it.
+struct PhotoApplication {
+    address: SocketAddr,
+    /// The image calls' bodies.
+    calls: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    gone: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+const PHOTO: &[u8] = b"\x89PNG\r\n\x1a\nnot much of a photo";
+
+impl PhotoApplication {
+    fn new(karaka_public: &str) -> Self {
+        use karaka_server_auth::token::{Keys, Party, Purpose, Verifier};
+        use std::sync::atomic::Ordering;
+
+        let verifier = Verifier::new(
+            Party::Karaka("local".into()),
+            Party::App("app".into()),
+            Keys::new([("karaka-1", karaka_public)]).unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let calls = std::sync::Arc::<std::sync::Mutex<Vec<Value>>>::default();
+        let gone = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+        let (kept, photo_gone) = (calls.clone(), gone.clone());
+        thread::spawn(move || {
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let request = read_request(&mut socket);
+                let call: Value = serde_json::from_str(body(&request)).unwrap();
+                let json =
+                    |value: Value| http_response("200 OK", &[], &value.to_string()).into_bytes();
+                let answer = if request.starts_with("POST /admission ") {
+                    json(serde_json::json!({
+                        "owner": { "applicationId": "app", "tenantId": "tenant", "userId": "user" },
+                        "grant": "grant-1", "expiresAt": unix_now() * 1000 + 600_000 }))
+                } else {
+                    assert!(request.starts_with("POST /images "), "{request}");
+                    let token = request
+                        .lines()
+                        .find_map(|line| line.strip_prefix("authorization: Bearer "))
+                        .unwrap();
+                    let verified = verifier.verify(token, Purpose::Tools, unix_now()).unwrap();
+                    assert_eq!(verified.grant.as_deref(), Some("grant-1"));
+                    kept.lock().unwrap().push(call.clone());
+                    if call["method"] == "imageLookup" {
+                        json(serde_json::json!({ "images": [{
+                            "attachmentId": "photo-1", "mediaType": "image/png",
+                            "bytes": PHOTO.len(), "width": 40, "height": 30 }] }))
+                    } else if photo_gone.load(Ordering::SeqCst) {
+                        http_response("410 Gone", &[], "").into_bytes()
+                    } else {
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                            PHOTO.len()
+                        );
+                        [head.as_bytes(), PHOTO].concat()
+                    }
+                };
+                socket.write_all(&answer).unwrap();
+            }
+        });
+        Self {
+            address,
+            calls,
+            gone,
+        }
+    }
+}
+
+// `serve` with an attachment-application row: a browser's prompt names the
+// application's photo, which goes to the model as base64 with that prompt
+// and with the next one, until the application no longer has it.
+#[test]
+fn the_browser_chat_sends_the_applications_photo() {
+    use std::io::BufRead;
+
+    let dir = scratch("browser-photo");
+    let (browser, browser_pem) = browser_key();
+    let (karaka_private, karaka_public) = service_key();
+    let (_, app_public) = service_key();
+    let indent = |pem: &str, by: usize| -> String {
+        pem.lines()
+            .map(|line| format!("{}{line}\n", " ".repeat(by)))
+            .collect()
+    };
+    let application = PhotoApplication::new(&karaka_public);
+    let app = application.address;
+    let (address, model) = serve(
+        ["A cat.", "Still a cat.", "It's gone."]
+            .map(|reply| streamed(&anthropic_text(reply)))
+            .to_vec(),
+    );
+    std::fs::write(
+        dir.join("plugins.yml"),
+        format!(
+            "- name: server-auth\n  config:\n    karakaId: local\n    signingKeyId: karaka-1\n    signingKeyCredential: KARAKA_SIGNING_KEY\n    applications:\n      - id: app\n        publicKeys:\n          - kid: app-1\n            publicKey: |\n{}\
+             - id: browser-auth\n  config:\n    applicationId: app\n    issuer: https://app.example\n    audience: karaka\n    maxTokenAgeSeconds: 1800\n    keys:\n      - id: browser-1\n        algorithm: ES256\n        publicKey: |\n{}\
+             - id: application-http\n  config:\n    path: /v1\n    handleQuestions: false\n\
+             - id: delegated-access\n  config:\n    applicationId: app\n    admissionUrl: http://{app}/admission\n    origins: [https://app.example]\n    chatAgentId: main\n\
+             - id: attachment-application\n  config:\n    applicationId: app\n    url: http://{app}/images\n    limits: {{ maxImageBytes: 1000 }}\n",
+            indent(&app_public, 14),
+            indent(&browser_pem, 10),
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("presets.yml"), "- id: main\n  name: Main agent\n").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_karaka"));
+    command
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in VARIABLES {
+        command.env_remove(name);
+    }
+    let nowhere = std::env::temp_dir().join(format!("karaka-cli-no-skills-{}", std::process::id()));
+    for name in ["DSH_HOME", "DSH_AGENTS_HOME", "DSH_BUNDLED_SKILL_DIR"] {
+        command.env(name, nowhere.join(name));
+    }
+    command
+        .env("ANTHROPIC_API_KEY", "test-key")
+        .env("ANTHROPIC_BASE_URL", format!("http://{address}"))
+        .env("KARAKA_PORT", "0")
+        .env("KARAKA_PLUGINS", dir.join("plugins.yml"))
+        .env("KARAKA_PRESETS", dir.join("presets.yml"))
+        .env("KARAKA_SESSIONS", dir.join("sessions"))
+        .env("KARAKA_SIGNING_KEY", karaka_private.replace('\n', "\\n"));
+    let mut child = spawn_running(&mut command);
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let origin = line
+        .trim()
+        .strip_prefix("karaka: listening on http://")
+        .unwrap_or_else(|| panic!("{line:?}"))
+        .to_owned();
+    let token = browser_token(&browser, "chat-1");
+    let prompt = |request: &str, content: Value| -> Vec<Value> {
+        let body = serde_json::json!({ "op": "prompt", "chatId": "chat-1", "after": -1,
+                                       "requestId": request, "content": content })
+        .to_string();
+        let mut socket = TcpStream::connect(&origin).unwrap();
+        socket
+            .write_all(
+                format!(
+                    "POST /karaka/browser/chat HTTP/1.1\r\nHost: x\r\nOrigin: https://app.example\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        let frames = ndjson_frames(&answer);
+        assert_eq!(
+            frames.last().unwrap(),
+            &serde_json::json!({ "type": "end", "reason": "turn" }),
+            "{frames:?}"
+        );
+        frames
+    };
+    let text = |text: &str| serde_json::json!({ "type": "text", "text": text });
+
+    let photo = serde_json::json!({ "type": "image", "attachmentId": "photo-1" });
+    prompt("r1", serde_json::json!([text("What is this?"), photo]));
+    prompt("r2", serde_json::json!([text("Are you sure?")]));
+    application
+        .gone
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    prompt("r3", serde_json::json!([text("And now?")]));
+
+    let sent: Vec<Value> = model
+        .join()
+        .unwrap()
+        .iter()
+        .map(|request| serde_json::from_str(body(request)).unwrap())
+        .collect();
+    // The whole conversation as each request has it, `shown` in the photo's
+    // place, and the cache marker on its last block.
+    let data = karaka_browser_auth::encode_standard(PHOTO);
+    let image = serde_json::json!({ "type": "image",
+        "source": { "type": "base64", "media_type": "image/png", "data": data } });
+    let context = sent[0]["messages"][1].clone();
+    assert!(
+        context.to_string().contains("Current runtime context."),
+        "{context}"
+    );
+    let conversation = |shown: &Value, turns: usize| -> Value {
+        let user = |content: Value| serde_json::json!({ "role": "user", "content": content });
+        let assistant =
+            |said: &str| serde_json::json!({ "role": "assistant", "content": [text(said)] });
+        let mut messages = vec![
+            user(serde_json::json!([text("What is this?"), shown])),
+            context.clone(),
+            assistant("A cat."),
+            user(serde_json::json!([text("Are you sure?")])),
+            assistant("Still a cat."),
+            user(serde_json::json!([text("And now?")])),
+        ];
+        messages.truncate(turns * 2);
+        // The runtime context has the first request's marker.
+        for message in &mut messages[1..] {
+            let block = message["content"][0].as_object_mut().unwrap();
+            block.remove("cache_control");
+        }
+        messages.last_mut().unwrap()["content"][0]["cache_control"] =
+            serde_json::json!({ "type": "ephemeral" });
+        Value::Array(messages)
+    };
+    assert_eq!(sent[0]["messages"], conversation(&image, 1));
+    assert_eq!(sent[1]["messages"], conversation(&image, 2));
+    assert_eq!(
+        sent[2]["messages"],
+        conversation(&text("[image no longer available]"), 3)
+    );
+    let lookup = serde_json::json!({ "method": "imageLookup", "body": {
+        "chatId": "chat-1", "ids": ["photo-1"],
+        "limits": { "maxBytes": 1000, "maxDimension": 8000 } } });
+    let read = serde_json::json!({ "method": "imageRead",
+        "body": { "chatId": "chat-1", "id": "photo-1" } });
+    assert_eq!(
+        *application.calls.lock().unwrap(),
+        [lookup, read.clone(), read.clone(), read]
+    );
+    // The log has the reference and no bytes.
+    let logged = stored_events(&dir.join("sessions"), "chat-1");
+    let message = logged
+        .iter()
+        .find(|event| event["type"] == "user/message")
+        .unwrap();
+    assert_eq!(
+        message["data"]["content"][1],
+        serde_json::json!({ "type": "image", "attachment": { "attachmentId": "photo-1",
+            "mediaType": "image/png", "bytes": PHOTO.len(), "width": 40, "height": 30 } })
+    );
+    assert!(!Value::Array(logged).to_string().contains(&data));
+
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = child.wait().unwrap();
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    assert!(status.success(), "{rest}");
+
+    // `ask` reads the same file, and mounts neither row, as it serves no
+    // browser.
+    let (address, model) = serve_once(streamed(ANTHROPIC_HELLO));
+    let output = karaka(
+        &["ask", "hi"],
+        &[
+            ("ANTHROPIC_API_KEY", "test-key".into()),
+            ("ANTHROPIC_BASE_URL", format!("http://{address}")),
+            (
+                "KARAKA_PLUGINS",
+                dir.join("plugins.yml").display().to_string(),
+            ),
+            ("KARAKA_SIGNING_KEY", karaka_private.replace('\n', "\\n")),
+        ],
+        "",
+    );
+    assert!(output.status.success(), "{}", self::text(&output.stderr));
+    model.join().unwrap();
+}
+
 // `serve`'s browser chat, answer and cancel: the model's question in a
 // browser-opened chat pauses its streams with the interaction, attach
 // shows it again, an answer settles it and streams the rest of the turn;

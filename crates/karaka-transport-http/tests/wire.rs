@@ -5,8 +5,8 @@
 use karaka_agent::ModelSelection;
 use karaka_session::{Entry, Passthrough, Seq, SessionEvent, Time};
 use karaka_transport_http::{
-    AddressRequest, AppError, ApplicationState, Content, ModelRequest, Prompt, Respond,
-    application_state, expose,
+    ATTACHMENT_INVALID, ATTACHMENT_UNAVAILABLE, AddressRequest, AppError, ApplicationState,
+    Content, ModelRequest, Prompt, Respond, application_state, expose, failure,
 };
 use serde_json::json;
 
@@ -25,7 +25,7 @@ fn each_internal_code_is_exposed_without_its_message() {
         ("BAD_REQUEST", 400, "BAD_REQUEST"),
         ("gateway/bad-request", 400, "BAD_REQUEST"),
         ("session/model-unavailable", 400, "BAD_REQUEST"),
-        ("session/attachment-invalid", 400, "BAD_REQUEST"),
+        ("session/attachment-unavailable", 503, "CHAT_UNAVAILABLE"),
         ("agent-preset/invalid", 400, "BAD_REQUEST"),
         ("unexpected", 500, "INTERNAL_ERROR"),
     ] {
@@ -38,6 +38,62 @@ fn each_internal_code_is_exposed_without_its_message() {
         expose(&AppError::internal("private")).code,
         "INTERNAL_ERROR"
     );
+}
+
+/// The one message written for the user, on both kinds of route.
+#[test]
+fn a_refused_image_says_why() {
+    let error = AppError::coded(ATTACHMENT_INVALID, "A message can have at most 20 images.");
+    let shown = expose(&error);
+    assert_eq!((shown.status, shown.code), (400, "BAD_REQUEST"));
+    assert_eq!(shown.message, "A message can have at most 20 images.");
+    assert_eq!(
+        failure(&error),
+        (
+            400,
+            json!({ "ok": false, "error": { "code": "session/attachment-invalid",
+                    "message": "A message can have at most 20 images.", "details": {} } })
+        )
+    );
+    // Why a lookup failed is the operator's to know.
+    let (status, body) = failure(&AppError::coded(ATTACHMENT_UNAVAILABLE, "private"));
+    assert_eq!(status, 503);
+    assert_eq!(body["error"]["code"], "session/attachment-unavailable");
+    assert!(!body.to_string().contains("private"));
+}
+
+#[test]
+fn an_image_part_names_the_applications_photo() {
+    let parse = |part: serde_json::Value| {
+        Prompt::parse(&json!({ "tenantId": "t", "userId": "u", "requestId": "r",
+                               "content": [part] }))
+        .map(|mut prompt| prompt.content.remove(0))
+    };
+    assert_eq!(
+        parse(json!({ "type": "image", "attachmentId": "p1" })),
+        Ok(Content::Image {
+            attachment_id: "p1".into()
+        })
+    );
+    // The SDK's inline image is read, to be refused with a reason.
+    for inline in [
+        json!({ "type": "image", "mediaType": "image/png", "data": "eA==" }),
+        json!({ "type": "image", "mediaType": "image/gif", "data": "eA==", "name": "a.gif" }),
+    ] {
+        assert_eq!(parse(inline), Ok(Content::InlineImage));
+    }
+    for bad in [
+        json!({ "type": "image" }),
+        json!({ "type": "image", "attachmentId": "" }),
+        json!({ "type": "image", "attachmentId": 7 }),
+        json!({ "type": "image", "attachmentId": null }),
+        json!({ "type": "image", "attachmentId": "p1", "name": "a.png" }),
+        json!({ "type": "image", "attachmentId": "p1", "mediaType": "image/png", "data": "eA==" }),
+        json!({ "type": "image", "mediaType": "image/png", "data": "" }),
+        json!({ "type": "image", "mediaType": "image/png", "data": "eA==", "name": "" }),
+    ] {
+        assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
 }
 
 #[test]

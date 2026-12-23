@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,14 +19,18 @@ use karaka_agent::{Agent, ModelSelection};
 use karaka_agent_default_model::AgentDefaultModelPlugin;
 use karaka_agent_loop::{AgentLoopPlugin, LoopConfig};
 use karaka_agent_presets::{AgentPresetsConfig, AgentPresetsPlugin, PresetDefinition};
+use karaka_attachment::{
+    AttachmentError, AttachmentFuture, Attachments, ImageBytes, ImageLimits, ImageMediaType,
+    ImageRef, InMemoryAttachments,
+};
 use karaka_browser_auth::{
     Algorithm, BrowserAuthConfig, BrowserAuthPlugin, KeyConfig, encode_standard, encode_url,
 };
 use karaka_identity::{ApplicationId, KarakaIdentityPlugin};
-use karaka_kernel::Runtime;
+use karaka_kernel::{DynPlugin, Runtime};
 use karaka_model::{
-    Block, ErrorKind, Event, EventStream, FinishReason, Model, ModelError, ModelRegistry,
-    ModelsPlugin, Request, Usage, stream_of,
+    Block, ErrorKind, Event, EventStream, FinishReason, Model, ModelError, ModelInfo,
+    ModelInfoError, ModelRegistry, ModelsPlugin, Request, Usage, stream_of,
 };
 use karaka_server_auth::{AuthFuture, AuthenticatedApplication, ServerAuth, ServerAuthPlugin};
 use karaka_session::{SessionId, SessionsPlugin};
@@ -45,6 +50,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::sync::oneshot;
 
 /// The credential the application server sends.
 pub const CREDENTIAL: &str = "Bearer chat-secret";
@@ -76,7 +82,12 @@ impl ServerAuth for Fixed {
 pub struct Scripted {
     pub replies: Mutex<VecDeque<String>>,
     pub requests: Mutex<Vec<Request>>,
+    /// The next call answers only once this is sent to, or dropped.
+    pub hold: Mutex<Option<oneshot::Receiver<()>>>,
 }
+
+/// The one model of [`Scripted`]'s that reads images.
+pub const SEES: &str = "sees";
 
 impl Model for Scripted {
     fn provider(&self) -> &str {
@@ -93,17 +104,37 @@ impl Model for Scripted {
                 .collect(),
             None => vec![Err(ModelError::new(ErrorKind::InvalidRequest, "exhausted"))],
         };
-        Box::pin(Playback(events.into()))
+        Box::pin(Playback {
+            events: events.into(),
+            hold: self.hold.lock().unwrap().take(),
+        })
+    }
+
+    fn model_info(&self, model: &str) -> Result<ModelInfo, ModelInfoError> {
+        Ok(ModelInfo {
+            reads_images: model == SEES,
+            ..ModelInfo::default()
+        })
     }
 }
 
-struct Playback(VecDeque<Result<Event, ModelError>>);
+struct Playback {
+    events: VecDeque<Result<Event, ModelError>>,
+    hold: Option<oneshot::Receiver<()>>,
+}
 
 impl Stream for Playback {
     type Item = Result<Event, ModelError>;
 
-    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Poll::Ready(self.get_mut().0.pop_front())
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if let Some(hold) = &mut this.hold {
+            if Pin::new(hold).poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            this.hold = None;
+        }
+        Poll::Ready(this.events.pop_front())
     }
 }
 
@@ -134,7 +165,10 @@ pub struct Options {
     pub root: PathBuf,
     pub config: TransportConfig,
     pub default_provider: &'static str,
+    pub default_model: &'static str,
     pub ready: bool,
+    /// Mounted after the rest.
+    pub plugins: Vec<Box<dyn DynPlugin>>,
 }
 
 impl Default for Options {
@@ -147,7 +181,9 @@ impl Default for Options {
                 ..TransportConfig::default()
             },
             default_provider: "mock",
+            default_model: "chat",
             ready: true,
+            plugins: Vec::new(),
         }
     }
 }
@@ -234,7 +270,7 @@ pub async fn start(options: Options) -> Server {
             ..PresetDefinition::new("main", Vec::new())
         })
         .preset(PresetDefinition::new("plain", Vec::new()));
-    let runtime = Runtime::start(vec![
+    let mut plugins: Vec<Box<dyn DynPlugin>> = vec![
         Box::new(SessionsPlugin),
         Box::new(SessionProjectionsPlugin),
         Box::new(JsonlPlugin::new(JsonlConfig::new(options.root.clone()))),
@@ -266,7 +302,7 @@ pub async fn start(options: Options) -> Server {
         Box::new(SessionQueryPlugin::with_persistence()),
         Box::new(AgentDefaultModelPlugin::new(ModelSelection {
             provider: options.default_provider.into(),
-            model: "chat".into(),
+            model: options.default_model.into(),
             reasoning_effort: None,
         })),
         Box::new(
@@ -279,9 +315,9 @@ pub async fn start(options: Options) -> Server {
             )
             .unwrap(),
         ),
-    ])
-    .await
-    .unwrap();
+    ];
+    plugins.extend(options.plugins);
+    let runtime = Runtime::start(plugins).await.unwrap();
     let model = Arc::new(Scripted::default());
     runtime
         .get::<ModelRegistry>()
@@ -297,6 +333,74 @@ pub async fn start(options: Options) -> Server {
         model,
         root: options.root,
         signer,
+    }
+}
+
+/// The application's photos, for the chats of one test: how many lookups
+/// were made, and how the next one goes.
+#[derive(Default)]
+pub struct Photos {
+    pub stored: InMemoryAttachments,
+    pub lookups: AtomicU64,
+    /// Every lookup fails with it.
+    pub failure: Mutex<Option<AttachmentError>>,
+    /// The next lookup says it began, then waits for its answer.
+    pub hold: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+}
+
+impl Photos {
+    /// A small photo of `chat`'s for each of `ids`, `bytes` long.
+    pub fn new(limits: ImageLimits, chat: &str, ids: &[(&str, u64)]) -> Arc<Self> {
+        let photos = Self {
+            stored: InMemoryAttachments::new().with_limits(limits),
+            ..Self::default()
+        };
+        for (id, bytes) in ids {
+            photos.add(chat, ImageRef::new(*id, ImageMediaType::Png, *bytes, 4, 3));
+        }
+        Arc::new(photos)
+    }
+
+    pub fn add(&self, chat: &str, image: ImageRef) {
+        self.stored.insert(chat, image, vec![1]);
+    }
+
+    pub fn lookups(&self) -> u64 {
+        self.lookups.load(Ordering::Relaxed)
+    }
+}
+
+impl Attachments for Photos {
+    fn limits(&self) -> ImageLimits {
+        self.stored.limits()
+    }
+
+    fn lookup<'a>(
+        &'a self,
+        session_id: &'a str,
+        ids: &'a [String],
+    ) -> AttachmentFuture<'a, Vec<ImageRef>> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            let hold = self.hold.lock().unwrap().take();
+            if let Some((began, answer)) = hold {
+                let _ = began.send(());
+                let _ = answer.await;
+            }
+            let failure = self.failure.lock().unwrap().clone();
+            match failure {
+                Some(failure) => Err(failure),
+                None => self.stored.lookup(session_id, ids).await,
+            }
+        })
+    }
+
+    fn read<'a>(
+        &'a self,
+        session_id: &'a str,
+        image: &'a ImageRef,
+    ) -> AttachmentFuture<'a, ImageBytes> {
+        self.stored.read(session_id, image)
     }
 }
 

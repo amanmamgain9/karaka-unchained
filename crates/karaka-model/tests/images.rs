@@ -12,9 +12,9 @@ use karaka_attachment::{
     ImageMediaType, ImageRef, InMemoryAttachments,
 };
 use karaka_model::{
-    Backoff, Block, ErrorKind, Event, EventStream, FinishReason, IMAGE_UNAVAILABLE, Image, Message,
-    Model, ModelError, ModelInfo, ModelInfoError, ModelRegistry, RegistryError, Request,
-    RetryPolicy, Role, UNKNOWN_MODEL, Usage, complete, stream_of,
+    Backoff, Block, ErrorKind, Event, EventStream, FinishReason, IMAGE_UNAVAILABLE,
+    IMAGE_UNREADABLE, Image, Message, Model, ModelError, ModelInfo, ModelInfoError, ModelRegistry,
+    RegistryError, Request, RetryPolicy, Role, UNKNOWN_MODEL, Usage, complete, stream_of,
 };
 use tokio::sync::Semaphore;
 
@@ -401,26 +401,38 @@ async fn with_nothing_to_read_from_every_photo_is_gone() {
 }
 
 #[tokio::test]
-async fn a_temporary_failure_is_retryable_and_any_other_isnt() {
-    let content = || vec![image("a"), image("b")];
+async fn a_temporary_failure_ends_the_call_and_can_be_retried() {
     let error = failure(
         Gated::failing("b", AttachmentErrorKind::Unavailable),
-        content(),
+        vec![image("a"), image("b")],
     )
     .await;
     assert_eq!(error.kind, ErrorKind::Network);
     assert!(error.kind.is_retryable());
     assert_eq!(error.message, "couldn't read image \"b\": the app said no");
+}
 
+// The chat carries every photo it ever had, so one that can't be read must
+// not end each turn from then on.
+#[tokio::test]
+async fn a_photo_that_cant_be_read_becomes_a_note_and_the_call_goes_on() {
     for kind in [
         AttachmentErrorKind::ReadFailed,
         AttachmentErrorKind::Corrupt,
         AttachmentErrorKind::InvalidRef,
     ] {
-        let error = failure(Gated::failing("a", kind), content()).await;
-        assert_eq!(error.kind, ErrorKind::InvalidRequest, "{kind:?}");
-        assert!(!error.kind.is_retryable());
-        assert_eq!(error.message, "couldn't read image \"a\": the app said no");
+        let store = Gated::failing("b", kind);
+        let content = sent(
+            Some(Arc::new(store)),
+            "sees",
+            vec![image("a"), image("b"), text("which?")],
+        )
+        .await;
+        assert_eq!(
+            content,
+            [read_image("a"), text(IMAGE_UNREADABLE), text("which?")],
+            "{kind:?}"
+        );
     }
 }
 

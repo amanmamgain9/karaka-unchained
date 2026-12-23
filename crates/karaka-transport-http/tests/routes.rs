@@ -7,8 +7,8 @@
 //! wire as Play This Life's app reads it. Not ported:
 //! - the browser cases (`browser*.ts`, step 4) and the approval cases,
 //!   which reach only browsers;
-//! - the cases of Karaka's attachment store (none here, so an image is
-//!   always refused);
+//! - the cases of Karaka's attachment store, which saves inline images. A
+//!   prompt names the application's instead (`images.rs`);
 //! - disposal: the kernel unloads nothing, and `serve` closes the server;
 //! - the fixtures' mocked failures (a follow ending before its snapshot, a
 //!   listing that hangs until its client leaves), which a real controller
@@ -391,7 +391,13 @@ async fn cancel_and_model_selection_answer_as_karaka_does() {
             &with(json!({ "requestId": "image", "content": image })),
         )
         .await;
-    assert_eq!(refused.status, 400);
+    assert_eq!(
+        (refused.status, refused.body.as_str()),
+        (
+            400,
+            r#"{"code":"BAD_REQUEST","message":"Image attachments are unavailable"}"#
+        )
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

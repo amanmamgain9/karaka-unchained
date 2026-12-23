@@ -16,8 +16,12 @@
 //!   own files. Here a user can delete one in the application, and the chat
 //!   has to keep working.
 //!
-//! Any other failure ends the call. A temporary one has a retryable kind, so
-//! the retry plugin tries the step again, photos and all.
+//! - [`IMAGE_UNREADABLE`], when it can't be read and trying again won't help,
+//!   such as when the application refuses it. Every request repeats the whole
+//!   chat, so failing on it would end every later turn too.
+//!
+//! A temporary failure ends the call with a retryable kind, so the retry
+//! plugin tries the step again, photos and all.
 //!
 //! The bytes live as long as the request. The next step of the same turn
 //! reads them again (open ends).
@@ -35,6 +39,9 @@ use crate::{
 
 /// What a model reads in place of a photo that is gone.
 pub const IMAGE_UNAVAILABLE: &str = "[image no longer available]";
+
+/// What a model reads in place of a photo that can't be read, now or later.
+pub const IMAGE_UNREADABLE: &str = "[image could not be loaded]";
 
 /// What a model that reads only text is told in place of a photo.
 const TEXT_ONLY: &str = "[image omitted because this model accepts text only]";
@@ -102,6 +109,12 @@ fn images(request: &Request) -> impl Iterator<Item = &ImageRef> {
         })
 }
 
+/// How reading a photo that isn't gone ended.
+enum Photo {
+    Read(Arc<ImageBytes>),
+    Unreadable,
+}
+
 /// `request` with every image's bytes read, or text in its place.
 async fn prepare(
     model: &dyn Model,
@@ -125,19 +138,20 @@ async fn prepare(
             continue;
         };
         match photos.get(&image.reference.attachment_id) {
-            Some(bytes) => image.bytes = Some(Arc::clone(bytes)),
+            Some(Photo::Read(bytes)) => image.bytes = Some(Arc::clone(bytes)),
+            Some(Photo::Unreadable) => *block = Block::Text(IMAGE_UNREADABLE.into()),
             None => *block = Block::Text(missing.into()),
         }
     }
     Ok(request)
 }
 
-/// The bytes of each photo in `request`, by id, each read once. A photo that
-/// is gone isn't in the map.
+/// Each photo in `request`, by id, each read once. One that is gone isn't in
+/// the map.
 async fn read_all(
     attachments: &dyn Attachments,
     request: &Request,
-) -> Result<HashMap<String, Arc<ImageBytes>>, ModelError> {
+) -> Result<HashMap<String, Photo>, ModelError> {
     // Whose photos these are is the application's to check, by the chat.
     let session_id = request.session_id.as_deref().ok_or_else(|| {
         ModelError::new(
@@ -159,24 +173,20 @@ async fn read_all(
         .await
 }
 
-/// One photo's id and bytes, or `None` when it is gone.
+/// One photo with its id, or `None` when it is gone.
 async fn read(
     attachments: &dyn Attachments,
     session_id: &str,
     image: &ImageRef,
-) -> Result<Option<(String, Arc<ImageBytes>)>, ModelError> {
+) -> Result<Option<(String, Photo)>, ModelError> {
     let id = &image.attachment_id;
     match attachments.read(session_id, image).await {
-        Ok(bytes) => Ok(Some((id.clone(), Arc::new(bytes)))),
+        Ok(bytes) => Ok(Some((id.clone(), Photo::Read(Arc::new(bytes))))),
         Err(error) if error.is_gone() => Ok(None),
-        Err(error) => {
-            let kind = if error.is_temporary() {
-                ErrorKind::Network
-            } else {
-                ErrorKind::InvalidRequest
-            };
-            let message = format!("couldn't read image \"{id}\": {error}");
-            Err(ModelError::new(kind, message))
-        }
+        Err(error) if error.is_temporary() => Err(ModelError::new(
+            ErrorKind::Network,
+            format!("couldn't read image \"{id}\": {error}"),
+        )),
+        Err(_) => Ok(Some((id.clone(), Photo::Unreadable))),
     }
 }

@@ -18,8 +18,8 @@ use karaka_browser_auth::BrowserCaller;
 use karaka_identity::{ApplicationOwner, KarakaIdentity, Reservation, same_owner};
 use karaka_model::ModelRegistry;
 use karaka_session::{
-    CancelCause, ContentBlock, Entry, Passthrough, Session, SessionEvent, SessionHeader, SessionId,
-    SessionStore, UserMessage, UserRole, UserSource,
+    CancelCause, Entry, Passthrough, Session, SessionEvent, SessionHeader, SessionId, SessionStore,
+    UserMessage, UserRole, UserSource,
 };
 use karaka_session_persistence::DurableSessions;
 use karaka_session_query::SessionQuery;
@@ -160,6 +160,17 @@ impl ApplicationChats {
             handles: Mutex::default(),
             browser_presets: Mutex::default(),
         })
+    }
+
+    pub(crate) fn models(&self) -> &ModelRegistry {
+        &self.ports.models
+    }
+
+    /// Where the agent's next request goes.
+    pub(crate) fn selection(&self, agent: &Arc<dyn Agent>) -> ModelSelection {
+        agent
+            .model_selection()
+            .unwrap_or_else(|| self.ports.default_model.current_selection())
     }
 
     /// Runs `operation` under chat `id`'s lock. (Karaka: `run`.)
@@ -440,13 +451,13 @@ impl ApplicationChats {
     }
 
     /// Admits a prompt once per request id, acknowledged once durable.
-    /// (Karaka: `prompt`.)
+    /// (Karaka: `prompt`.) The chat's lock is held throughout, an image
+    /// lookup included.
     ///
     /// # Errors
     ///
     /// The selected provider has no model (`session/model-unavailable`), or
-    /// the prompt has an image, which Karaka can't store yet
-    /// (`session/attachment-invalid`).
+    /// what [`admit_content`](Self::admit_content) refuses.
     pub async fn prompt(
         &self,
         address: &Address,
@@ -461,31 +472,14 @@ impl ApplicationChats {
                 .iter()
                 .any(|id| id == request_id);
             if !duplicate {
-                let selection = agent
-                    .model_selection()
-                    .unwrap_or_else(|| self.ports.default_model.current_selection());
+                let selection = self.selection(&agent);
                 if !list_providers(&self.ports.models).contains(&selection.provider) {
                     return Err(AppError::coded(
                         "session/model-unavailable",
                         "Selected model provider is unavailable",
                     ));
                 }
-                if content
-                    .iter()
-                    .any(|part| matches!(part, Content::Image { .. }))
-                {
-                    return Err(AppError::coded(
-                        "session/attachment-invalid",
-                        "Image attachments are unavailable",
-                    ));
-                }
-                let content = content
-                    .iter()
-                    .filter_map(|part| match part {
-                        Content::Text(text) => Some(ContentBlock::text(text.clone())),
-                        Content::Image { .. } => None,
-                    })
-                    .collect();
+                let content = self.admit_content(&agent, &session, content).await?;
                 let message = UserMessage {
                     id: random_uuid(),
                     role: UserRole::User,

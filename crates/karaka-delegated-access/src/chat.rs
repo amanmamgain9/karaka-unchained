@@ -24,7 +24,7 @@ use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderMap, HeaderValue};
 use karaka_browser_auth::BrowserCaller;
 use karaka_identity::ApplicationOwner;
 use karaka_session::{
-    CancelCause, ContentBlock, Entry, SessionId, UserMessage, UserRole, UserSource, random_uuid,
+    CancelCause, Entry, SessionId, UserMessage, UserRole, UserSource, random_uuid,
 };
 use karaka_transport_http::{Address, Content, Live, Prompt, Subscription, application_state};
 use karaka_user_approval::{ApprovalAnswerer, ApprovalFuture, ApprovalNext, ApprovalRequest};
@@ -493,7 +493,8 @@ impl Routes {
 
     /// A prompt sent while a turn runs joins that turn at its next step:
     /// whether it was a duplicate, or `None` when no turn is open, so the
-    /// prompt starts one as usual. (Play This Life: `steer`.)
+    /// prompt starts one as usual. Its images are admitted as a prompt's
+    /// are, under the same chat lock. (Play This Life: `steer`.)
     async fn steer(
         &self,
         chat_id: &SessionId,
@@ -534,16 +535,16 @@ impl Routes {
                     .iter()
                     .any(|id| id == request_id);
                 if !duplicate {
+                    let content = self.chats.admit_content(&live, &session, content).await?;
+                    // The turn may have ended while images were looked up.
+                    let has_image = content.iter().any(|b| b.type_name() == Some("image"));
+                    if has_image && !open_turn(&session.events()) {
+                        return Ok(None);
+                    }
                     let message = UserMessage {
                         id: random_uuid(),
                         role: UserRole::User,
-                        content: content
-                            .iter()
-                            .filter_map(|part| match part {
-                                Content::Text(text) => Some(ContentBlock::text(text.clone())),
-                                Content::Image { .. } => None,
-                            })
-                            .collect(),
+                        content,
                         source: UserSource::prompt(request_id),
                         extra: Default::default(),
                     };

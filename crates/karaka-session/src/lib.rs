@@ -19,6 +19,7 @@
 //! - `surface.rs`: which events the model sees, in what order.
 //! - `derive.rs`: the history, and which system messages become the prompt.
 //! - `convert.rs`: between v4's messages and `karaka-model`'s.
+//! - `images.rs`: the photos the next requests carry.
 //! - `repair.rs`: the events that close a turn a crash left open.
 //! - `stream.rs`: the compact `stream` records a model call's settlement
 //!   embeds.
@@ -48,6 +49,7 @@ mod data;
 mod derive;
 mod event;
 mod header;
+mod images;
 mod json;
 mod log;
 mod message;

@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-11-30, after the SDK's service tokens.
+Last updated 2026-12-24, after images, step B.
 
 ## Needs you
 
@@ -188,6 +188,12 @@ Last updated 2026-11-30, after the SDK's service tokens.
 
 ### Tests
 
+- **Two tests fail now and then on a busy machine,** a few times in a
+  hundred, and did before images: karaka-cli's
+  `the_browser_chat_answers_questions_and_cancels`, where an attach may
+  also see the `tool/call` logged as the stream paused, and
+  karaka-fs-local's `a_dropped_write_leaves_no_staging`, which looks for
+  the staging file before the dropped write has removed it.
 - **`serve_listens_until_sigterm` failed once.** In one full workspace
   run during model capacity it failed at the SIGTERM shutdown's checks
   (`karaka/tests/cli.rs`, the child's status or its last stderr line);
@@ -449,28 +455,28 @@ Last updated 2026-11-30, after the SDK's service tokens.
   snapshot carries dsh's in-memory `SessionHeader`, written here in the
   stored header's key order (`version`, `id`, `createdAt`, …), which dsh's
   in-memory object is assumed to share. (HTTP ingress, step 4)
-- **Images in application prompts.** Everything after the prompt is done:
-  the attachment seam, the image block in the log, each model saying
-  whether it reads images, reading a photo right before a model call, and
-  all three request formats. A prompt with an image part is still refused
-  (`Image attachments are unavailable`, 400), and nothing sets where
-  photos are read from, so an image in a log reads as `[image no longer
-  available]`. Step B still needs:
-  - a prompt part that names the application's image by id;
-  - looking the ids up and checking `ImageLimits` before the message is
-    logged, for a message and for the whole chat, and the model's
-    `reads_images`;
-  - the `Attachments` implementation that asks the application, and its
-    row.
-  (HTTP ingress, step 3; Images, step A)
+- **The SDK's inline images are refused.** `@karaka-ai/sdk`'s image part
+  (`mediaType`, `data`) parses, and is refused with a message asking for an
+  `attachmentId`. The SDK needs the new part, and its application side the
+  two image calls. (Images, step B)
 - **Old images aren't offloaded.** `ImageLimits` caps a chat at 20 images
   and 15 MiB, where dsh takes old images out as the chat grows
-  (`compaction-image-offload`), so a chat at the cap can take no more
-  photos. Karaka reads an `image/offload` mark but never writes one.
-  (Images, step A)
+  (`compaction-image-offload`), so a chat at the cap takes no more photos
+  until a compaction condenses the messages holding them. A photo deleted
+  in the application still counts. Karaka reads an `image/offload` mark
+  but never writes one. (Images, steps A and B)
 - **Photos are read again for every step.** Nothing keeps the bytes
   between the model calls of one turn, so a turn with five tool rounds
   reads each photo six times. (Images, step A)
+- **A turn that outlives its grant loses its photos.** A grant lasts 15
+  minutes at most, so in a turn that waits longer for an answer or an
+  approval, the model reads `[image could not be loaded]` for them until
+  the next message. (Images, step B)
+- **A slow image lookup holds the chat's lock,** for `timeoutMs` at most,
+  so a Stop sent meanwhile waits for it. (Images, step B)
+- **The chat API has no grants.** A prompt from an application's server
+  over `/v1` brings none, so its images can be used only while a browser
+  prompt's grant for the same chat is good. (Images, step B)
 - **Model selection doesn't check efforts per model.** `selectModel`'s
   `resolveCallConfig` checks the route, the exact model, and that the
   effort is one Karaka sends. dsh also rejects an effort that model
@@ -718,7 +724,8 @@ From Play This Life's plugin list:
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,
   `application-http`, `browser-auth`, `application-run-policy`,
-  `assessment-events`, `session-postgres`, `compaction-basic`,
+  `assessment-events`, `attachment-application`, `session-postgres`,
+  `compaction-basic`,
   `tool-result-pruner`, `deepseek-llm-api-extensions`,
   `session-log-deepseek`, `session-query-sqlite` and `tool-todo`. Play This
   Life's own file can't be read as it is: it names its plugins by path

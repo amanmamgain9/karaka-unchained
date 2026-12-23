@@ -4,7 +4,7 @@
 
 use http::StatusCode;
 use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderMap, HeaderValue};
-use karaka_transport_http::AppError;
+use karaka_transport_http::{ATTACHMENT_INVALID, AppError};
 use karaka_webserver::{Response, body};
 use serde_json::json;
 
@@ -90,11 +90,14 @@ impl Failure {
 }
 
 /// An operation's failure carries its code but no status, as Karaka's
-/// errors do, so the browser sees 503 with that code.
+/// errors do, so the browser sees 503 with that code. An image that can't
+/// be used is the exception, a 400 whose message the user reads. (Karaka's
+/// own.)
 impl From<AppError> for Failure {
     fn from(error: AppError) -> Self {
+        let refused_image = error.code.as_deref() == Some(ATTACHMENT_INVALID);
         Self {
-            status: None,
+            status: refused_image.then_some(400),
             code: error.code,
             message: error.message,
         }
@@ -147,6 +150,17 @@ mod tests {
                 503,
                 "assistant_unavailable".into(),
                 "The assistant is temporarily unavailable.".into()
+            )
+        );
+        assert_eq!(
+            exposed(Failure::from(AppError::coded(
+                ATTACHMENT_INVALID,
+                "A message can have at most 20 images."
+            ))),
+            (
+                400,
+                "session/attachment-invalid".into(),
+                "A message can have at most 20 images.".into()
             )
         );
         let mut coded = Failure::new("No.", 403);

@@ -45,7 +45,7 @@ pub struct ToolAccess {
 }
 
 /// (Play This Life: `worker`, `/^(assessment|memory):/`.)
-fn worker(owner: &ApplicationOwner) -> bool {
+pub(crate) fn worker(owner: &ApplicationOwner) -> bool {
     let user = owner.user_id.as_str();
     user.starts_with("assessment:") || user.starts_with("memory:")
 }

@@ -196,3 +196,30 @@ async fn photos_in_memory_belong_to_one_chat() {
             .is_gone()
     );
 }
+
+#[test]
+fn an_images_type_is_read_from_its_signature() {
+    let detect = ImageMediaType::detect;
+    let webp = b"RIFF\x04\0\0\0WEBPVP8 ";
+    for (data, kind) in [
+        (&b"\x89PNG\r\n\x1a\n\0"[..], ImageMediaType::Png),
+        (&b"\xff\xd8\xff\xe0"[..], ImageMediaType::Jpeg),
+        (&webp[..], ImageMediaType::Webp),
+        (&b"GIF87a."[..], ImageMediaType::Gif),
+        (&b"GIF89a."[..], ImageMediaType::Gif),
+    ] {
+        assert_eq!(detect(data), Some(kind));
+        // Cut short, it says nothing.
+        assert_eq!(detect(&data[..2]), None);
+    }
+    for other in [
+        &b""[..],
+        b"<svg xmlns=",
+        b"RIFF\x04\0\0\0WAVEfmt ",
+        b"GIF88a",
+        b"BM\0\0",
+        b"{\"error\":\"gone\"}",
+    ] {
+        assert_eq!(detect(other), None);
+    }
+}

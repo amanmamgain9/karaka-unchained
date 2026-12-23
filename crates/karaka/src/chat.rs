@@ -19,6 +19,7 @@ use karaka_agent_loop::{AgentLoopPlugin, LoopConfig};
 use karaka_agent_presets::AgentPresets;
 use karaka_application_run_policy::RunPolicyPlugin;
 use karaka_assessment_events::AssessmentEventsPlugin;
+use karaka_attachment_application::AttachmentApplicationPlugin;
 use karaka_browser_auth::BrowserAuthPlugin;
 use karaka_compaction::CompactionHooksPlugin;
 use karaka_compaction_basic::{CompactionBasicPlugin, Level as CompactionLevel};
@@ -491,6 +492,14 @@ pub fn loop_plugins(
             plugins.push(Box::new(
                 DelegatedAccessPlugin::new(config)
                     .tool_servers(delegated_servers)
+                    .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
+            ));
+        }
+        // The photos of its chats, under those grants. `ask` and `chat`
+        // have no grant, so there an image reads as no longer available.
+        if let Some(config) = global.attachments {
+            plugins.push(Box::new(
+                AttachmentApplicationPlugin::new(config)
                     .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
             ));
         }

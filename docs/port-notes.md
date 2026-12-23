@@ -9457,7 +9457,11 @@ implementation that asks the application, and its row.
   be read gives the same note.
 - **A temporary failure is retried.** dsh reads its own disk and has no
   such failure. Karaka's `Unavailable` becomes a `TRANSPORT` failure,
-  which the retry plugin retries; any other failure ends the turn.
+  which the retry plugin retries.
+- **A photo that can't be read is a note too.** For any other failure, such
+  as the application refusing the photo, the model reads `[image could not
+  be loaded]` and the reason goes to the log. Each request repeats the
+  whole chat, so failing on one photo would end every later turn.
 - **The registry reads the photos, not each adapter.** `ModelRegistry::get`
   gives back each model wrapped in one that reads a request's photos first,
   4 at a time and each id once. The agent loop and compaction didn't
@@ -9512,3 +9516,99 @@ implementation that asks the application, and its row.
 - Changed: `blocks_a_model_cannot_read_are_left_out_of_the_history` uses a
   file block, since images are no longer left out, and the registry's
   tests tell models apart by provider name, since `get` wraps each one.
+
+### Step B: the prompt, and the application's photos
+
+From the prompt admission of dsh v0.2.1-rc.2
+(`packages/api/session-controller/src/commands.ts:313-362`). The
+application's two calls are Karaka's own; `service-tokens.md`, "Images", is
+their contract.
+
+**What was built**
+
+- **The prompt part** (`karaka-transport-http`, `wire.rs`):
+  `{ "type": "image", "attachmentId" }`, strict.
+- **One admission** (`prompt.rs`, `ApplicationChats::admit_content`), used
+  by `prompt` and by the browser chat's `steer`, which dropped images
+  silently. A repeated request id is answered first. Then, only for a
+  message with images, in this order: nothing to read photos with; an
+  inline image; a model that reads only text, in dsh's words; too many in
+  the message; the lookup; each reference and its size; the chat's limits.
+  Every refusal is `session/attachment-invalid` and logs nothing.
+- **What a chat holds** (`karaka-session`, `SessionLog::images`): the
+  photos in the history the model sees, so none a compaction replaced or an
+  offload marked, and those in messages still on their way there, queued in
+  the inbox or taken by a step that hasn't logged them. A compaction can
+  run between those two, for as long as a model call.
+- **The chat's authority** (`karaka-server-auth`'s `ChatAuthority`, provided
+  by `karaka-delegated-access`): the newest live grant of the chat's owner,
+  whichever message it was for. The open turn's own request can't be used:
+  compaction reads photos as a turn starts, before its message is logged.
+  None for a worker's chat, an unowned one, or after a restart until the
+  next prompt.
+- **`karaka-attachment-application`**: `Attachments` over the application's
+  endpoint, given to the registry with `set_attachments`. A fresh `tools`
+  token per call, no redirects, 5 s to connect and 15 s for the whole call,
+  and bodies given up on as soon as they pass their limit. Its errors name
+  no token, grant or URL.
+- **The binary**: an `attachment-application` row, never mounted without
+  one, and only under `serve`, as `delegated-access` is. It is refused at
+  load without that application's delegated-access row and `publicKeys`.
+
+**The limits and the lock.** `prompt` and `steer` each run under the chat's
+lock (`KarakaIdentity::with_chat_lock`), and hold it from before the
+duplicate check until the message is queued, the lookup included. So a
+second prompt counts the first one's images. dsh serializes image admission
+per agent the same way (`serializeImageAdmission`).
+
+**Departures, with reasons**
+
+- **A refused image says why.** Karaka's `exposeError` answers every bad
+  request with `Invalid request`. The user has to know which limit an image
+  passed, so `session/attachment-invalid` alone shows its message: with
+  `BAD_REQUEST` on the chat API, whose codes the SDK fixes, and with its own
+  code and a 400 on the browser routes, where delegated access gave a 503
+  and `The assistant is temporarily unavailable.`
+- **A failed lookup isn't the user's fault.** dsh gives every attachment
+  error the one code. Here a temporary failure is
+  `session/attachment-unavailable`, a 503, and a wrong or refused answer is
+  a server error, logged and not explained.
+- **A model with no facts reads only text.** dsh refuses only when
+  `inputModalities` is known. Step A made not knowing a no, so the prompt is
+  refused rather than the image dropped later.
+- **An inline image is refused by name.** The SDK's old part still parses,
+  since `Invalid request` wouldn't say what to send instead.
+- **A steer checks its turn twice.** The turn may end during the lookup. The
+  prompt then starts a turn of its own, which looks its images up again.
+- **The reference is trimmed.** Fields the contract doesn't name are dropped,
+  so nothing an application adds, such as a signed URL, is kept in a log
+  that browsers read.
+- **The bytes say what they are.** The type sent to the provider is read
+  from the photo's signature, not from the reference: a provider refuses an
+  image that isn't what it is told. dsh decodes the whole image.
+
+**What surprised me**
+
+- **A claimed message is in neither place.** A step takes its input out of
+  the inbox, then runs the pre-step hooks, compaction among them, then logs
+  it. Counting the history and the inbox alone would have let a second
+  prompt past the limit in that window.
+
+**Tests**, 32 new
+
+- `karaka-attachment-application`, 11: both calls as the application checks
+  them, every status, redirects, broken and silent connections, bodies over
+  the limit with and without a length, wrong lookups, each signature, no
+  request without a grant, and no secret in any error; and the row's config.
+- `karaka-transport-http`, 11: `tests/images.rs` has the logged blocks, the
+  order of the refusals, each limit, a chat's limit across a compaction, two
+  prompts at once, and text prompts looking nothing up; and the wire.
+- `karaka-delegated-access`, 5: steering with an image, refused, repeated,
+  and with its turn over; and the grant choice. They run on
+  `karaka-transport-http`'s test runtime.
+- `karaka-session`, 2, and `karaka-attachment`, 1.
+- The binary, 2: the row, and
+  `the_browser_chat_sends_the_applications_photo`, end to end.
+- Changed: `each_internal_code_is_exposed_without_its_message` leaves out
+  `session/attachment-invalid`, the one code whose message is now shown, and
+  `mistakes_are_said_with_where_they_are` lists the new row.

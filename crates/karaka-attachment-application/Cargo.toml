@@ -1,0 +1,28 @@
+[package]
+name = "karaka-attachment-application"
+description = "The photos of a chat, looked up and read from the application that stores them, under the chat's grant"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The port this implements.
+karaka-attachment.workspace = true
+karaka-kernel.workspace = true
+# The registry whose models read photos through it.
+karaka-model.workspace = true
+# The `tools` token each call carries, and the chat's grant in it.
+karaka-server-auth.workspace = true
+# The HTTP client the providers already use, and its URL type.
+reqwest.workspace = true
+# The lookup's answer, and the row's config.
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# Fresh test keys, and the application's side of the tokens.
+karaka-jws.workspace = true
+# A fake application on localhost.
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util", "time"] }

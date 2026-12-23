@@ -198,3 +198,75 @@ fn a_stored_assistant_image_isnt_dropped() {
         [text("here"), image("a")]
     );
 }
+
+/// One change to the agent's next-turn queue.
+fn splice(seq: u64, removed: u64, inserted: &[(&str, &str)], outcome: Option<&str>) -> Value {
+    let inserted: Vec<Value> = inserted
+        .iter()
+        .map(|(id, photo)| {
+            json!({ "id": id, "role": "user", "content": [image_json(photo)],
+                    "source": { "kind": "user" } })
+        })
+        .collect();
+    let mut data = json!({ "target": "next-turn", "start": 0, "inserted": inserted });
+    if removed > 0 {
+        data["removedCount"] = json!(removed);
+    }
+    if let Some(outcome) = outcome {
+        data["outcome"] = json!(outcome);
+    }
+    json!({ "type": "agent/inbox/spliced", "seq": seq, "time": 1, "data": data })
+}
+
+fn photos(rows: &[Value]) -> Vec<String> {
+    log(rows)
+        .images()
+        .into_iter()
+        .map(|image| image.attachment_id)
+        .collect()
+}
+
+#[test]
+fn a_chats_images_are_those_its_next_request_carries() {
+    let offloaded = with(image_json("b"), "offloaded", json!(true));
+    let mut rows = vec![
+        user_event(0, json!([image_json("a"), offloaded])),
+        // The same photo again is sent again.
+        user_event(1, json!([image_json("a"), image_json("c")])),
+    ];
+    assert_eq!(photos(&rows), ["a", "a", "c"]);
+    // A compaction's summary takes the place of the first message.
+    let mut summary = user_event(2, json!([{ "type": "text", "text": "summary" }]));
+    summary["surfaceOp"] = json!({ "op": "replace", "startSeq": 0, "endSeq": 0 });
+    summary["sourceEventSeqs"] = json!([0]);
+    rows.push(summary);
+    assert_eq!(photos(&rows), ["a", "c"]);
+}
+
+/// Each photo counts once on its way from the queue to the history.
+#[test]
+fn a_waiting_messages_images_count_until_it_is_dropped() {
+    let turn = |kind: &str, seq: u64| {
+        let mut data = json!({ "turn": 1 });
+        if kind == "turn/end" {
+            data["reason"] = json!({ "kind": "completed" });
+        }
+        json!({ "type": kind, "seq": seq, "time": 1, "data": data })
+    };
+    let queued = splice(0, 0, &[("u3", "a"), ("later", "b")], None);
+    let started = turn("turn/start", 1);
+    let taken = splice(2, 1, &[], None);
+    assert_eq!(photos(std::slice::from_ref(&queued)), ["a", "b"]);
+    // The step took the first, and hasn't logged it.
+    let mut rows = vec![queued.clone(), started.clone(), taken];
+    assert_eq!(photos(&rows), ["a", "b"]);
+    // Logged, by its id.
+    let mut logged = rows.clone();
+    logged.push(user_event(3, json!([image_json("a")])));
+    assert_eq!(photos(&logged), ["a", "b"]);
+    // Or the turn ended without it.
+    rows.push(turn("turn/end", 3));
+    assert_eq!(photos(&rows), ["b"]);
+    // A cancel drops what is queued.
+    assert!(photos(&[queued, started, splice(2, 2, &[], Some("canceled"))]).is_empty());
+}
