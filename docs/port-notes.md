@@ -9119,3 +9119,278 @@ with its `main` merged in.
 - **After it.** The release's live check passed: a signed-in read and
   save, and a main-agent chat that answered with a tool call. The new
   runtime's log has no error lines.
+
+## Web search
+
+The seam and DeepSeek's search provider, from dsh v0.2.1-rc.2's
+`packages/web/`. dsh's base bundle mounts `web` with `searchProvider:
+deepseek-official`, `web-search-deepseek` with `apiKeyEnv:
+DEEPSEEK_API_KEY`, and `tool-web` with `searchTimeoutMs: 60000`
+(`bundle/base/cordis.patch.yml:454-490`). This step ports the first
+two; step C, below, ports the tool and the binary's rows.
+
+### What was ported
+
+- **`karaka-web`, the seam** (`web/src/types.ts`, `web/src/index.ts`):
+  - the search and fetch request and result types, and the closed
+    `WebFetchBody` (`Html`, `Text`). Fetch's types come too, because
+    dsh keeps both in one seam;
+  - `WebSearchProvider` and `WebFetchProvider`: `id`, `available` and
+    an async `search` or `fetch` taking an optional `karaka_fs::AbortSignal`,
+    the signal the skill and question services use;
+  - `WebRuntime`: one registry per capability, refusing a taken id
+    (`WEB_DUPLICATE_PROVIDER`), with a `ProviderRegistration` whose
+    `remove` is dsh's disposer;
+  - selection when the call runs, in dsh's words: the configured id
+    (`CONFIGURED_MISSING`, `CONFIGURED_UNAVAILABLE`), else exactly one
+    usable provider (`UNAVAILABLE`, `AMBIGUOUS`, its ids in
+    registration order);
+  - the configured id is the config's, else `DSH_WEB_SEARCH_PROVIDER` or
+    `DSH_WEB_FETCH_PROVIDER`, read once when the runtime is made, as
+    dsh reads them in its constructor;
+  - the cut to `maxResults`, which sets `truncated`;
+  - `WebError`: an open string code, dsh's message, an optional cause,
+    with constants for the fifteen codes dsh's web packages use;
+  - `resolve_config` for the `web` row (`searchProvider`,
+    `fetchProvider`), and `WebPlugin`, which provides `WebRuntime`.
+- **`karaka-web-search-deepseek`** (`web-search-deepseek/src/provider.ts`,
+  `types.ts`, `index.ts`):
+  - one Messages call to `{baseURL}/messages` with the server tool
+    `web_search_20250305`, `max_uses` from the config, and `thinking:
+    disabled`; the prompt is dsh's ("Perform a web search for the
+    query: …");
+  - the headers: `x-api-key` and `Authorization: Bearer` (both, as
+    dsh sends both), `anthropic-version`, JSON `content-type` and
+    `accept`. dsh's `user-agent`, `deepseek-harness/0.0.1`, is left
+    out: it names dsh, not Karaka, as `karaka-anthropic` also decided;
+  - the mapping: sources from `web_search_tool_result` blocks, once per
+    URL, the first winning; snippets from the text blocks' citations;
+    `page_age` as `published_at`; empty fields left out; no result block
+    is `WEB_PROVIDER_ERROR`, never a prose fallback;
+  - dsh's errors and their text: credential resolution failures, the
+    missing key (`WEB_PROVIDER_CREDENTIAL_MISSING`), `DeepSeek API
+    error (HTTP n): detail` with `error`, `error.message` or `message`
+    as the detail, unprocessable bodies, and the endpoint guidance
+    appended to every failure after dispatch;
+  - cancellation at dsh's points: before the key, while it resolves,
+    before recording, during the request and while reading either body.
+    Each ends with `WEB_ABORTED`;
+  - one settings snapshot per search, through the same options closure
+    dsh's constructor takes;
+  - redirects: reqwest is built with `Policy::none()`, as
+    `karaka-anthropic`'s DeepSeek client is, and a 301, 302, 303, 307 or
+    308 fails the search as a request failure, with the endpoint
+    guidance. Other 3xx statuses are API errors, as `fetch` treats them;
+  - dsh's defaults: `https://api.deepseek.com/anthropic/v1`,
+    overridden by `DEEPSEEK_SEARCH_BASE_URL`, then by `baseURL`;
+    `deepseek-v4-flash`; `2023-06-01`; 4096 tokens; 5 uses;
+  - the key resolved at each search: a literal `apiKey`, else the
+    `apiKeyEnv` reference through the `Credentials` port when the plugin
+    is mounted `with_credentials()`, else the environment, where an
+    empty value is none. This mirrors dsh's `resolveApiKey`;
+  - `resolve_config` for the row (dsh's camelCase keys) and
+    `WebSearchDeepSeekPlugin`, which registers the provider as
+    `deepseek-official`.
+
+### Left out, and why
+
+- **The DeepSeek account route.** dsh sends the account token
+  (`x-dsh-auth-token`) instead of the key when the asking session runs on
+  `deepseek-account` (`resolveAccountToken`, `accountRejectedError`).
+  Karaka has no account route, so every search uses the API key. The
+  missing-key message drops dsh's last clause, which points an account
+  conversation at its sign-in.
+- **Recording the request on the session.** The provider keeps dsh's
+  `record_request` hook and its `DeepSeekSearchLlmRequest` (serialized
+  with dsh's `apiVersion`). The plugin leaves it unset: dsh appends
+  `web/deepseek-search-llm-request` to the current initiator's session,
+  and Karaka has no current initiator.
+- **Fetch.** The seam carries fetch, but `web-fetch-http` and the
+  `web_fetch` tool aren't ported.
+- **DeepSeek's Search API provider** (`web-deepseek-api`, which
+  registers `deepseek-search-api` and `deepseek-fetch-api` on the same
+  key). The base bundle mounts it but selects `deepseek-official`.
+- **The tool and the binary.** `tool-web`'s `web_search`, and the
+  `web` and `web-search-deepseek` rows, came in step C.
+
+### Departures, with reasons
+
+- **Fixed config.** dsh's fields are volatile: a saved setting reaches
+  the next search without remounting. Karaka has no live settings, so
+  both rows' configs are fixed at start. The key is still resolved at
+  each search.
+- **No disposal.** dsh removes a provider when its plugin's fiber is
+  disposed. A Karaka runtime's plugins live as long as it does, so only
+  `ProviderRegistration::remove` takes one out.
+- **The environment is the process's.** Karaka has no launch-environment
+  port; the binary copies the `.env` layers into the process environment
+  before anything starts (`karaka/src/launch.rs`). Both crates therefore
+  read `std::env` through a replaceable lookup, as `karaka-assessment-events`
+  and `karaka-skill-filesystem` do. `DSH_*` and `DEEPSEEK_SEARCH_BASE_URL`
+  are names no `.env` may set anyway.
+- **Credentials are opt-in.** dsh reads `ctx.get('credentials')` when it
+  is there. Karaka's kernel has no optional ports, so
+  `with_credentials()` adds the port to `requires`, as
+  `AnthropicPlugin::with_request_extensions` does.
+- **Rows refuse more, earlier.** An unknown key is refused, where dsh's
+  schema drops it, and `apiKeyEnv` is checked as a reference when the row
+  loads, where dsh checks it at each search. A bad count reads
+  "`maxUses (0) must be a whole number of at least 1`", in
+  `session-log-deepseek`'s wording rather than schemastery's.
+- **Types rule some cases out.** Limits are `u64`, so a fractional limit
+  can't be written; a key resolver can't throw synchronously; the
+  recorder can't fail (a panic still stops the request).
+- **A source without a URL is an error.** dsh's code fails reading
+  `item.url.length` and reports an unprocessable body. Karaka says so in
+  its own words: "a web_search_result has no url".
+- **No client timeout,** as dsh's `fetch` has none. The tool's
+  `searchTimeoutMs` bounds the call.
+
+### What surprised me
+
+- **The error text names dsh's own UI**: "the web Models page writes
+  it", "Plugins > Built-in plugin settings > Web search", and
+  `web-search-deepseek.baseURL`. The text is kept, because the
+  model reads it and dsh's tests pin it, but Karaka has none of
+  these pages.
+- **The credential failure keeps a JavaScript prefix.** dsh renders the
+  resolver's rejection with `String(error)`, so the message reads
+  "DeepSeek search credential resolution failed: Error: …". The port
+  writes the `Error: ` itself so the text matches.
+- **Without the policy, the redirect regression hangs rather than
+  fails.** reqwest follows the 307 to a target that never answers. The
+  test now bounds the search at five seconds, and with the policy
+  commented out all five cases fail.
+- **reqwest still honours `HTTP_PROXY` and `HTTPS_PROXY`.** It does so
+  without the `system-proxy` feature, because hyper-util falls back to
+  the environment variables. dsh's egress test (search goes through
+  the proxy) should hold, but nothing tests it here.
+
+### Tests
+
+- `karaka-web/tests/web.rs`, 25: dsh's registration, resolution,
+  `maxResults`, fetch and `WebError` cases. Karaka's own add the
+  environment fallbacks, the config beating the environment, the row's
+  config, the plugin, and a `Send` check. Not ported: fiber disposal
+  and live selection.
+- `karaka-web-search-deepseek`, 50:
+  - a unit test of the base URL's order;
+  - `tests/deepseek.rs`, 43, against fake servers on localhost: the
+    snippet and mapping cases, availability, the recorded and sent
+    request (recorded first), the signal, the mid-search settings
+    change, every error-handling case that applies, and the plugin (seam
+    registration, the config's refusals and defaults, the environment
+    key, a stored then rotated key through `Credentials`, and the
+    missing-key message);
+  - `tests/redirect.rs`, 6: 301, 302, 303, 307 and 308 each fail without
+    contacting the target, and a default reqwest client is shown
+    forwarding `x-api-key` and the body on a 307.
+- Not ported: the account-route cases, Cordis's loader cases,
+  `settings.spec.ts` (no live settings), `egress.spec.ts` (no
+  `dsh-http-proxy`), and the e2e test.
+
+### Step C: the `web_search` tool and the binary's rows
+
+From `packages/web/tool-web` (`src/index.ts`, `src/search.ts`,
+`src/trust.ts`), the search half, and the three rows of dsh's base bundle.
+
+**What was ported**
+
+- **`karaka-tool-web`:**
+  - `parse_search_args`: 1 to `searchMaxQueries` queries, none blank
+    by JavaScript's `trim()`, then exact duplicates collapsed, the first
+    kept, each check with dsh's message;
+  - `run_search_queries`: one query keeps the provider's result; several
+    run side by side in one task (`join_all`), the first failure aborts
+    a batch signal the others share, and every search settles before
+    that failure returns. The caller's signal aborts the batch too;
+  - `merge_search_results`: sources round-robin by rank, each URL once,
+    cut at `searchMaxResults` (which sets `truncated`), and each
+    non-empty answer under `### <query>`;
+  - `format_search_output`, with `EXTERNAL_WEB_CONTENT_NOTICE` first,
+    and a source's label falling back to its URL's host (WHATWG's,
+    through `reqwest::Url`), then to the raw URL;
+  - the description and schema, word for word and in dsh's key order;
+  - the guidance, the `tool:web_search` section at `TOOL_WEB_SEARCH`'s
+    2000 (now `SectionOrder::ToolWebSearch`), worked out per assembly:
+    empty for an agent that doesn't see `web_search`, dsh's
+    snippets text otherwise. The text that recommends `web_fetch` is
+    kept, picked only when the agent also sees `web_fetch`;
+  - the config with dsh's keys and defaults, and dsh's
+    `tool-web: <key> must be a positive integer` checks, at load and at
+    start.
+- **The binary:** `web`, `web-search-deepseek` and `tool-web` are
+  mounted without rows, as dsh's base bundle mounts them; a row,
+  by short name or dsh's package name, configures each, and `disabled:
+  true` turns it off. The provider is mounted `with_credentials()`.
+
+**Departures, with reasons**
+
+- **`fetch: true` is refused.** `web_fetch` isn't ported, and dsh's
+  default turns it on. The row and the plugin refuse it with
+  "tool-web: web_fetch isn't ported yet; set fetch: false" rather than
+  drop it. `fetchTimeoutMs` and `fetchMaxOutputChars` are read and
+  checked only.
+- **The built-in rows leave fetch out.** The `web` row has no
+  `fetchProvider: http` (no such provider exists yet), and the `tool-web`
+  row has `fetch: false`; the rest is dsh's, `searchTimeoutMs: 60000`
+  included.
+- **The tool keeps its own time.** dsh attaches `searchTimeoutMs` to the
+  tool, and `dsh-tool-call-timeout-policy` enforces it: it aborts the
+  call's signal, waits for the tool, and answers `Error: tool call timed
+  out after <n>ms`. Karaka has no such policy and no signal on tool
+  calls, so the tool races its searches against the budget and does the
+  same: abort, wait, the same text. The code, `TOOL_TIMEOUT`, can't ride
+  on a Karaka tool result.
+- **Credentials are mounted for search.** dsh's base bundle always mounts
+  `credentials-local`, so its provider resolves `DEEPSEEK_API_KEY`
+  through the credential store. The binary mounted the credentials port
+  only for server-auth and the service tokens; it now mounts it whenever
+  the provider is mounted, so search finds a key the store holds, as the
+  chat model does.
+- **Text only.** The result's value and `meta` (dsh's search card), the
+  `WEB_*` error codes, `presentCall` and `presentResult` aren't
+  ported: Karaka's tool results carry text, and it has no presentation
+  layer. `isConcurrencySafe` has nothing to inform: the loop runs calls
+  one at a time.
+- **The rows refuse more, earlier.** An unknown key is refused, where
+  dsh's schema drops it, and the counts are checked when the row loads.
+  A count that isn't a positive integer of any kind (a string, say) gets
+  dsh's positive-integer message, not schemastery's. A row that turns
+  `web` off while the provider or the tool stays on is refused at load,
+  where dsh would fail to inject the service.
+
+**What surprised me**
+
+- **The guidance and the tool reach every session without presets.**
+  `karaka ask` now offers `web_search`, and its system prompt ends with
+  the guidance; the CLI tests that pinned the prompt and the tool list
+  changed. A preset's tool policy masks both unless its allow list names
+  `web_search`, so Play This Life's agents see it only if their preset's
+  list names it.
+
+**Tests**
+
+- `karaka-tool-web/tests/search.rs`, 27: formatting, argument checks,
+  registration, the schema, guidance per agent view (a preset scope
+  allowing none, then `web_search`), the seam's errors through the tool,
+  invalid arguments, the single and merged runs, round-robin, the
+  failure that aborts and waits, the combined cap, the signal on every
+  search, the caller's cancel, the budget (one and two queries, both
+  aborted and awaited, dsh's text), the caps reaching the seam, the
+  query cap in the schema and before any search, the positive-integer
+  checks, and the row's keys. Not ported: `web_fetch`'s cases, `meta`
+  and presentation, structured codes, `executionMode`, disposal, the
+  export shape and the Exa end-to-end case.
+- `karaka` unit test `the_web_rows_configure_or_disable_web_search`:
+  the defaults, dsh's rows by package name, `disabled: true`, and the
+  refusals (dsh's own `fetch: true` row, a bad count, a bad provider id,
+  a bad key reference, `web` off under the others, a second row).
+- `karaka/tests/cli.rs`: `the_web_rows_offer_web_search_or_turn_it_off`
+  (offered with its guidance, configured, disabled, dsh's row refused
+  before any call) and
+  `a_presets_allow_list_keeps_web_search_out_unless_it_names_it`.
+  `asks_deepseek_in_the_messages_format`,
+  `asks_anthropic_and_prints_the_answer` and
+  `chat_runs_the_clock_tool_and_keeps_the_conversation` now expect the
+  tool and its guidance.
