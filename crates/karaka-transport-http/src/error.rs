@@ -2,9 +2,9 @@
 //! fixed message, never the internal one. (Karaka: `exposeError` in
 //! `transport-http/src/index.ts`.)
 //!
-//! One message is shown as it is: why a prompt's image was refused
-//! ([`ATTACHMENT_INVALID`]), which is written for the user, who alone can
-//! pick another image. (Karaka's own.)
+//! The messages about a prompt's images are shown as they are: why one was
+//! refused, and that a request was too large or too slow. They are written
+//! for the user, who alone can pick another image. (Karaka's own.)
 
 use std::borrow::Cow;
 use std::fmt;
@@ -14,13 +14,19 @@ use karaka_identity::IdentityError;
 /// The code of a prompt whose image can't be used. (dsh's.)
 pub const ATTACHMENT_INVALID: &str = "session/attachment-invalid";
 
-/// The code of a prompt whose images couldn't be looked up this time, so
-/// the same prompt may work later. (Karaka's own: dsh looks nothing up.)
+/// The code of a prompt whose images couldn't be saved, so the same prompt
+/// may work later. (Karaka's own: dsh calls this one invalid too.)
 pub const ATTACHMENT_UNAVAILABLE: &str = "session/attachment-unavailable";
 
+/// The code of a request larger than any that could be admitted.
+pub(crate) const REQUEST_TOO_LARGE: &str = "REQUEST_TOO_LARGE";
+
+/// The code of a large request that took too long to arrive.
+pub(crate) const REQUEST_TOO_SLOW: &str = "REQUEST_TOO_SLOW";
+
 /// An operation's failure: an internal code, which decides what is
-/// exposed, and an internal message, which isn't, but for
-/// [`ATTACHMENT_INVALID`]'s.
+/// exposed, and an internal message, which isn't, but for those the module
+/// docs name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppError {
     pub code: Option<String>,
@@ -80,15 +86,18 @@ pub fn expose(error: &AppError) -> Exposed {
         code,
         message: Cow::Borrowed(message),
     };
+    let shown = |status| Exposed {
+        status,
+        code: "BAD_REQUEST",
+        message: Cow::Owned(error.message.clone()),
+    };
     match error.code.as_deref() {
         Some("forbidden") => exposed(403, "CHAT_FORBIDDEN", "Chat access is forbidden"),
         Some("unavailable") => exposed(503, "CHAT_UNAVAILABLE", "Chat storage is unavailable"),
         Some(ATTACHMENT_UNAVAILABLE) => exposed(503, "CHAT_UNAVAILABLE", "Images are unavailable"),
-        Some(ATTACHMENT_INVALID) => Exposed {
-            status: 400,
-            code: "BAD_REQUEST",
-            message: Cow::Owned(error.message.clone()),
-        },
+        Some(ATTACHMENT_INVALID) => shown(400),
+        Some(REQUEST_TOO_LARGE) => shown(413),
+        Some(REQUEST_TOO_SLOW) => shown(408),
         Some("CHAT_FORBIDDEN") => exposed(403, "CHAT_FORBIDDEN", "Chat access is forbidden"),
         Some("SESSION_QUERY_SESSION_NOT_FOUND" | "session/not-found") => {
             exposed(404, "CHAT_NOT_FOUND", "Chat not found")

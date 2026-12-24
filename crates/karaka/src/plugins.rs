@@ -53,14 +53,21 @@
 //!   first (`applicationId`, `admissionUrl`, `origins`), the
 //!   application's probe and `/v1/health`; it needs browser-auth, application-http and
 //!   server-auth's signing key;
-//! - `attachment-application` (`@karaka-ai/attachment-application`): the
-//!   photos of the delegated application's chats, under `serve`:
-//!   `applicationId`, `url` (its image endpoint, `docs/service-tokens.md`,
-//!   "Images"), `timeoutMs` (15000) and `limits` (`maxImageBytes`,
-//!   `maxImageDimension`, `maxImagesPerMessage`, `maxImagesPerChat`,
-//!   `maxChatImageBytes`). It needs that application's delegated-access
-//!   row and its `publicKeys` in server-auth. Without it, a prompt with an
-//!   image is refused;
+//! - `attachment-local` (`@deepseek-ai/dsh-attachment-local`): the photos
+//!   in chats, kept in a folder: `path` (dsh's `attachments/v1` in the
+//!   harness home), `maxAgeDays` (7) and `maxBytes` (5 GB), which clear
+//!   only photos a lasting store has, and the limits, by dsh's names where
+//!   it has them: `maxImageBytes`, `maxImageDimension`,
+//!   `maxImagesPerMessage`, `maxImagesPerChat` and `maxChatImageBytes`. It
+//!   is mounted without a row, as dsh's base bundle mounts it
+//!   (`bundle/base/cordis.patch.yml:143-147`); `disabled: true` turns it
+//!   off, and then a prompt with an image is refused;
+//! - `attachment-s3` (`@karaka-ai/attachment-s3`): a lasting copy of those
+//!   photos in any store that speaks S3, such as Supabase Storage:
+//!   `endpoint`, `region`, `bucket`, `prefix` (`photos`),
+//!   `accessKeyIdCredential`, `secretAccessKeyCredential` and `timeoutMs`.
+//!   Karaka's own, and never mounted without a row. It needs
+//!   attachment-local, whose folder is then a cache;
 //! - `session-postgres` (`session-persistence-postgres`, the row's id in
 //!   Play This Life, or `@play-this-life/session-postgres`, the plugin's
 //!   package): the sessions kept in Postgres, with the plugin's config, in
@@ -136,7 +143,8 @@ use std::sync::Arc;
 
 use karaka_application_run_policy::RunPolicyConfig;
 use karaka_assessment_events::AssessmentEventsConfig;
-use karaka_attachment_application::AttachmentApplicationConfig;
+use karaka_attachment_local::AttachmentLocalConfig;
+use karaka_attachment_s3::AttachmentS3Config;
 use karaka_browser_auth::{BrowserAuthConfig, BrowserAuthentication};
 use karaka_compaction_basic::ResolvedConfig as CompactionConfig;
 use karaka_compaction_tool_result_pruner::ResolvedConfig as PrunerConfig;
@@ -260,12 +268,14 @@ pub struct GlobalPlugins {
     pub assessment_events: Option<AssessmentEventsConfig>,
     /// The `delegated-access` row's config.
     pub delegated_access: Option<DelegatedAccessConfig>,
-    /// The `attachment-application` row's config.
-    pub attachments: Option<AttachmentApplicationConfig>,
     /// The approval row's config, and where the row is.
     pub approval: Option<(String, ApprovalConfig)>,
     /// The `session-postgres` row's store, and where the row is.
     pub postgres: Option<(PostgresConfig, String)>,
+    /// What the `attachment-local` row asks for.
+    pub attachments: Row<AttachmentLocalConfig>,
+    /// The `attachment-s3` row's store.
+    pub attachment_store: Option<AttachmentS3Config>,
     /// What the `compaction-basic` row asks for.
     pub compaction: Row<CompactionConfig>,
     /// What the `tool-result-pruner` row asks for.
@@ -342,6 +352,7 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
     let mut run_policy_at: Option<String> = None;
     let mut delegated_at: Option<String> = None;
     let mut attachments_at: Option<String> = None;
+    let mut attachment_store_at: Option<String> = None;
     let mut compaction_at: Option<String> = None;
     let mut pruner_at: Option<String> = None;
     let mut extensions_at: Option<String> = None;
@@ -405,6 +416,10 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
             "web-search-deepseek" | "@deepseek-ai/dsh-web-search-deepseek"
         );
         let tool_web = matches!(name.as_str(), "tool-web" | "@deepseek-ai/dsh-tool-web");
+        let attachments = matches!(
+            name.as_str(),
+            "attachment-local" | "@deepseek-ai/dsh-attachment-local"
+        );
         let approval = matches!(
             name.as_str(),
             "approval" | "user-approval" | "@deepseek-ai/dsh-user-approval"
@@ -422,6 +437,7 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
             (web, &web_at, "web"),
             (web_search, &web_search_at, "web-search-deepseek"),
             (tool_web, &tool_web_at, "tool-web"),
+            (attachments, &attachments_at, "attachment-local"),
         ] {
             if this && at.is_some() {
                 return Err(format!("{place} ({name}): only one {row} row may be given"));
@@ -462,6 +478,9 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
             } else if tool_web {
                 plugins.tool_web = Row::Disabled;
                 tool_web_at = Some(place);
+            } else if attachments {
+                plugins.attachments = Row::Disabled;
+                attachments_at = Some(place);
             }
             continue;
         }
@@ -560,18 +579,22 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                 );
                 delegated_at = Some(place);
             }
-            "attachment-application" | "@karaka-ai/attachment-application" => {
-                if attachments_at.is_some() {
-                    return Err(format!(
-                        "{place}: only one attachment-application row may be given"
-                    ));
+            "attachment-local" | "@deepseek-ai/dsh-attachment-local" => {
+                let config = karaka_attachment_local::resolve_config(config)
+                    .map_err(|error| format!("{place}: {error}"))?;
+                plugins.attachments = Row::Configured(config);
+                attachments_at = Some(place);
+            }
+            "attachment-s3" | "@karaka-ai/attachment-s3" => {
+                if attachment_store_at.is_some() {
+                    return Err(format!("{place}: only one attachment-s3 row may be given"));
                 }
-                let map = object(config, &place, &karaka_attachment_application::KEYS)?;
-                plugins.attachments = Some(
-                    AttachmentApplicationConfig::from_json(map)
+                let map = object(config, &place, &karaka_attachment_s3::KEYS)?;
+                plugins.attachment_store = Some(
+                    AttachmentS3Config::from_json(map)
                         .map_err(|error| format!("{place}: {error}"))?,
                 );
-                attachments_at = Some(place);
+                attachment_store_at = Some(place);
             }
             "session-postgres"
             | "session-persistence-postgres"
@@ -696,7 +719,7 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
                 return Err(format!(
                     "{place}: unknown plugin \"{other}\"; the global plugins may be mcp-client, \
                      application-catalog, server-auth, mcp-application, application-http, browser-auth, \
-                     application-run-policy, assessment-events, delegated-access, attachment-application, approval, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, web, web-search-deepseek, tool-web, llm-deepseek, llm-pi-ai and agent-default-model"
+                     application-run-policy, assessment-events, delegated-access, attachment-local, attachment-s3, approval, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, web, web-search-deepseek, tool-web, llm-deepseek, llm-pi-ai and agent-default-model"
                 ));
             }
         }
@@ -727,11 +750,14 @@ pub fn parse_rows(rows: &[(String, Value)], at: &str) -> Result<GlobalPlugins, S
             }
         }
     }
+    if let (Some(at), Row::Disabled) = (&attachment_store_at, &plugins.attachments) {
+        let off = attachments_at.as_deref().unwrap_or("another row");
+        return Err(format!(
+            "{at}: needs the attachment-local row, which {off} turns off"
+        ));
+    }
     if let Some(at) = &delegated_at {
         check_delegated(&plugins, at, transport_at.is_some())?;
-    }
-    if let (Some(at), Some(attachments)) = (&attachments_at, &plugins.attachments) {
-        check_attachments(&plugins, at, &attachments.application_id)?;
     }
     if let Some(at) = &run_policy_at
         && plugins.service_tokens.signing.is_none()
@@ -785,34 +811,6 @@ fn check_delegated(plugins: &GlobalPlugins, at: &str, transport: bool) -> Result
         return Err(format!(
             "{at}: needs a server-auth row with \"karakaId\", \"signingKeyId\" and \
              \"signingKeyCredential\", to sign its admission calls"
-        ));
-    }
-    Ok(())
-}
-
-/// What an application's photos need beside them: the grants its calls
-/// carry, and an application that takes service tokens. The signing key is
-/// delegated access's need too, checked there.
-fn check_attachments(
-    plugins: &GlobalPlugins,
-    at: &str,
-    application_id: &str,
-) -> Result<(), String> {
-    if !plugins
-        .delegated_access
-        .as_ref()
-        .is_some_and(|delegated| delegated.application_id == application_id)
-    {
-        return Err(format!(
-            "{at}: needs a delegated-access row for application \"{application_id}\", whose \
-             grants its requests carry"
-        ));
-    }
-    let keyed = &plugins.service_tokens.applications;
-    if !keyed.iter().any(|(id, _)| id == application_id) {
-        return Err(format!(
-            "{at}: needs \"publicKeys\" for application \"{application_id}\" in the server-auth \
-             row: its requests carry `tools` service tokens"
         ));
     }
     Ok(())
@@ -971,7 +969,9 @@ fn check_applications(
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use std::path::Path;
+
+    use super::{Row, parse};
 
     fn refused(text: &str) -> String {
         match parse(text, "plugins.yml") {
@@ -1125,93 +1125,67 @@ mod tests {
         );
     }
 
-    /// Its calls carry delegated access's grants in `tools` tokens, so it is
-    /// refused without either.
     #[test]
-    fn the_attachment_row_needs_its_applications_grants_and_keys() {
-        const KEY: &str = "\"-----BEGIN PUBLIC KEY-----\\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqpGddDfP9nDLMoBuifMhEQk+rlIi\\nCGEY39dsfLOLKrNAwxUwd0MxtnhxmWf6mVtKvk8IsW7nKYGJP5sp6eTDvw==\\n-----END PUBLIC KEY-----\\n\"";
-        let auth = |application: &str| {
+    fn the_photo_store_row_names_a_store_and_needs_the_photos() {
+        let row = "- id: attachment-s3\n  config: { endpoint: 'https://x.storage.supabase.co/storage/v1/s3', region: eu-west-1, bucket: chat, accessKeyIdCredential: S3_ID, secretAccessKeyCredential: S3_SECRET }\n";
+        let store = |text: &str| parse(text, "plugins.yml").unwrap().attachment_store;
+        assert_eq!(store(""), None);
+        let config = store(row).unwrap();
+        assert_eq!((&*config.bucket, &*config.prefix), ("chat", "photos"));
+        assert!(
+            store(&row.replace("- id: attachment-s3", "- name: '@karaka-ai/attachment-s3'"))
+                .is_some()
+        );
+        assert_eq!(
+            store(&row.replace("  config", "  disabled: true\n  config")),
+            None
+        );
+
+        let place = "(attachment-s3)";
+        assert_eq!(
+            refused(&format!("{row}{row}")),
+            format!("plugins.yml: plugin 2 {place}: only one attachment-s3 row may be given")
+        );
+        assert_eq!(
+            refused(&row.replace("bucket: chat, ", "")),
+            format!("plugins.yml: plugin 1 {place}: \"bucket\" must be a non-empty string")
+        );
+        assert_eq!(
+            refused(&format!("{row}- id: attachment-local\n  disabled: true\n")),
             format!(
-                "- name: server-auth\n  config: {{ karakaId: local, signingKeyId: k, signingKeyCredential: K, applications: [{application}] }}\n"
+                "plugins.yml: plugin 1 {place}: needs the attachment-local row, which plugins.yml: plugin 2 turns off"
             )
-        };
-        let keyed = auth(&format!(
-            "{{ id: app, publicKeys: [{{ kid: k, publicKey: {KEY} }}] }}"
+        );
+    }
+
+    /// Mounted without a row, as dsh's base bundle mounts it.
+    #[test]
+    fn the_attachment_row_configures_the_photos_or_turns_them_off() {
+        let read = |text: &str| parse(text, "plugins.yml").unwrap().attachments;
+        assert!(matches!(read(""), Row::Default));
+        assert!(matches!(
+            read("- id: attachment-local\n  disabled: true\n"),
+            Row::Disabled
         ));
-        let delegated = format!(
-            "- id: browser-auth\n  config: {{ applicationId: app, issuer: i, audience: a, maxTokenAgeSeconds: 60, keys: [{{ id: k, algorithm: ES256, publicKey: {KEY} }}] }}\n\
-             - name: application-http\n\
-             - id: delegated-access\n  config: {{ applicationId: app, admissionUrl: 'https://app.example/a', origins: ['https://app.example'] }}\n"
-        );
-        let row = |config: &str| {
-            format!("- name: '@karaka-ai/attachment-application'\n  config: {{ {config} }}\n")
+        let row = "- name: '@deepseek-ai/dsh-attachment-local'\n  config: { path: /photos, maxImagesPerChat: 5 }\n";
+        let Row::Configured(config) = read(row) else {
+            panic!("the row has a config");
         };
-        let config = "applicationId: app, url: 'https://app.example/i'";
+        assert_eq!(config.path.as_deref(), Some(Path::new("/photos")));
+        assert_eq!(config.limits.max_images_per_chat, 5);
+        assert_eq!(config.limits.max_image_bytes, 7_500_000);
 
-        assert!(parse("", "plugins.yml").unwrap().attachments.is_none());
-        let text = format!(
-            "- id: attachment-application\n  config: {{ {config}, timeoutMs: 2000, limits: {{ maxImagesPerChat: 5 }} }}\n{keyed}{delegated}"
+        let place = "(@deepseek-ai/dsh-attachment-local)";
+        assert_eq!(
+            refused(&format!("{row}{row}")),
+            format!("plugins.yml: plugin 2 {place}: only one attachment-local row may be given")
         );
-        let read = parse(&text, "plugins.yml").unwrap().attachments.unwrap();
-        assert_eq!(read.url.as_str(), "https://app.example/i");
-        assert_eq!(read.timeout, std::time::Duration::from_secs(2));
-        assert_eq!(read.limits.max_images_per_chat, 5);
-        assert_eq!(read.limits.max_image_bytes, 7_500_000);
-
-        let place = "(@karaka-ai/attachment-application)";
-        for (text, message) in [
-            (
-                row(config),
-                format!(
-                    "plugins.yml: plugin 1 {place}: needs a delegated-access row for application \"app\", whose grants its requests carry"
-                ),
-            ),
-            (
-                format!(
-                    "{keyed}{delegated}{}",
-                    row("applicationId: other, url: 'https://app.example/i'")
-                ),
-                format!(
-                    "plugins.yml: plugin 5 {place}: needs a delegated-access row for application \"other\", whose grants its requests carry"
-                ),
-            ),
-            (
-                format!(
-                    "{}{delegated}{}",
-                    auth("{ id: app, chatCredential: C, toolCredential: T }"),
-                    row(config)
-                ),
-                format!(
-                    "plugins.yml: plugin 5 {place}: needs \"publicKeys\" for application \"app\" in the server-auth row: its requests carry `tools` service tokens"
-                ),
-            ),
-            (
-                format!("{keyed}{delegated}{}{}", row(config), row(config)),
-                format!(
-                    "plugins.yml: plugin 6 {place}: only one attachment-application row may be given"
-                ),
-            ),
-            (
-                row("applicationId: app, url: 'http://app.example/i'"),
-                format!(
-                    "plugins.yml: plugin 1 {place}: \"url\" must be HTTPS or a loopback URL, with no credentials"
-                ),
-            ),
-            (
-                row(&format!("{config}, limits: {{ maxImageBytes: 0 }}")),
-                format!(
-                    "plugins.yml: plugin 1 {place}: \"limits\": \"maxImageBytes\" must be a positive integer"
-                ),
-            ),
-            (
-                row(&format!("{config}, maxImageBytes: 5")),
-                format!(
-                    "plugins.yml: plugin 1 {place}: unknown key \"maxImageBytes\"; it may have applicationId, url, timeoutMs, limits"
-                ),
-            ),
-        ] {
-            assert_eq!(refused(&text), message, "{text}");
-        }
+        assert_eq!(
+            refused(&row.replace("5", "0")),
+            format!(
+                "plugins.yml: plugin 1 {place}: \"maxImagesPerChat\" must be a positive integer"
+            )
+        );
     }
 
     /// dsh's base bundle mounts tool-todo with `allowParallelInProgress:
@@ -1394,7 +1368,7 @@ mod tests {
             ("- config: {}".to_owned(), "plugins.yml: plugin 1 needs a \"name\""),
             (
                 "- name: shell".to_owned(),
-                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, delegated-access, attachment-application, approval, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, web, web-search-deepseek, tool-web, llm-deepseek, llm-pi-ai and agent-default-model",
+                "plugins.yml: plugin 1 (shell): unknown plugin \"shell\"; the global plugins may be mcp-client, application-catalog, server-auth, mcp-application, application-http, browser-auth, application-run-policy, assessment-events, delegated-access, attachment-local, attachment-s3, approval, session-postgres, compaction-basic, tool-result-pruner, deepseek-llm-api-extensions, session-log-deepseek, session-query-sqlite, tool-todo, web, web-search-deepseek, tool-web, llm-deepseek, llm-pi-ai and agent-default-model",
             ),
             (
                 "- name: mcp-client\n  colour: red".to_owned(),

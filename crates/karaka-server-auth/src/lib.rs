@@ -22,7 +22,7 @@ mod authority;
 mod service;
 pub mod token;
 
-pub use authority::{ChatAuthority, ToolAuthority, tool_authority, with_tool_authority};
+pub use authority::{ToolAuthority, tool_authority, with_tool_authority};
 
 pub use service::{
     PublicKeyConfig, PublicKeySource, ServiceCredentials, ServiceCredentialsPlugin,

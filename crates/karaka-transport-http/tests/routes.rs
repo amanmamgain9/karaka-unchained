@@ -7,8 +7,7 @@
 //! wire as Play This Life's app reads it. Not ported:
 //! - the browser cases (`browser*.ts`, step 4) and the approval cases,
 //!   which reach only browsers;
-//! - the cases of Karaka's attachment store, which saves inline images. A
-//!   prompt names the application's instead (`images.rs`);
+//! - the cases of Karaka's attachment store, which are `images.rs`';
 //! - disposal: the kernel unloads nothing, and `serve` closes the server;
 //! - the fixtures' mocked failures (a follow ending before its snapshot, a
 //!   listing that hangs until its client leaves), which a real controller

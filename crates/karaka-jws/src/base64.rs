@@ -39,6 +39,54 @@ pub fn decode_standard(text: &str) -> Option<Vec<u8>> {
     decode_with(&compact, STANDARD)
 }
 
+/// Standard base64 in its one canonical form: padded, with no whitespace
+/// and no stray bits at the end. `None` for anything else, empty text
+/// included. (dsh: `decodeCanonicalBase64`, `attachment/src/admission.ts:16`.)
+///
+/// It decodes in the text's own memory, as a photo's text is large.
+pub fn decode_canonical(text: String) -> Option<Vec<u8>> {
+    /// Each letter's value, and [`NONE`] for what isn't one.
+    const VALUES: [u8; 256] = {
+        let mut values = [NONE; 256];
+        let mut value = 0;
+        while value < STANDARD.len() {
+            values[STANDARD[value] as usize] = value as u8;
+            value += 1;
+        }
+        values
+    };
+    const NONE: u8 = 0xFF;
+
+    let mut bytes = text.into_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let padding = bytes.iter().rev().take(2).take_while(|b| **b == b'=');
+    let letters = bytes.len() - padding.count();
+    let mut end = 0;
+    for start in (0..letters).step_by(4) {
+        // The last group may be 2 or 3 letters, which hold 1 or 2 bytes.
+        let count = (letters - start).min(4);
+        let mut group = 0_u32;
+        for at in start..start + count {
+            let value = VALUES[bytes[at] as usize];
+            if value == NONE {
+                return None;
+            }
+            group = group << 6 | u32::from(value);
+        }
+        let [_, decoded @ ..] = (group << (6 * (4 - count))).to_be_bytes();
+        let (decoded, stray) = decoded.split_at(count - 1);
+        if stray.iter().any(|byte| *byte != 0) {
+            return None;
+        }
+        bytes[end..end + decoded.len()].copy_from_slice(decoded);
+        end += decoded.len();
+    }
+    bytes.truncate(end);
+    Some(bytes)
+}
+
 /// Unpadded base64url of `bytes`.
 pub fn encode_url(bytes: &[u8]) -> String {
     encode_with(bytes, URL, false)
@@ -68,4 +116,24 @@ fn encode_with(bytes: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_canonical, encode_standard};
+
+    #[test]
+    fn canonical_base64_is_the_only_kind_decoded() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        for length in 1..bytes.len() {
+            let text = encode_standard(&bytes[..length]);
+            assert_eq!(decode_canonical(text).as_deref(), Some(&bytes[..length]));
+        }
+        for text in [
+            "", "A", "AQ", "AQI", "AQID=", "A===", "====", "AQ=D", "AQ==AQID", "AQID\n", "AQ I",
+            "_-8=", "AR==", "AQJ=", "AQIé",
+        ] {
+            assert_eq!(decode_canonical(text.to_owned()), None, "{text:?}");
+        }
+    }
 }

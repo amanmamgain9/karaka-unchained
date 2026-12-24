@@ -753,7 +753,9 @@ dependencies = [
  "karaka-anthropic",
  "karaka-application-run-policy",
  "karaka-assessment-events",
- "karaka-attachment-application",
+ "karaka-attachment",
+ "karaka-attachment-local",
+ "karaka-attachment-s3",
  "karaka-browser-auth",
  "karaka-compaction",
  "karaka-compaction-basic",
@@ -937,22 +939,36 @@ dependencies = [
 name = "karaka-attachment"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "serde",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
-name = "karaka-attachment-application"
+name = "karaka-attachment-local"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "karaka-attachment",
  "karaka-jws",
  "karaka-kernel",
  "karaka-model",
- "karaka-server-auth",
+ "ring",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "karaka-attachment-s3"
+version = "0.1.0"
+dependencies = [
+ "httpdate",
+ "karaka-attachment",
+ "karaka-credentials",
+ "karaka-kernel",
  "reqwest",
- "serde",
+ "ring",
  "serde_json",
  "tokio",
 ]
@@ -1047,12 +1063,12 @@ dependencies = [
  "futures-core",
  "http",
  "http-body",
- "http-body-util",
  "karaka-agent",
  "karaka-agent-default-model",
  "karaka-agent-loop",
  "karaka-agent-presets",
  "karaka-attachment",
+ "karaka-attachment-local",
  "karaka-browser-auth",
  "karaka-fs",
  "karaka-identity",
@@ -1533,6 +1549,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",
@@ -1541,9 +1558,11 @@ dependencies = [
  "karaka-agent-loop",
  "karaka-agent-presets",
  "karaka-attachment",
+ "karaka-attachment-local",
  "karaka-browser-auth",
  "karaka-fs",
  "karaka-identity",
+ "karaka-jws",
  "karaka-kernel",
  "karaka-model",
  "karaka-scope",

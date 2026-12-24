@@ -16,7 +16,7 @@ use karaka_agent::{
 use karaka_agent_loop::{AgentLoopPlugin, LoopConfig};
 use karaka_attachment::{
     AttachmentError, AttachmentErrorKind, AttachmentFuture, Attachments, ImageBytes, ImageLimits,
-    ImageMediaType, ImageRef,
+    ImageMediaType, ImageRef, SaveImage,
 };
 use karaka_kernel::Runtime;
 use karaka_model::{
@@ -356,8 +356,12 @@ impl Attachments for DownOnce {
         ImageLimits::default()
     }
 
-    fn lookup<'a>(&'a self, _: &'a str, _: &'a [String]) -> AttachmentFuture<'a, Vec<ImageRef>> {
-        unreachable!("a model call doesn't look photos up")
+    fn check<'a>(&'a self, _: &'a SaveImage) -> AttachmentFuture<'a, ImageRef> {
+        unreachable!("a model call only reads photos")
+    }
+
+    fn save<'a>(&'a self, _: &'a str, _: SaveImage) -> AttachmentFuture<'a, ImageRef> {
+        unreachable!("a model call only reads photos")
     }
 
     fn read<'a>(&'a self, _: &'a str, image: &'a ImageRef) -> AttachmentFuture<'a, ImageBytes> {
@@ -367,7 +371,7 @@ impl Attachments for DownOnce {
             if first {
                 return Err(AttachmentError::new(
                     AttachmentErrorKind::Unavailable,
-                    "the application is down",
+                    "the store is down",
                 ));
             }
             Ok(ImageBytes {
@@ -403,7 +407,7 @@ async fn a_photo_that_cant_be_read_for_now_is_retried() {
     assert_eq!(
         retry["failure"],
         json!({
-            "message": "couldn't read image \"photo-1\": the application is down",
+            "message": "couldn't read image \"photo-1\": the store is down",
             "code": "TRANSPORT"
         })
     );

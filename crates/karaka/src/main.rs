@@ -122,8 +122,9 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        serverName, url, headers, toolCallTimeoutMs,
                        failOnStartupError, allow, deny, reconnect
   application-http     serve's application chat routes: path (/v1),
-                       handleQuestions (true), maxBodyBytes (1048576).
-                       It needs a server-auth row, whose chatCredential
+                       handleQuestions (true), maxBodyBytes (1048576, a
+                       prompt's photos not counted). It needs a
+                       server-auth row, whose chatCredential
                        the application server sends, and KARAKA_SESSIONS.
                        With browserPath, browsers reach the chat their
                        credential names there, over HTTP and a WebSocket
@@ -169,19 +170,23 @@ KARAKA_PLUGINS names a YAML list of global plugin rows, each with a name
                        ready) for applicationId's delegated-access and
                        health tokens. It needs browser-auth and
                        application-http rows
-  attachment-application
-                       under serve, the photos in the delegated
-                       application's chats: a prompt names one by its
-                       attachmentId, and Karaka reads it from the
-                       application before each model call, with a tools
-                       token carrying the chat's newest grant:
-                       applicationId, url, timeoutMs (15000) and limits
-                       (maxImageBytes 7500000, maxImageDimension 8000,
-                       maxImagesPerMessage 20, maxImagesPerChat 20,
-                       maxChatImageBytes 15728640). It needs that
-                       application's delegated-access row and its
-                       publicKeys in server-auth. Without it, a prompt
-                       with an image is refused
+  attachment-local     the photos in chats, kept in a folder: a prompt
+                       carries them, and each model call reads them from
+                       there. Mounted without a row, as dsh's base bundle
+                       mounts it: path ($DSH_HOME/attachments/v1),
+                       maxImageBytes (7500000), maxImageDimension (8000),
+                       maxImagesPerMessage (20), maxImagesPerChat (20),
+                       maxChatImageBytes (15728640), and maxAgeDays (7)
+                       and maxBytes (5000000000), past which photos that a
+                       lasting store has are cleared. disabled: true turns
+                       it off, and a prompt with an image is refused
+  attachment-s3        a lasting copy of those photos in a store that
+                       speaks S3, such as Supabase Storage, made in the
+                       background: endpoint, region, bucket (it must
+                       exist), prefix (photos), accessKeyIdCredential and
+                       secretAccessKeyCredential (names of credentials),
+                       and timeoutMs (30000). A photo is at
+                       <prefix>/<chat>/<hash>. It needs attachment-local
   session-postgres     chat's and serve's sessions in Postgres, in Play
                        This Life's tables, in place of KARAKA_SESSIONS
                        (never both): urlEnvironment (KARAKA_DATABASE_URL),

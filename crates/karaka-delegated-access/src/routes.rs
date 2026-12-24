@@ -11,7 +11,6 @@ use http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderMap, HeaderValue, ORIGIN, VARY,
 };
 use http::{Method, Request, StatusCode};
-use http_body_util::BodyExt;
 use karaka_agent::Agents;
 use karaka_browser_auth::{BrowserAuthentication, BrowserCaller};
 use karaka_identity::KarakaIdentity;
@@ -20,7 +19,9 @@ use karaka_server_auth::token::{Purpose, Refusal};
 use karaka_session::SessionId;
 use karaka_session::SessionStore;
 use karaka_session_persistence::SessionPersistence;
-use karaka_transport_http::{Address, ApplicationChats, Hub, Prompt};
+use karaka_transport_http::{
+    Address, ApplicationChats, CheckedContent, Content, Hub, RequestBody, Room,
+};
 use karaka_webserver::{Response, body};
 use serde_json::{Value, json};
 
@@ -37,8 +38,9 @@ pub const HEALTH_PATH: &str = "/v1/health";
 pub const HEALTH_SESSION: &str = "karaka-health-check";
 /// The browser methods admission gates, each at `/karaka/browser/<method>`.
 pub const ADMITTED_METHODS: [&str; 2] = ["applicationCreate", "applicationPrompt"];
-/// The largest browser body: the app's admission limit, since a chat's
-/// first message carries the account snapshot. (`BODY_LIMIT`.)
+/// The largest browser body, its photos not counted: the app's admission
+/// limit, since a chat's first message carries the account snapshot.
+/// (`BODY_LIMIT`.)
 pub const BODY_LIMIT: usize = 256_000;
 /// What the probe answers. (`protocol`.)
 pub const PROTOCOL: &str = "play-this-life-delegated-v2";
@@ -49,6 +51,8 @@ pub struct BrowserRequest {
     pub token: String,
     pub caller: BrowserCaller,
     pub body: Value,
+    /// The large body's place in memory. Goes with its photos.
+    pub room: Room,
 }
 
 /// The routes' handlers.
@@ -171,11 +175,12 @@ impl Routes {
     /// The origin, CORS, method, JSON body and browser credential; `None`
     /// once a preflight is answered. (Play This Life:
     /// `readBrowserRequest`.) The CORS headers set before a failure stay on
-    /// its response.
+    /// its response. `photos` allows a prompt's on top of [`BODY_LIMIT`].
     pub(crate) async fn read_browser_request<B>(
         &self,
         request: Request<B>,
         headers: &mut HeaderMap,
+        photos: bool,
     ) -> Result<Option<BrowserRequest>, Failure>
     where
         B: http_body::Body<Data = Bytes> + Unpin,
@@ -228,23 +233,15 @@ impl Routes {
         let (Some(token), Some(caller)) = (token, caller) else {
             return Err(Failure::new("Invalid browser credential.", 401));
         };
-        let mut body = request.into_body();
-        let mut bytes = Vec::new();
-        while let Some(frame) = body.frame().await {
-            let frame = frame.map_err(|error| Failure::server(error.to_string()))?;
-            if let Ok(data) = frame.into_data() {
-                if bytes.len() + data.len() > BODY_LIMIT {
-                    return Err(Failure::new("Request is too large.", 413));
-                }
-                bytes.extend_from_slice(&data);
-            }
-        }
-        let body =
-            serde_json::from_slice(&bytes).map_err(|_| Failure::new("Invalid JSON.", 400))?;
+        let RequestBody { value: body, room } = self
+            .chats
+            .read_body(request.into_body(), BODY_LIMIT, photos)
+            .await?;
         Ok(Some(BrowserRequest {
             token,
             caller,
             body,
+            room,
         }))
     }
 
@@ -274,37 +271,56 @@ impl Routes {
         B: http_body::Body<Data = Bytes> + Unpin,
         B::Error: std::fmt::Display,
     {
+        let prompt = method == "applicationPrompt";
         let Some(BrowserRequest {
             token,
             caller,
-            body,
-        }) = self.read_browser_request(request, headers).await?
+            mut body,
+            room,
+        }) = self.read_browser_request(request, headers, prompt).await?
         else {
             return Ok(None);
         };
+        // The application admits the photos' facts, once they are checked.
+        let content = if prompt {
+            let content = body.get_mut("content").map(Value::take);
+            let content = self
+                .checked_content(content.unwrap_or_default(), room)
+                .await?;
+            body["content"] = content.facts();
+            Some(content)
+        } else {
+            None
+        };
         let admitted = self.admission.admit(&token, &caller, method, &body).await?;
-        // The application validated the body; one Karaka can't read is
-        // refused as its admission refuses one.
+        // The application validated the rest of the body; one Karaka can't
+        // read is refused as its admission refuses one.
         let invalid = || Failure::new("Invalid chat request.", 400);
-        let text = |key: &str| body.get(key).and_then(Value::as_str).ok_or_else(invalid);
+        let text = |key: &str| {
+            let text = body.get(key).and_then(Value::as_str);
+            text.filter(|text| !text.is_empty()).ok_or_else(invalid)
+        };
         let chat_id = text("chatId")?;
         let address = Address::new(SessionId::new(chat_id), caller.owner.clone());
-        let value = if method == "applicationCreate" {
-            self.chats.create(&address, text("agentId")?).await?
-        } else {
+        let value = if let Some(content) = content {
             let request_id = text("requestId")?;
-            let prompt = Prompt::parse(&json!({
-                "tenantId": "-", "userId": "-",
-                "requestId": request_id,
-                "content": body.get("content").cloned().unwrap_or(Value::Null),
-            }))
-            .map_err(|_| invalid())?;
             self.grants
                 .save(&caller.owner, chat_id, request_id, &admitted, now_ms())?;
-            self.chats
-                .prompt(&address, &prompt.request_id, &prompt.content)
-                .await?
+            self.chats.prompt(&address, request_id, &content).await?
+        } else {
+            self.chats.create(&address, text("agentId")?).await?
         };
         Ok(Some(value))
+    }
+
+    /// A prompt's `content`, its photos checked, before the application is
+    /// asked to admit it.
+    pub(crate) async fn checked_content(
+        &self,
+        content: Value,
+        room: Room,
+    ) -> Result<CheckedContent, Failure> {
+        let parts = Content::parse_list(content)?;
+        Ok(self.chats.check_content(parts, room).await?)
     }
 }

@@ -37,7 +37,7 @@ them would let a typo create one nobody checks.*
 
 | Purpose | Direction | Endpoint | May carry a grant |
 | --- | --- | --- | --- |
-| `tools` | Karaka → app | the app's MCP tool endpoint, and its image endpoint ("Images") | yes |
+| `tools` | Karaka → app | the app's MCP tool endpoint | yes |
 | `approvals` | Karaka → app | the app's approval callback | yes |
 | `admission` | Karaka → app | the app's admission endpoint | no |
 | `usage` | Karaka → app | the app's usage endpoint | no |
@@ -116,77 +116,6 @@ Karaka can then act only for chats the app already granted, within the
 grant's lifetime, never as an arbitrary user. This is Play This Life's
 current design (`tokens.ts`' tool grant inside `delegation`), kept.*
 
-## Images
-
-An application that stores its users' photos answers two calls at one URL,
-the `attachment-application` row's `url`. Karaka stores no photo: a prompt
-part `{ "type": "image", "attachmentId" }` names the application's id, the
-chat's log keeps what the lookup says of it, and its bytes are read before
-each model call.
-
-Each call is a `POST` with `Content-Type: application/json` and a fresh
-`tools` token that always carries a grant: the newest one of the chat still
-good, which may be for an earlier message than the one being answered.
-*Why the `tools` purpose: this is what a tool call is, the application's
-data read for one user's chat under that user's grant, so it takes no new
-key, claim or check.*
-
-**Look photos up**, once per message that has any, before it is accepted:
-
-```json
-{ "method": "imageLookup",
-  "body": { "chatId": "…", "ids": ["…"],
-            "limits": { "maxBytes": 7500000, "maxDimension": 8000 } } }
-```
-
-`200` with one entry per id, in the order of `ids`, which may repeat one:
-
-```json
-{ "images": [{ "attachmentId": "…", "mediaType": "image/jpeg",
-               "bytes": 123456, "width": 1600, "height": 1200,
-               "name": "…" }] }
-```
-
-`attachmentId` is the id asked for. `mediaType` is `image/png`,
-`image/jpeg`, `image/webp` or `image/gif`. `bytes`, `width` and `height`
-are above 0 and describe the copy `imageRead` will send, so an application
-may keep a smaller copy that fits `limits` and answer for that one. `name`
-is optional, and never `null`. Karaka drops any other field. The answer is
-at most 256 KiB.
-
-**Read one photo**, for every model call of a chat that has it:
-
-```json
-{ "method": "imageRead", "body": { "chatId": "…", "id": "…" } }
-```
-
-`200` with the raw bytes, at most `maxBytes`. Karaka takes the type from
-the bytes, not from `Content-Type`.
-
-| Status | What Karaka does |
-| --- | --- |
-| `404`, `410` | The photo is gone, or isn't this chat's. A prompt naming it is refused; in a history, the model reads `[image no longer available; …]`. |
-| `408`, `425`, `429`, `5xx`, no answer in time | Temporary. The prompt fails with a 503; a model call is retried. |
-| Anything else but `200`, a redirect included | The prompt fails; in a history, the model reads `[image could not be loaded this time; …]`, and Karaka logs why. |
-
-**The application must check, on every call**, lookup and read alike:
-
-1. the token, as for a tool call: purpose `tools`, and a grant, without
-   which it refuses the call;
-2. that `chatId` is the grant's `chatId`;
-3. that each photo belongs to the grant's user;
-4. that the photo is in that chat, or was uploaded by that user and is in
-   no chat yet.
-
-**It must also check each photo when it is uploaded**: decode it, and keep
-only a whole PNG, JPEG, WebP or GIF whose real size it records. *Why:
-Karaka doesn't decode photos. A model provider refuses a request with a
-damaged one, and every later request of the chat repeats it.*
-
-It answers `404` when 3 or 4 fails, the same as for an id that never
-existed. *Why: Karaka passes on ids a browser wrote. Only the application
-knows whose they are.*
-
 ## Keys
 
 - **Karaka's signing key**: an ES256 private key, PKCS #8 PEM, read
@@ -252,6 +181,28 @@ A verifier that isn't configured (no keys) refuses every token with
 | App → Karaka: `app`/`service-api` token for `/v1/health` (`delegated-access`, the app's `checkKarakaStorage`) | `health`. |
 | App → Karaka: `app`/`service-api` token for the chat API under `/v1` (`DelegatedServerAuth.authenticate`, used by application-http) | `chats`, for an application with public keys. An application without keys keeps server-auth's fixed `chatCredential` (Karaka's generic mode); one application can't have both. |
 | Browser credentials and the events credential (`tokens.ts`, `karaka-browser-auth`) | Not service tokens; unchanged here. |
+
+### What the application admits
+
+The admission's `body` is what the browser sent, with one change: for
+`applicationPrompt`, `/chat`'s prompts included, a photo in `content` is
+described rather than sent.
+
+```json
+{ "method": "applicationPrompt",
+  "body": { "chatId": "…", "requestId": "…", "content": [
+    { "type": "text", "text": "…" },
+    { "type": "image", "attachmentId": "sha256:…", "mediaType": "image/jpeg",
+      "bytes": 123456, "width": 1600, "height": 1200, "name": "…" }] } }
+```
+
+`name` is left out when the browser gave none. Karaka has already checked the
+photo: it is whole, of its `mediaType`, and within the limits on an image and
+on a message. A prompt with one that isn't is refused without asking the
+application, so it may count what it admits. The same `attachmentId` is in the
+chat's log, and with the chat's id gives the photo's key in a lasting store
+(`port-notes.md`, "Images"). *Why: the photo may be megabytes, and the
+application needs only its facts to decide.*
 
 ## Implementation and tests
 

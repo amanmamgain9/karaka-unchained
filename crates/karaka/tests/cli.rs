@@ -4542,98 +4542,136 @@ fn the_browser_chat_streams_a_prompt_steers_and_attaches() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The application [`the_browser_chat_sends_the_applications_photo`] talks
-/// to: it admits every prompt, says what its one photo is, and sends it
-/// until `gone`. Each image call is checked as an application checks it.
-struct PhotoApplication {
-    address: SocketAddr,
-    /// The image calls' bodies.
-    calls: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-    gone: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-const PHOTO: &[u8] = b"\x89PNG\r\n\x1a\nnot much of a photo";
-
-impl PhotoApplication {
-    fn new(karaka_public: &str) -> Self {
-        use karaka_server_auth::token::{Keys, Party, Purpose, Verifier};
-        use std::sync::atomic::Ordering;
-
-        let verifier = Verifier::new(
-            Party::Karaka("local".into()),
-            Party::App("app".into()),
-            Keys::new([("karaka-1", karaka_public)]).unwrap(),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let calls = std::sync::Arc::<std::sync::Mutex<Vec<Value>>>::default();
-        let gone = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
-        let (kept, photo_gone) = (calls.clone(), gone.clone());
-        thread::spawn(move || {
-            for socket in listener.incoming() {
-                let mut socket = socket.unwrap();
-                let request = read_request(&mut socket);
-                let call: Value = serde_json::from_str(body(&request)).unwrap();
-                let json =
-                    |value: Value| http_response("200 OK", &[], &value.to_string()).into_bytes();
-                let answer = if request.starts_with("POST /admission ") {
-                    json(serde_json::json!({
-                        "owner": { "applicationId": "app", "tenantId": "tenant", "userId": "user" },
-                        "grant": "grant-1", "expiresAt": unix_now() * 1000 + 600_000 }))
-                } else {
-                    assert!(request.starts_with("POST /images "), "{request}");
-                    let token = request
-                        .lines()
-                        .find_map(|line| line.strip_prefix("authorization: Bearer "))
-                        .unwrap();
-                    let verified = verifier.verify(token, Purpose::Tools, unix_now()).unwrap();
-                    assert_eq!(verified.grant.as_deref(), Some("grant-1"));
-                    kept.lock().unwrap().push(call.clone());
-                    if call["method"] == "imageLookup" {
-                        json(serde_json::json!({ "images": [{
-                            "attachmentId": "photo-1", "mediaType": "image/png",
-                            "bytes": PHOTO.len(), "width": 40, "height": 30 }] }))
-                    } else if photo_gone.load(Ordering::SeqCst) {
-                        http_response("410 Gone", &[], "").into_bytes()
-                    } else {
-                        let head = format!(
-                            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                            PHOTO.len()
-                        );
-                        [head.as_bytes(), PHOTO].concat()
-                    }
-                };
-                socket.write_all(&answer).unwrap();
-            }
-        });
-        Self {
-            address,
-            calls,
-            gone,
+/// The application's admission for
+/// [`a_photo_goes_from_a_prompt_to_the_model_and_the_log`]: it admits every
+/// prompt, and keeps what it was asked.
+fn admit_everything() -> (SocketAddr, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let asked = std::sync::Arc::<std::sync::Mutex<Vec<Value>>>::default();
+    let kept = asked.clone();
+    thread::spawn(move || {
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let request = read_request(&mut socket);
+            assert!(request.starts_with("POST /admission "), "{request}");
+            kept.lock()
+                .unwrap()
+                .push(serde_json::from_str(body(&request)).unwrap());
+            let answer = serde_json::json!({
+                "owner": { "applicationId": "app", "tenantId": "tenant", "userId": "user" },
+                "grant": "grant-1", "expiresAt": unix_now() * 1000 + 600_000 });
+            socket
+                .write_all(http_response("200 OK", &[], &answer.to_string()).as_bytes())
+                .unwrap();
         }
-    }
+    });
+    (address, asked)
 }
 
-// `serve` with an attachment-application row: a browser's prompt names the
-// application's photo, which goes to the model as base64 with that prompt
-// and with the next one, until the application no longer has it.
+/// A store that speaks S3, on localhost: each object's path, and its bytes.
+type Objects = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>;
+
+fn s3_store() -> (SocketAddr, Objects) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let objects = Objects::default();
+    let kept = objects.clone();
+    thread::spawn(move || {
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let mut request = Vec::new();
+            let (head, start) = loop {
+                let mut chunk = [0; 4096];
+                let read = socket.read(&mut chunk).unwrap();
+                request.extend_from_slice(&chunk[..read]);
+                if let Some(at) = request.windows(4).position(|end| end == b"\r\n\r\n") {
+                    break (String::from_utf8(request[..at].to_vec()).unwrap(), at + 4);
+                }
+            };
+            assert!(
+                head.contains("authorization: AWS4-HMAC-SHA256 Credential=store-id/"),
+                "{head}"
+            );
+            let mut line = head.split(' ');
+            let (method, path) = (line.next().unwrap(), line.next().unwrap());
+            let mut objects = kept.lock().unwrap();
+            let answer = if method == "PUT" {
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "));
+                let length: usize = length.unwrap().parse().unwrap();
+                while request.len() < start + length {
+                    let mut chunk = [0; 4096];
+                    let read = socket.read(&mut chunk).unwrap();
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                objects.insert(path.to_owned(), request[start..].to_vec());
+                http_response("200 OK", &[], "").into_bytes()
+            } else if let Some(object) = objects.get(path) {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    object.len()
+                );
+                [head.as_bytes(), object].concat()
+            } else {
+                http_response(
+                    "404 Not Found",
+                    &[],
+                    "<Error><Code>NoSuchKey</Code></Error>",
+                )
+                .into_bytes()
+            };
+            socket.write_all(&answer).unwrap();
+        }
+    });
+    (address, objects)
+}
+
 #[test]
-fn the_browser_chat_sends_the_applications_photo() {
+fn a_photo_goes_from_a_prompt_to_the_model_and_the_log() {
+    a_photos_journey(None);
+}
+
+// With an `attachment-s3` row, the photo is copied there, and read back once
+// it is no longer on disk.
+#[test]
+fn a_photo_no_longer_on_disk_comes_back_from_the_lasting_store() {
+    a_photos_journey(Some(s3_store()));
+}
+
+// `serve` with no attachment-local row: a browser's prompt carries a photo,
+// which goes to the model as base64 with that prompt and with the next one,
+// from the harness home's folder, until it is no longer there. Then an
+// application's server sends one over `/v1`.
+fn a_photos_journey(store: Option<(SocketAddr, Objects)>) {
+    use karaka_server_auth::token::{Party, Purpose, Signer};
     use std::io::BufRead;
 
-    let dir = scratch("browser-photo");
+    const PHOTO: &[u8] = include_bytes!("../../karaka-attachment-local/tests/samples/3x2.png");
+    const ID: &str = "sha256:eee42a7dcf3e6ce5ea32bc53b8e1c25d43db6878e7494e6098b3dd1daffc3e92";
+
+    let dir = scratch(if store.is_some() {
+        "photo-store"
+    } else {
+        "photo"
+    });
+    let store_row = store.as_ref().map_or_else(String::new, |(address, _)| {
+        format!(
+            "- id: attachment-s3\n  config:\n    endpoint: http://{address}/s3\n    region: local\n    bucket: chat\n    accessKeyIdCredential: STORE_ID\n    secretAccessKeyCredential: STORE_SECRET\n"
+        )
+    });
     let (browser, browser_pem) = browser_key();
-    let (karaka_private, karaka_public) = service_key();
-    let (_, app_public) = service_key();
+    let (karaka_private, _) = service_key();
+    let (app_private, app_public) = service_key();
     let indent = |pem: &str, by: usize| -> String {
         pem.lines()
             .map(|line| format!("{}{line}\n", " ".repeat(by)))
             .collect()
     };
-    let application = PhotoApplication::new(&karaka_public);
-    let app = application.address;
+    let (app, admitted) = admit_everything();
     let (address, model) = serve(
-        ["A cat.", "Still a cat.", "It's gone."]
+        ["A cat.", "Still a cat.", "It's gone.", "A cat too."]
             .map(|reply| streamed(&anthropic_text(reply)))
             .to_vec(),
     );
@@ -4643,8 +4681,7 @@ fn the_browser_chat_sends_the_applications_photo() {
             "- name: server-auth\n  config:\n    karakaId: local\n    signingKeyId: karaka-1\n    signingKeyCredential: KARAKA_SIGNING_KEY\n    applications:\n      - id: app\n        publicKeys:\n          - kid: app-1\n            publicKey: |\n{}\
              - id: browser-auth\n  config:\n    applicationId: app\n    issuer: https://app.example\n    audience: karaka\n    maxTokenAgeSeconds: 1800\n    keys:\n      - id: browser-1\n        algorithm: ES256\n        publicKey: |\n{}\
              - id: application-http\n  config:\n    path: /v1\n    handleQuestions: false\n\
-             - id: delegated-access\n  config:\n    applicationId: app\n    admissionUrl: http://{app}/admission\n    origins: [https://app.example]\n    chatAgentId: main\n\
-             - id: attachment-application\n  config:\n    applicationId: app\n    url: http://{app}/images\n    limits: {{ maxImageBytes: 1000 }}\n",
+             - id: delegated-access\n  config:\n    applicationId: app\n    admissionUrl: http://{app}/admission\n    origins: [https://app.example]\n    chatAgentId: main\n{store_row}",
             indent(&app_public, 14),
             indent(&browser_pem, 10),
         ),
@@ -4660,12 +4697,13 @@ fn the_browser_chat_sends_the_applications_photo() {
     for name in VARIABLES {
         command.env_remove(name);
     }
-    let nowhere = std::env::temp_dir().join(format!("karaka-cli-no-skills-{}", std::process::id()));
-    for name in ["DSH_HOME", "DSH_AGENTS_HOME", "DSH_BUNDLED_SKILL_DIR"] {
-        command.env(name, nowhere.join(name));
-    }
     command
+        .env("DSH_HOME", dir.join("home"))
+        .env("DSH_AGENTS_HOME", dir.join("agents"))
+        .env("DSH_BUNDLED_SKILL_DIR", dir.join("skills"))
         .env("ANTHROPIC_API_KEY", "test-key")
+        .env("STORE_ID", "store-id")
+        .env("STORE_SECRET", "store-secret")
         .env("ANTHROPIC_BASE_URL", format!("http://{address}"))
         .env("KARAKA_PORT", "0")
         .env("KARAKA_PLUGINS", dir.join("plugins.yml"))
@@ -4681,16 +4719,13 @@ fn the_browser_chat_sends_the_applications_photo() {
         .strip_prefix("karaka: listening on http://")
         .unwrap_or_else(|| panic!("{line:?}"))
         .to_owned();
-    let token = browser_token(&browser, "chat-1");
-    let prompt = |request: &str, content: Value| -> Vec<Value> {
-        let body = serde_json::json!({ "op": "prompt", "chatId": "chat-1", "after": -1,
-                                       "requestId": request, "content": content })
-        .to_string();
+    let post = |path: &str, token: &str, body: Value| -> String {
+        let body = body.to_string();
         let mut socket = TcpStream::connect(&origin).unwrap();
         socket
             .write_all(
                 format!(
-                    "POST /karaka/browser/chat HTTP/1.1\r\nHost: x\r\nOrigin: https://app.example\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "POST {path} HTTP/1.1\r\nHost: x\r\nOrigin: https://app.example\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .as_bytes(),
@@ -4698,6 +4733,16 @@ fn the_browser_chat_sends_the_applications_photo() {
             .unwrap();
         let mut answer = String::new();
         socket.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let token = browser_token(&browser, "chat:1");
+    let prompt = |request: &str, content: Value| {
+        let answer = post(
+            "/karaka/browser/chat",
+            &token,
+            serde_json::json!({ "op": "prompt", "chatId": "chat:1", "after": -1,
+                                "requestId": request, "content": content }),
+        );
         assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
         let frames = ndjson_frames(&answer);
         assert_eq!(
@@ -4705,17 +4750,56 @@ fn the_browser_chat_sends_the_applications_photo() {
             &serde_json::json!({ "type": "end", "reason": "turn" }),
             "{frames:?}"
         );
-        frames
     };
     let text = |text: &str| serde_json::json!({ "type": "text", "text": text });
 
-    let photo = serde_json::json!({ "type": "image", "attachmentId": "photo-1" });
+    let data = karaka_browser_auth::encode_standard(PHOTO);
+    let photo = serde_json::json!({ "type": "image", "mediaType": "image/png", "data": data });
     prompt("r1", serde_json::json!([text("What is this?"), photo]));
     prompt("r2", serde_json::json!([text("Are you sure?")]));
-    application
-        .gone
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let folder = dir.join("home/attachments/v1");
+    let hash = ID.strip_prefix("sha256:").unwrap();
+    let file = folder.join("chat=3A1").join(hash);
+    if let Some((_, objects)) = &store {
+        // The copy is made in the background; the marker says it is done.
+        let marker = file.with_extension("saved");
+        let tries = (0..500).take_while(|_| !marker.exists());
+        tries.for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
+        let path = format!("/s3/chat/photos/chat%3D3A1/{hash}");
+        assert_eq!(
+            objects.lock().unwrap().get(&path).map(Vec::as_slice),
+            Some(PHOTO)
+        );
+    }
+    std::fs::remove_file(&file).unwrap();
     prompt("r3", serde_json::json!([text("And now?")]));
+
+    // An application's server has no admission to go through.
+    let app = Signer::new(
+        "app-1",
+        karaka_jws::SigningKey::from_pkcs8_pem(&app_private).unwrap(),
+    );
+    let server = |path: &str, fields: Value| {
+        let (from, to) = (Party::App("app".into()), Party::Karaka("local".into()));
+        let token = app
+            .sign(&from, &to, Purpose::Chats, None, unix_now())
+            .unwrap();
+        let mut body = serde_json::json!({ "tenantId": "tenant", "userId": "user" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        post(path, &token, body)
+    };
+    let created = server(
+        "/v1/chats",
+        serde_json::json!({ "agentId": "main", "chatId": "chat-2" }),
+    );
+    assert!(created.starts_with("HTTP/1.1 201 "), "{created}");
+    let sent = server(
+        "/v1/chats/chat-2/messages",
+        serde_json::json!({ "requestId": "r4", "content": [photo] }),
+    );
+    assert!(sent.starts_with("HTTP/1.1 202 "), "{sent}");
 
     let sent: Vec<Value> = model
         .join()
@@ -4725,7 +4809,6 @@ fn the_browser_chat_sends_the_applications_photo() {
         .collect();
     // The whole conversation as each request has it, `shown` in the photo's
     // place, and the cache marker on its last block.
-    let data = karaka_browser_auth::encode_standard(PHOTO);
     let image = serde_json::json!({ "type": "image",
         "source": { "type": "base64", "media_type": "image/png", "data": data } });
     let context = sent[0]["messages"][1].clone();
@@ -4757,34 +4840,29 @@ fn the_browser_chat_sends_the_applications_photo() {
     };
     assert_eq!(sent[0]["messages"], conversation(&image, 1));
     assert_eq!(sent[1]["messages"], conversation(&image, 2));
+    let gone = text("[image no longer available; earlier replies in this chat may have seen it]");
+    let shown = if store.is_some() { &image } else { &gone };
+    assert_eq!(sent[2]["messages"], conversation(shown, 3));
+    assert_eq!(file.exists(), store.is_some(), "kept on disk again");
     assert_eq!(
-        sent[2]["messages"],
-        conversation(
-            &text("[image no longer available; earlier replies in this chat may have seen it]"),
-            3
-        )
+        sent[3]["messages"][0],
+        serde_json::json!({ "role": "user", "content": [image] })
     );
-    let lookup = serde_json::json!({ "method": "imageLookup", "body": {
-        "chatId": "chat-1", "ids": ["photo-1"],
-        "limits": { "maxBytes": 1000, "maxDimension": 8000 } } });
-    let read = serde_json::json!({ "method": "imageRead",
-        "body": { "chatId": "chat-1", "id": "photo-1" } });
+    // The application was asked once a prompt, and told the photo's facts.
+    let facts = serde_json::json!({ "type": "image", "attachmentId": ID,
+        "mediaType": "image/png", "bytes": PHOTO.len(), "width": 3, "height": 2 });
+    let asked = |request: &str, content: Value| {
+        serde_json::json!({ "method": "applicationPrompt", "body": {
+            "chatId": "chat:1", "requestId": request, "content": content } })
+    };
     assert_eq!(
-        *application.calls.lock().unwrap(),
-        [lookup, read.clone(), read.clone(), read]
+        *admitted.lock().unwrap(),
+        [
+            asked("r1", serde_json::json!([text("What is this?"), facts])),
+            asked("r2", serde_json::json!([text("Are you sure?")])),
+            asked("r3", serde_json::json!([text("And now?")])),
+        ]
     );
-    // The log has the reference and no bytes.
-    let logged = stored_events(&dir.join("sessions"), "chat-1");
-    let message = logged
-        .iter()
-        .find(|event| event["type"] == "user/message")
-        .unwrap();
-    assert_eq!(
-        message["data"]["content"][1],
-        serde_json::json!({ "type": "image", "attachment": { "attachmentId": "photo-1",
-            "mediaType": "image/png", "bytes": PHOTO.len(), "width": 40, "height": 30 } })
-    );
-    assert!(!Value::Array(logged).to_string().contains(&data));
 
     let killed = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
@@ -4796,24 +4874,26 @@ fn the_browser_chat_sends_the_applications_photo() {
     stderr.read_to_string(&mut rest).unwrap();
     assert!(status.success(), "{rest}");
 
-    // `ask` reads the same file, and mounts neither row, as it serves no
-    // browser.
-    let (address, model) = serve_once(streamed(ANTHROPIC_HELLO));
-    let output = karaka(
-        &["ask", "hi"],
-        &[
-            ("ANTHROPIC_API_KEY", "test-key".into()),
-            ("ANTHROPIC_BASE_URL", format!("http://{address}")),
-            (
-                "KARAKA_PLUGINS",
-                dir.join("plugins.yml").display().to_string(),
-            ),
-            ("KARAKA_SIGNING_KEY", karaka_private.replace('\n', "\\n")),
-        ],
-        "",
+    // The logs have the reference and no bytes.
+    let mut reference = facts;
+    reference.as_object_mut().unwrap().remove("type");
+    for (chat, at) in [("chat:1", 1), ("chat-2", 0)] {
+        let logged = stored_events(&dir.join("sessions"), chat);
+        let message = logged
+            .iter()
+            .find(|event| event["type"] == "user/message")
+            .unwrap();
+        assert_eq!(
+            message["data"]["content"][at],
+            serde_json::json!({ "type": "image", "attachment": reference })
+        );
+        assert!(!Value::Array(logged).to_string().contains(&data));
+    }
+    // Nothing else is in the folder: the second chat's photo is its own.
+    assert_eq!(
+        std::fs::read(folder.join("chat-2").join(hash)).unwrap(),
+        PHOTO
     );
-    assert!(output.status.success(), "{}", self::text(&output.stderr));
-    model.join().unwrap();
 }
 
 // `serve`'s browser chat, answer and cancel: the model's question in a

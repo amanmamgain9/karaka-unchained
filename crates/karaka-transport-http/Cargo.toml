@@ -25,8 +25,12 @@ karaka-agent.workspace = true
 karaka-agent-presets.workspace = true
 karaka-agent-default-model.workspace = true
 karaka-model.workspace = true
-# The images a prompt names, and the limits they stay within.
+# The images a prompt carries: their limits, and where they are saved.
 karaka-attachment.workspace = true
+# Their base64.
+karaka-jws.workspace = true
+# Saves a prompt's images side by side.
+futures-util.workspace = true
 # Sessions: live, durable, and observed.
 karaka-session.workspace = true
 karaka-session-persistence.workspace = true
@@ -47,6 +51,8 @@ ring = "0.17"
 
 [dev-dependencies]
 futures-core.workspace = true
+# Where the tests' photos are checked and saved.
+karaka-attachment-local.workspace = true
 karaka-user-approval.workspace = true
 karaka-agent-loop.workspace = true
 karaka-session-jsonl.workspace = true
@@ -55,4 +61,4 @@ karaka-system-prompt.workspace = true
 karaka-tools.workspace = true
 karaka-scope.workspace = true
 karaka-tool-ask-user.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "macros", "time", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "macros", "time", "net", "io-util", "test-util"] }

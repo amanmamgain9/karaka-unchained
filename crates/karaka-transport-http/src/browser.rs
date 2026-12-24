@@ -36,10 +36,13 @@ use tokio::io::{ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use crate::body::RequestBody;
 use crate::controller::{Address, ApplicationChats, Follow, FollowFrame};
-use crate::error::{ATTACHMENT_INVALID, ATTACHMENT_UNAVAILABLE, AppError};
-use crate::routes::{json_response, read_object};
-use crate::wire;
+use crate::error::{
+    ATTACHMENT_INVALID, ATTACHMENT_UNAVAILABLE, AppError, REQUEST_TOO_LARGE, REQUEST_TOO_SLOW,
+};
+use crate::routes::json_response;
+use crate::wire::{self, Content};
 use crate::ws::{self, Incoming, ReadError};
 use karaka_session::random_uuid;
 
@@ -200,6 +203,8 @@ pub fn failure(error: &AppError) -> (u16, Value) {
         Some("BAD_REQUEST") => (400, "gateway/bad-request", "Invalid request"),
         Some(ATTACHMENT_INVALID) => (400, ATTACHMENT_INVALID, error.message.as_str()),
         Some(ATTACHMENT_UNAVAILABLE) => (503, ATTACHMENT_UNAVAILABLE, "Images are unavailable"),
+        Some(REQUEST_TOO_LARGE) => (413, "gateway/bad-request", error.message.as_str()),
+        Some(REQUEST_TOO_SLOW) => (408, "gateway/bad-request", error.message.as_str()),
         _ => (500, "gateway/internal", "Browser operation failed"),
     };
     (
@@ -601,7 +606,14 @@ impl Browser {
         method: &str,
         request: Request,
     ) -> Result<Response, AppError> {
-        let body = read_object(request.into_body(), self.max_body_bytes).await?;
+        let photos = method == "applicationPrompt";
+        let RequestBody {
+            value: mut body,
+            room,
+        } = self
+            .chats
+            .read_object(request.into_body(), self.max_body_bytes, photos)
+            .await?;
         if method == "events" {
             strict(&body, &[])?;
             self.admit(caller).await?;
@@ -645,17 +657,11 @@ impl Browser {
             "applicationPrompt" => {
                 let map = strict(&body, &["requestId", "content", "chatId"])?;
                 let chat = SessionId::new(text(map, "chatId")?);
-                let mut backend = map.clone();
-                backend.remove("chatId");
-                backend.insert("tenantId".into(), json!("-"));
-                backend.insert("userId".into(), json!("-"));
-                let prompt = wire::Prompt::parse(&Value::Object(backend))?;
+                let request_id = text(map, "requestId")?;
+                let content = Content::parse_list(body["content"].take())?;
+                let content = chats.check_content(content, room).await?;
                 chats
-                    .prompt(
-                        &Self::address(caller, chat),
-                        &prompt.request_id,
-                        &prompt.content,
-                    )
+                    .prompt(&Self::address(caller, chat), &request_id, &content)
                     .await?
             }
             "applicationHistory" => {

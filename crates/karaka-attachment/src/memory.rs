@@ -3,7 +3,7 @@ use std::sync::{PoisonError, RwLock};
 
 use crate::{
     AttachmentError, AttachmentErrorKind, AttachmentFuture, Attachments, ImageBytes, ImageLimits,
-    ImageRef,
+    ImageRef, SaveImage,
 };
 
 /// Photos a host sets, held in memory: for tests.
@@ -72,16 +72,14 @@ impl Attachments for InMemoryAttachments {
         self.limits
     }
 
-    fn lookup<'a>(
-        &'a self,
-        session_id: &'a str,
-        ids: &'a [String],
-    ) -> AttachmentFuture<'a, Vec<ImageRef>> {
-        Box::pin(async move {
-            ids.iter()
-                .map(|id| Ok(self.find(session_id, id)?.0))
-                .collect()
-        })
+    /// Fails: a host sets these photos with [`insert`](Self::insert).
+    fn check<'a>(&'a self, _: &'a SaveImage) -> AttachmentFuture<'a, ImageRef> {
+        Box::pin(async { Err(read_only()) })
+    }
+
+    /// Fails, as [`check`](Attachments::check) does.
+    fn save<'a>(&'a self, _: &'a str, _: SaveImage) -> AttachmentFuture<'a, ImageRef> {
+        Box::pin(async { Err(read_only()) })
     }
 
     fn read<'a>(
@@ -91,4 +89,11 @@ impl Attachments for InMemoryAttachments {
     ) -> AttachmentFuture<'a, ImageBytes> {
         Box::pin(async move { Ok(self.find(session_id, &image.attachment_id)?.1) })
     }
+}
+
+fn read_only() -> AttachmentError {
+    AttachmentError::new(
+        AttachmentErrorKind::WriteFailed,
+        "photos held in memory are set by their host",
+    )
 }

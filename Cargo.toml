@@ -51,7 +51,6 @@ bytes = "=1.12.1"
 # The workspace's own crates, so each one names its siblings the same way.
 karaka-kernel = { path = "crates/karaka-kernel" }
 karaka-attachment = { path = "crates/karaka-attachment" }
-karaka-attachment-application = { path = "crates/karaka-attachment-application" }
 karaka-model = { path = "crates/karaka-model" }
 karaka-sse = { path = "crates/karaka-sse" }
 karaka-session = { path = "crates/karaka-session" }
@@ -106,4 +105,6 @@ karaka-retry = { path = "crates/karaka-retry" }
 karaka-session-jsonl = { path = "crates/karaka-session-jsonl" }
 karaka-session-postgres = { path = "crates/karaka-session-postgres" }
 karaka-fs-local = { path = "crates/karaka-fs-local" }
+karaka-attachment-local = { path = "crates/karaka-attachment-local" }
 karaka-web-search-deepseek = { path = "crates/karaka-web-search-deepseek" }
+karaka-attachment-s3 = { path = "crates/karaka-attachment-s3" }

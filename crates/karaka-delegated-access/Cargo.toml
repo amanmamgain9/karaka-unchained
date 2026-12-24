@@ -13,7 +13,6 @@ karaka-kernel.workspace = true
 karaka-webserver.workspace = true
 http.workspace = true
 http-body.workspace = true
-http-body-util.workspace = true
 bytes.workspace = true
 # The browser credential, and who it names.
 karaka-browser-auth.workspace = true
@@ -43,8 +42,9 @@ tokio = { workspace = true, features = ["rt", "time", "macros"] }
 [dev-dependencies]
 karaka-jws.workspace = true
 # The whole runtime karaka-transport-http's tests run, whose `common` the
-# steering tests share, and the photos a prompt names.
+# steering tests share, and the photos a prompt carries.
 karaka-attachment.workspace = true
+karaka-attachment-local.workspace = true
 karaka-model.workspace = true
 karaka-agent-default-model.workspace = true
 karaka-agent-loop.workspace = true

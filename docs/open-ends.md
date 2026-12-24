@@ -4,7 +4,7 @@ Everything left undone, in one place. `port-notes.md` explains each item
 in the section named after it. When a step finishes, add what it left
 undone here, and delete anything it closed.
 
-Last updated 2026-12-24, after images, step B.
+Last updated 2026-12-24, after images.
 
 ## Needs you
 
@@ -394,9 +394,8 @@ Last updated 2026-12-24, after images, step B.
   `read_mcp_resource` tools over every server's resources, isn't ported.
   (MCP client, step B)
 - **Images from MCP tools** are refused as text, as dsh refuses them
-  without an attachment store. Admitting them needs somewhere to save
-  them, which the attachment seam leaves to the application, and tool
-  results that carry images. (MCP client, step B; Images, step A)
+  without an attachment store. There is one now; admitting them waits on
+  tool results that carry images. (MCP client, step B; Images)
 - **Not covered by a real-process test:** reconnecting after a stdio
   server crashes, and the official reference servers
   (`server-everything`, `server-filesystem`) of dsh's e2e suite. The
@@ -455,28 +454,30 @@ Last updated 2026-12-24, after images, step B.
   snapshot carries dsh's in-memory `SessionHeader`, written here in the
   stored header's key order (`version`, `id`, `createdAt`, …), which dsh's
   in-memory object is assumed to share. (HTTP ingress, step 4)
-- **The SDK's inline images are refused.** `@karaka-ai/sdk`'s image part
-  (`mediaType`, `data`) parses, and is refused with a message asking for an
-  `attachmentId`. The SDK needs the new part, and its application side the
-  two image calls. (Images, step B)
 - **Old images aren't offloaded.** `ImageLimits` caps a chat at 20 images
   and 15 MiB, where dsh takes old images out as the chat grows
   (`compaction-image-offload`), so a chat at the cap takes no more photos
-  until a compaction condenses the messages holding them. A photo deleted
-  in the application still counts. Karaka reads an `image/offload` mark
-  but never writes one. (Images, steps A and B)
-- **Photos are read again for every step.** Nothing keeps the bytes
-  between the model calls of one turn, so a turn with five tool rounds
-  reads each photo six times. (Images, step A)
-- **A turn that outlives its grant loses its photos.** A grant lasts 15
-  minutes at most, so in a turn that waits longer for an answer or an
-  approval, the model reads `[image could not be loaded this time; …]` for them until
-  the next message. (Images, step B)
-- **A slow image lookup holds the chat's lock,** for `timeoutMs` at most,
-  so a Stop sent meanwhile waits for it. (Images, step B)
-- **The chat API has no grants.** A prompt from an application's server
-  over `/v1` brings none, so its images can be used only while a browser
-  prompt's grant for the same chat is good. (Images, step B)
+  until a compaction condenses the messages holding them. Karaka reads an
+  `image/offload` mark but never writes one. (Images)
+- **A photo damaged inside is still accepted.** Karaka checks that a file is
+  whole, but decodes no pixels. A provider may refuse such a photo, and with
+  it every later request of the chat. (Images)
+- **A photo is only on this machine until it is copied.** A machine lost
+  before then takes it along, and the chat goes on with a note in its place.
+  Shutting down doesn't wait for copies; the next runtime on the same folder
+  makes them. (Images)
+- **Photos keep their hidden data,** the place they were taken among it. They
+  are kept, copied and sent to the model provider as they came. Removing it
+  means rewriting each file, or asking applications to. (Images)
+- **Nothing shows a photo to a browser.** The history has the reference, and
+  no route serves the bytes. An application shows them from the lasting store,
+  so without one its users don't see their photos again. (Images)
+- **A deleted chat keeps its photos.** Karaka deletes no chats, so whoever
+  does has to delete the chat's folder here and in the lasting store. A photo
+  saved for a message that then failed to queue stays too. (Images)
+- **A new lasting store starts without the old photos.** The `.saved` markers
+  don't say which store has a photo, so after pointing Karaka at another one
+  they have to be deleted, and photos already cleared copied across. (Images)
 - **Model selection doesn't check efforts per model.** `selectModel`'s
   `resolveCallConfig` checks the route, the exact model, and that the
   effort is one Karaka sends. dsh also rejects an effort that model
@@ -625,8 +626,7 @@ Last updated 2026-12-24, after images, step B.
   `context_window`, `max_tokens` and `input`: not pi-ai's `name`, `api`,
   `baseURL`, reasoning, `compat` or `modelOverrides`, nor a route's
   `defaultInput`. DeepSeek's catalog entries likewise read none of dsh's
-  names, image limits or update modes. (Compaction, step C; Images, step
-  A)
+  names, image limits or update modes. (Compaction, step C; Images)
 - **The env setup can't list models.** `KARAKA_PROVIDER=openai` serves
   `KARAKA_MODEL` alone, sized by pi-ai's catalog or its 262,144 guess, and
   no variable sets a window; an `anthropic` setup whose model is outside
@@ -724,7 +724,7 @@ From Play This Life's plugin list:
   yet, such as `delegated-access`; it knows `mcp-client`,
   `application-catalog`, `server-auth`, `mcp-application`,
   `application-http`, `browser-auth`, `application-run-policy`,
-  `assessment-events`, `attachment-application`, `session-postgres`,
+  `assessment-events`, `attachment-local`, `attachment-s3`, `session-postgres`,
   `compaction-basic`,
   `tool-result-pruner`, `deepseek-llm-api-extensions`,
   `session-log-deepseek`, `session-query-sqlite` and `tool-todo`. Play This

@@ -20,6 +20,7 @@
 //! credentials from `karaka-browser-auth`, its application methods over
 //! HTTP, and a WebSocket at `<browserPath>/socket` (`ws.rs`).
 
+mod body;
 mod browser;
 mod controller;
 mod error;
@@ -49,6 +50,7 @@ use karaka_user_approval::{ApprovalAnswerer, ApprovalService};
 use karaka_user_questions::UserQuestions;
 use karaka_webserver::{RouteKind, UpgradeRoute, WebRoute, WebServer};
 
+pub use body::{BodyError, RequestBody, Room};
 pub use browser::{
     BROWSER_EVENTS, BROWSER_METHODS, Browser, BrowserConfig, CLOSE_FAILED, CLOSE_FORBIDDEN,
     CLOSE_PROTOCOL, CLOSE_UNAUTHORIZED, failure,
@@ -57,6 +59,7 @@ pub use controller::{Address, ApplicationChats, ControllerPorts, Follow, FollowF
 pub use error::{ATTACHMENT_INVALID, ATTACHMENT_UNAVAILABLE, AppError, Exposed, expose};
 pub use hub::{Hub, Live, Subscription};
 pub use karaka_session::random_uuid;
+pub use prompt::CheckedContent;
 pub use questions::{ApplicationAnswerer, Interactions};
 pub use routes::Routes;
 pub use state::{ApplicationState, application_state, fold};
@@ -65,7 +68,8 @@ pub use wire::{
     KARAKA_APPLICATION_API_PATH, ModelRequest, Prompt, Respond, project, sse,
 };
 
-/// The default largest body, 1 MiB. (Karaka: `maxBodyBytes`'s default.)
+/// The default largest body, 1 MiB, a prompt's photos not counted.
+/// (Karaka: `maxBodyBytes`'s default.)
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1_048_576;
 
 /// (Karaka: `Config`.)
@@ -77,7 +81,8 @@ pub struct TransportConfig {
     pub handle_questions: bool,
     /// The route prefix. Default `/v1`.
     pub path: String,
-    /// The largest JSON body taken. Default 1 MiB.
+    /// The largest JSON body taken, a prompt's photos not counted. Default
+    /// 1 MiB.
     pub max_body_bytes: usize,
 }
 

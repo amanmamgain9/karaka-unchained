@@ -19,7 +19,8 @@ use karaka_agent_loop::{AgentLoopPlugin, LoopConfig};
 use karaka_agent_presets::AgentPresets;
 use karaka_application_run_policy::RunPolicyPlugin;
 use karaka_assessment_events::AssessmentEventsPlugin;
-use karaka_attachment_application::AttachmentApplicationPlugin;
+use karaka_attachment_local::{AttachmentLocalConfig, AttachmentLocalPlugin};
+use karaka_attachment_s3::AttachmentS3Plugin;
 use karaka_browser_auth::BrowserAuthPlugin;
 use karaka_compaction::CompactionHooksPlugin;
 use karaka_compaction_basic::{CompactionBasicPlugin, Level as CompactionLevel};
@@ -72,6 +73,7 @@ use karaka_working_directory::WorkingDirectoryPlugin;
 
 use crate::config::Config;
 use crate::current_time::CurrentTimePlugin;
+use crate::plugins::Row;
 
 /// dsh's name for an effort level, as its adapters write `reasoningEffort`.
 fn effort_name(effort: Effort) -> &'static str {
@@ -257,6 +259,18 @@ pub fn loop_plugins(
     // serve every session's usage and context pressure, and compaction
     // reads its measurements.
     plugins.push(Box::new(TokenMeterPlugin));
+    // The photos in chats, for every command: `ask` and `chat` may carry on
+    // a chat that has some. With an `attachment-s3` row they have a lasting
+    // copy too.
+    let backup = global
+        .attachment_store
+        .take()
+        .map(|store| Box::new(AttachmentS3Plugin::new(store)) as Box<dyn DynPlugin>);
+    let photo_store = backup.is_some();
+    plugins.extend(attachment_plugins(
+        std::mem::take(&mut global.attachments),
+        backup,
+    ));
     // A chat's sessions kept as JSONL files under `KARAKA_SESSIONS`, or in
     // Postgres. Early in the list, so what requires the persistence port,
     // the authority among them, starts in its place, and the application
@@ -411,8 +425,9 @@ pub fn loop_plugins(
         keyed || run_policy.is_some() || (serving && (assessment.is_some() || delegated.is_some()));
     let web_search = std::mem::take(&mut global.web_search_deepseek).mounted();
     // DeepSeek search resolves its key through the credentials, as dsh's
-    // does with the `credentials` row its base bundle always mounts.
-    if global.server_auth.is_some() || tokens || web_search.is_some() {
+    // does with the `credentials` row its base bundle always mounts. The
+    // photo store's access keys come from there too.
+    if global.server_auth.is_some() || tokens || web_search.is_some() || photo_store {
         plugins.push(Box::new(CredentialsPlugin::with(
             crate::launch::credentials(),
         )));
@@ -495,14 +510,6 @@ pub fn loop_plugins(
                     .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
             ));
         }
-        // The photos of its chats, under those grants. `ask` and `chat`
-        // have no grant, so there an image reads as no longer available.
-        if let Some(config) = global.attachments {
-            plugins.push(Box::new(
-                AttachmentApplicationPlugin::new(config)
-                    .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}"))),
-            ));
-        }
     }
     // Last, so its clock pause is the outermost answerer: its
     // `answerer_first` comes after every other plugin's, delegated
@@ -513,6 +520,27 @@ pub fn loop_plugins(
         ));
     }
     Ok((plugins, storage))
+}
+
+/// The photos in chats, kept in a folder as dsh's base bundle mounts
+/// `attachment-local` (`bundle/base/cordis.patch.yml:143-147`), or as its
+/// row says. With `backup`, the plugin that provides a lasting store, they
+/// are copied there.
+fn attachment_plugins(
+    local: Row<AttachmentLocalConfig>,
+    backup: Option<Box<dyn DynPlugin>>,
+) -> Vec<Box<dyn DynPlugin>> {
+    let Some(config) = local.mounted() else {
+        return Vec::new();
+    };
+    let home = karaka_launch_environment::resolve_dsh_home(None, &|name| std::env::var(name).ok());
+    let folder = std::path::Path::new(&home).join("attachments/v1");
+    let photos = AttachmentLocalPlugin::new(config, folder)
+        .on_log(Arc::new(|line: &str| eprintln!("karaka: {line}")));
+    match backup {
+        None => vec![Box::new(photos)],
+        Some(backup) => vec![backup, Box::new(photos.with_backup())],
+    }
 }
 
 /// Where the plugins keep the sessions.
@@ -896,7 +924,100 @@ fn short(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::short;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use karaka_attachment::{
+        AttachmentBackup, AttachmentError, AttachmentErrorKind, AttachmentFuture, ImageMediaType,
+        SaveImage,
+    };
+    use karaka_attachment_local::AttachmentLocalConfig;
+    use karaka_kernel::{BoxError, DynPlugin, Plugin, PluginContext, PortId, Runtime};
+    use karaka_model::{ModelRegistry, ModelsPlugin};
+
+    use super::{attachment_plugins, short};
+    use crate::plugins::Row;
+
+    /// A lasting store in memory, as the `attachment-s3` row's plugin
+    /// provides one.
+    #[derive(Clone, Default)]
+    struct Lasting(Arc<Mutex<HashMap<String, Vec<u8>>>>);
+
+    impl AttachmentBackup for Lasting {
+        fn put<'a>(
+            &'a self,
+            key: &'a str,
+            _: ImageMediaType,
+            data: &'a [u8],
+        ) -> AttachmentFuture<'a, ()> {
+            self.0.lock().unwrap().insert(key.into(), data.into());
+            Box::pin(async { Ok(()) })
+        }
+
+        fn get<'a>(&'a self, key: &'a str, _: u64) -> AttachmentFuture<'a, Vec<u8>> {
+            let found = self.0.lock().unwrap().get(key).cloned();
+            Box::pin(async {
+                found.ok_or(AttachmentError::new(AttachmentErrorKind::NotFound, "gone"))
+            })
+        }
+    }
+
+    impl Plugin for Lasting {
+        fn name(&self) -> &str {
+            "lasting"
+        }
+
+        fn provides(&self) -> Vec<PortId> {
+            vec![PortId::of::<dyn AttachmentBackup>()]
+        }
+
+        async fn setup(&self, ctx: &mut PluginContext<'_>) -> Result<(), BoxError> {
+            ctx.provide::<dyn AttachmentBackup>(Arc::new(self.clone()));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn photos_are_copied_to_the_lasting_store_when_there_is_one() {
+        let folder = std::env::temp_dir().join(format!("karaka-photos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let row = || {
+            Row::Configured(AttachmentLocalConfig {
+                path: Some(folder.clone()),
+                ..AttachmentLocalConfig::default()
+            })
+        };
+        let start = |plugins: Vec<Box<dyn DynPlugin>>| async {
+            let mut all: Vec<Box<dyn DynPlugin>> = vec![Box::new(ModelsPlugin)];
+            all.extend(plugins);
+            let runtime = Runtime::start(all).await.unwrap();
+            runtime.get::<ModelRegistry>().attachments()
+        };
+        assert!(attachment_plugins(Row::Disabled, None).is_empty());
+        assert!(start(attachment_plugins(row(), None)).await.is_some());
+
+        let lasting = Lasting::default();
+        let backup: Box<dyn DynPlugin> = Box::new(lasting.clone());
+        let photos = start(attachment_plugins(row(), Some(backup))).await;
+        let photos = photos.unwrap();
+        let png = include_bytes!("../../karaka-attachment-local/tests/samples/3x2.png");
+        let image = SaveImage {
+            media_type: ImageMediaType::Png,
+            data: png.as_slice().into(),
+            name: None,
+        };
+        let reference = photos.save("chat", image).await.unwrap();
+        for _ in 0..500 {
+            if !lasting.0.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        let read = photos.read("chat", &reference).await.unwrap();
+        assert_eq!(read.data, png);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn a_short_result_is_shown_whole() {

@@ -9397,220 +9397,229 @@ From `packages/web/tool-web` (`src/index.ts`, `src/search.ts`,
 
 ## Images
 
-### Step A: everything but the prompt
+From dsh v0.2.1-rc.2: `packages/attachment/attachment` and
+`attachment-local`, the prompt admission
+(`api/session-controller/src/commands.ts:313-362`), and the image parts of
+`packages/llm/llm`, `llm-pi-ai` and `llm-deepseek`.
 
-From dsh v0.2.1-rc.2's `packages/attachment/attachment`, `packages/llm/llm`,
-`packages/llm/llm-pi-ai` and `packages/llm/llm-deepseek`. The application
-stores each photo and a prompt will carry its id. The log stores a
-reference, and right before a model call Karaka reads the bytes and the
-provider sends them inline as base64. Step B adds the prompt part, the
-implementation that asks the application, and its row.
+**How it works**
 
-**What was ported**
+1. A prompt carries the photo itself, in the SDK's image part:
+   `{ "type": "image", "mediaType", "data": <base64>, "name"? }`. It is the
+   same over `/v1`, in `/chat` and in the browser's `applicationPrompt`.
+2. Karaka decodes and checks it before anything else. Where the application
+   admits the prompt, it is sent the photo's facts in place of its data
+   (`service-tokens.md`, "What the application admits").
+3. Under the chat's lock, Karaka checks the model and the chat's limits,
+   saves the photo on its own disk, and logs a reference:
+   `{ "type": "image", "attachment": { attachmentId, mediaType, bytes, width,
+   height, name? } }`. Neither the log nor what a browser is sent holds data.
+4. Before each model call the photo is read from disk and sent inline.
+5. With a lasting store, a background task copies the photo there. The disk
+   is then a cache: old copies are cleared, and one that is missing is read
+   back.
 
-- **`karaka-attachment`, the seam** (`attachment/src/types.ts`,
-  `error.ts`, `index.ts`): `ImageRef` (dsh's `ImageAttachmentRef`, field
-  for field, unknown fields kept), the four media types, `ImageLimits`,
-  `AttachmentError` with dsh's codes, the `Attachments` trait, and
-  `InMemoryAttachments` for tests. It sits below `karaka-model`, whose
-  messages hold references, so it depends on no Karaka crate.
-- **Which models read images** (`inputModalities`):
-  `ModelInfo::reads_images`, false when nothing says so, as dsh's
-  `DEFAULT_INPUT` and `modelInfo` have it. A model entry's `input`
-  overrides pi-ai's catalog; an empty one states no answer for a pi-ai
-  route and is refused for DeepSeek's, each as dsh has it. The DeepSeek
-  profile's own catalog says yes for `deepseek-flash` only.
-- **The block in the log** (`ImageBlock`): `{ type: "image", attachment,
-  offloaded? }`, typed, and written back as it was read.
-- **Offloaded images** read as text, whether the block or an
-  `image/offload` event marks them (`projectOffloadedImages`,
-  `imageOffloadProjection`). Admission checked those events already; now
-  they change the history too.
-- **A model that reads only text** is told each image was left out
-  (`projectImagesForTextModel`), in the one place dsh does it, before the
-  provider formats the request.
-- **The three formats:** Anthropic's and DeepSeek's `image` blocks, and
-  `image_url` parts with a `data:` URL for Chat Completions. An image in
-  an assistant message is refused, as dsh's adapters refuse it.
+On a fast disk a 3 MB photo adds about 15 ms to a prompt, and about 10 ms to
+each model call.
 
-**Departures, with reasons**
+**Setting up a lasting store** (`karaka-attachment-s3`, the `attachment-s3`
+row, Karaka's own). It speaks S3, so it works with Supabase Storage, AWS,
+MinIO and the like.
 
-- **No saving and no resizing.** dsh validates, shrinks and stores the
-  images it is given, and makes a smaller copy for each request. The
-  photos are the application's here, and resizing them would cost Karaka
-  CPU and memory per chat, so they go out as they are.
-- **The limits are the providers'.** dsh admits 20 MiB and 8192 px a side
-  because it can shrink them. Karaka's 7,500,000 bytes is 10 MB in base64,
-  Claude's limit for one image, and 8000 px is Claude's too. The cap of 20
-  images a chat is Karaka's own, since every image goes out with every
-  request and providers get stricter above 20. The 15 MiB a chat is dsh's
-  20 MiB bound on a request's images, before base64.
-- **Every call names the chat.** A dsh id is the hash of the bytes and
-  checks nobody. An application's id has an owner, so the application
-  checks each `lookup` and `read` against the chat. A request with images
-  and no session is refused.
-- **`lookup` takes ids.** In dsh, saving an image gives its reference.
-- **A deleted photo is a note, not a failure.** dsh fails the request when
-  an image is missing or no store is mounted. A user can delete a photo in
-  the application, and an old chat must still work, so the model reads
-  `[image no longer available; …]`. A block in the log whose reference can't
-  be read gives the same note.
-- **A temporary failure is retried.** dsh reads its own disk and has no
-  such failure. Karaka's `Unavailable` becomes a `TRANSPORT` failure,
-  which the retry plugin retries.
-- **Both notes say earlier replies may have seen the photo.** With only
-  "no longer available", Claude took back its own correct answers about a
-  photo deleted later in the chat.
-- **A photo that can't be read is a note too.** For any other failure, such
-  as the application refusing the photo, the model reads `[image could not be loaded this time; …]` and the reason goes to the log. Each request repeats the
-  whole chat, so failing on one photo would end every later turn.
-- **The registry reads the photos, not each adapter.** `ModelRegistry::get`
-  gives back each model wrapped in one that reads a request's photos first,
-  4 at a time and each id once. The agent loop and compaction didn't
-  change, and a request with no image goes straight through. dsh's
-  adapters each read their own, all at once.
-- **No text beside an image.** dsh writes `Image <id>; request preview
-  <w>x<h>px. It may be resized...` before each one
-  (`requestImageHandleText`), so a model can find the original with its
-  file tools. Karaka's image is the original, and no tool takes its id.
-  The two notes leave the id out for the same reason.
-- **Always inline.** dsh uploads to DeepSeek's Files API first and falls
-  back to base64.
-- **The DeepSeek row takes `input` as well as `inputModalities`,** its
-  name in dsh, so one key works for every row. Setting both is refused.
-- **An offloaded image on a text-only model** reads as offloaded, where
-  dsh's text-only note wins: Karaka writes the first while deriving the
-  history, before it knows the model.
-- **Images in tool results** still don't reach the model. A Karaka tool
-  result is text.
+- The bucket must exist. For Supabase it must allow PNG, JPEG, WebP and GIF,
+  up to `maxImageBytes`, and S3 access must be on in the storage settings.
+- Supabase's S3 keys reach every bucket of the project, so they belong only
+  on servers.
+- Supabase answers a read from a bucket that doesn't exist as if only the
+  photo were missing. A mistyped `bucket` shows in the log when a copy
+  fails, not when a read does.
+- While the store can't be reached, chats go on and copies are tried again.
+- Run against MinIO and Supabase's own storage server; a hosted Supabase
+  project and AWS haven't been tried.
 
-**What surprised me**
+**The crates**
 
-- **pi-ai says nearly every OpenAI model reads images.** dsh's source has
-  the fact for one model, in a test, but pi-ai 1.1.0's
-  `providers/data/openai.json`, the file the catalog was copied from,
-  records `input` for each. Of the 63 models copied, only
-  `deepseek-v4-pro`, `gpt-4` and `o3-mini` are text alone. Every id was
-  checked against that file, its window too.
-- **An image is several times the size of any other block,** so
-  `Block::Image` is boxed; without that every streamed chunk would carry
-  the space for one.
+- **`karaka-attachment`**, the contract: `ImageRef`, `SaveImage`,
+  `ImageLimits` with its checks and their messages, `Attachments` (`limits`,
+  `check`, `save`, `read`), `AttachmentBackup` for a lasting store, and
+  `attachment_key`.
+- **`karaka-attachment-local`**, the folder: `image.rs` checks a file,
+  `folder.rs` has the disk work, `store.rs` the port, `worker.rs` the
+  copying and clearing.
+- **`karaka-transport-http`**: `body.rs` reads large requests, `prompt.rs`
+  goes from a prompt's parts to the logged blocks. The browser chat's prompt
+  and steering use both.
+- **`karaka-model`**: `ModelRegistry::get` gives back each model wrapped in
+  one that reads a request's photos first, 4 at a time and each id once, so
+  the agent loop and compaction never handle bytes. `ModelInfo::reads_images`
+  says which models read images.
+- **`karaka-session`**: the image block, and `SessionLog::images`, the photos
+  the chat's next requests carry.
 
-**Tests**, 50 new
+**Where a photo is kept**
 
-- `karaka-attachment`, 8: the JSON both ways, malformed references, the
-  validity check, codes, the limits against their base64 sizes, and the
-  in-memory photos.
-- `karaka-model`, 18: `tests/images.rs` has every outcome of reading
-  photos, the bound of 4, order, one read per id, nothing before the first
-  poll, cancel on drop, and every other trait method passed on; the
-  catalog, `input`, and base64 are unit tests.
-- `karaka-session`, 8: the JSON both ways, malformed blocks, and what each
-  kind of image reads as, `image/offload` included.
-- `karaka-anthropic`, 7, and `karaka-openai`, 4: exact bodies with text
-  and images and with images alone, the cache marker, refusals, a text-only
-  Chat Completions body byte for byte, and one photo each through the
-  registry to a server on localhost.
-- One each in `karaka-agent-loop` (a photo reaches both steps of a turn
-  and the log has no bytes), `karaka-retry` (a temporary failure is
-  retried) and `karaka-token-meter` (an image's price is unchanged), and 2
-  in the binary's rows.
-- Changed: `blocks_a_model_cannot_read_are_left_out_of_the_history` uses a
-  file block, since images are no longer left out, and the registry's
-  tests tell models apart by provider name, since `get` wraps each one.
+Under one key on disk and in the lasting store, so an application can show
+the photo itself from what the log says: `<chat>/<hash>`.
 
-### Step B: the prompt, and the application's photos
+- `<hash>` is the reference's `attachmentId` without `sha256:`, 64 lower-case
+  hex digits.
+- `<chat>` is the chat's id in UTF-8. `A-Z`, `a-z`, `0-9`, `-` and `_` stay;
+  every other byte becomes `=` and its two upper-case hex digits.
 
-From the prompt admission of dsh v0.2.1-rc.2
-(`packages/api/session-controller/src/commands.ts:313-362`). The
-application's two calls are Karaka's own; `service-tokens.md`, "Images", is
-their contract.
+| Chat id | `<chat>` |
+| --- | --- |
+| `3f2a-Main_1` | `3f2a-Main_1` |
+| `user:42` | `user=3A42` |
+| `a/b c` | `a=2Fb=20c` |
+| `..` | `=2E=2E` |
+| `é=` | `=C3=A9=3D` |
 
-**What was built**
+It is percent-encoding with `=`, because Supabase refuses `%` in a key. No
+two chats share a key, and none is a path out of the folder. A chat whose id
+is over 255 bytes once written so can't have photos.
 
-- **The prompt part** (`karaka-transport-http`, `wire.rs`):
-  `{ "type": "image", "attachmentId" }`, strict.
-- **One admission** (`prompt.rs`, `ApplicationChats::admit_content`), used
-  by `prompt` and by the browser chat's `steer`, which dropped images
-  silently. A repeated request id is answered first. Then, only for a
-  message with images, in this order: nothing to read photos with; an
-  inline image; a model that reads only text, in dsh's words; too many in
-  the message; the lookup; each reference and its size; the chat's limits.
-  Every refusal is `session/attachment-invalid` and logs nothing.
-- **What a chat holds** (`karaka-session`, `SessionLog::images`): the
-  photos in the history the model sees, so none a compaction replaced or an
-  offload marked, and those in messages still on their way there, queued in
-  the inbox or taken by a step that hasn't logged them. A compaction can
-  run between those two, for as long as a model call.
-- **The chat's authority** (`karaka-server-auth`'s `ChatAuthority`, provided
-  by `karaka-delegated-access`): the newest live grant of the chat's owner,
-  whichever message it was for. The open turn's own request can't be used:
-  compaction reads photos as a turn starts, before its message is logged.
-  None for a worker's chat, an unowned one, or after a restart until the
-  next prompt.
-- **`karaka-attachment-application`**: `Attachments` over the application's
-  endpoint, given to the registry with `set_attachments`. A fresh `tools`
-  token per call, no redirects, 5 s to connect and 15 s for the whole call,
-  and bodies given up on as soon as they pass their limit. Its errors name
-  no token, grant or URL.
-- **The binary**: an `attachment-application` row, never mounted without
-  one, and only under `serve`, as `delegated-access` is. It is refused at
-  load without that application's delegated-access row and `publicKeys`.
+**What is checked**
 
-**The limits and the lock.** `prompt` and `steer` each run under the chat's
-lock (`KarakaIdentity::with_chat_lock`), and hold it from before the
-duplicate check until the message is queued, the lookup included. So a
-second prompt counts the first one's images. dsh serializes image admission
-per agent the same way (`serializeImageAdmission`).
+- Base64 in its one canonical form, as dsh requires.
+- A whole PNG, JPEG, WebP or GIF: the signature, the size in the header, and
+  every block up to the end marker. The declared type must agree. Bytes after
+  the end are allowed, as some cameras write them.
+- The limits: 7,500,000 bytes and 8000 pixels a side for an image, 20 images
+  in a message, 20 images and 15,728,640 bytes in a chat. The first two are
+  Claude's for one image, 10 MB of it in base64. The last is dsh's 20 MiB of
+  base64 for a request's images.
+- The width and height are those a viewer shows, EXIF orientation applied, as
+  dsh reports them.
+
+A refusal is `session/attachment-invalid`, a 400 whose message says why. The
+chat API gives it the code `BAD_REQUEST`, one of those the SDK knows.
+
+**The folder**
+
+- Files are 0600 in folders of 0700, written under `.tmp`, synced, then
+  renamed. Reading checks the size and the digest.
+- `<hash>.saved` beside a photo means the lasting store has it. It is written
+  only after the copy succeeded, so a photo without one still needs copying:
+  one saved just before a crash, by another runtime on the same folder, or
+  before there was a lasting store. The folder is searched for them at the
+  start and every 5 minutes.
+- Two photos are copied at once. One that fails is tried again after 1 s,
+  then twice as long each time, up to 5 minutes, until it works. Failures are
+  logged once in 5 minutes.
+- Once an hour, photos the lasting store has are deleted if unused for
+  `maxAgeDays` (7), then the least recently used until all fit in `maxBytes`
+  (5 GB). Reading a photo renews its time, once an hour at most.
+- A photo the disk doesn't have, or has damaged, is read from the lasting
+  store, checked, and kept again. Fetching is given 15 s, then the model call
+  fails as a request that may be retried.
+- A folder that can't be used doesn't stop the runtime. Saving a photo then
+  fails with a 503 and a line in the log.
+
+**How large a request may be**
+
+- A request without photos has the limits it had: 256,000 bytes from a
+  browser, `maxBodyBytes` (1 MiB) over `/v1`. A prompt's photos come on top:
+  as much base64 as the limits allow one message, 20,971,600 characters by
+  default. The rest of the request still has to fit the ordinary limit.
+- A larger one is a 413 that says how much a message's images can add up to.
+  Its sender is read, and dropped, for up to 10 s more, or it would see a
+  broken connection instead of the answer.
+- The credential is verified before any of it is read.
+- Past 1 MiB a request needs one of 4 places, shared by every route. Without
+  one it isn't read any further, so its sender waits too. The place is held
+  until the photos are saved and out of memory, the application's admission
+  included, and given back whatever happens. A sender that stalls for 15 s or
+  takes over 2 minutes loses it, with a 408. One that disconnects loses it at
+  once; if it was still waiting for a place, when its turn comes.
+- The base64 is copied once, by the JSON parser, and decoded in place.
+
+**What follows dsh**
+
+- The photo comes in the message, is saved before it is logged, and is named
+  by its hash. A repeated request id is answered first, with nothing saved.
+- The reference, field for field, with unknown fields kept, and dsh's error
+  codes.
+- The order of admission: the model, then the images, serialized per chat
+  (`serializeImageAdmission`), so two prompts at once can't pass a chat's
+  limits together.
+- The folder's place, `attachments/v1` in the harness home, the display
+  name's cleaning, and mounting without a row.
+- Which models read images (`inputModalities`), `image/offload` marks, and
+  the note a model that reads only text gets in place of an image.
+- The providers' three formats, always inline.
 
 **Departures, with reasons**
 
-- **A refused image says why.** Karaka's `exposeError` answers every bad
-  request with `Invalid request`. The user has to know which limit an image
-  passed, so `session/attachment-invalid` alone shows its message: with
-  `BAD_REQUEST` on the chat API, whose codes the SDK fixes, and with its own
-  code and a 400 on the browser routes, where delegated access gave a 503
-  and `The assistant is temporarily unavailable.`
-- **A failed lookup isn't the user's fault.** dsh gives every attachment
-  error the one code. Here a temporary failure is
-  `session/attachment-unavailable`, a 503, and a wrong or refused answer is
-  a server error, logged and not explained.
-- **A model with no facts reads only text.** dsh refuses only when
-  `inputModalities` is known. Step A made not knowing a no, so the prompt is
-  refused rather than the image dropped later.
-- **An inline image is refused by name.** The SDK's old part still parses,
-  since `Invalid request` wouldn't say what to send instead.
-- **A steer checks its turn twice.** The turn may end during the lookup. The
-  prompt then starts a turn of its own, which looks its images up again.
-- **The reference is trimmed.** Fields the contract doesn't name are dropped,
-  so nothing an application adds, such as a signed URL, is kept in a log
-  that browsers read.
-- **The bytes say what they are.** The type sent to the provider is read
-  from the photo's signature, not from the reference: a provider refuses an
-  image that isn't what it is told. dsh decodes the whole image.
+- **No resizing and no decoding.** dsh decodes each image with sharp, stores
+  a smaller copy, and makes another for each request. That costs a native
+  library, and CPU and memory per photo. Karaka sends the photo as it is, so
+  its limits are the providers' own, stricter than dsh's 20 MiB and 8192
+  pixels. A photo cut short is refused; one damaged inside isn't noticed.
+- **A lasting store, and clearing.** dsh keeps images on local disk for ever.
+  An application has to show its users' photos, and a server's disk is small
+  and may be replaced.
+- **Photos are kept per chat,** so an application can find and delete a
+  chat's. dsh keeps one pool for the whole installation. Images that dsh saved
+  in the same harness home aren't found.
+- **Everything that needs no chat is checked before the application is
+  asked.** Its admission may count the user's message, which a bad photo
+  shouldn't spend.
+- **Limits per chat.** dsh takes old images out as a chat grows. Every image
+  goes out with every request, and providers get stricter above 20.
+- **A model with no facts reads only text.** dsh refuses an image only when
+  the model is known not to read them.
+- **A photo that can't be saved is a 503,** `session/attachment-unavailable`,
+  since it isn't the user's doing. dsh calls it invalid too.
+- **An image of another type says which it may be.** The SDK's schema refuses
+  it as `Invalid request`, and phones do send HEIC.
+- **A photo that is gone or damaged is a note, not a failure.** dsh fails the
+  request. Every request repeats the whole chat, so one lost photo would end
+  every later turn. The model reads `[image no longer available; earlier
+  replies in this chat may have seen it]`, or `[image could not be loaded
+  this time; …]`. Without the second half, Claude took back its own correct
+  answers about a photo.
+- **No text beside an image.** dsh writes each one's id and size before it,
+  so a model can find the original with its file tools. No tool here takes
+  the id.
+- **The DeepSeek row takes `input` as well as `inputModalities`,** so one key
+  works for every row. Setting both is refused.
+- **An offloaded image on a text-only model** reads as offloaded, where dsh's
+  text-only note wins.
+- **Some of dsh's keys are refused:** `dshHome`, whose place `path` takes;
+  `maxImagePixels` and `maxMessageImageBytes`, which the limits here imply;
+  and those of the resizing.
 
 **What surprised me**
 
 - **A claimed message is in neither place.** A step takes its input out of
   the inbox, then runs the pre-step hooks, compaction among them, then logs
-  it. Counting the history and the inbox alone would have let a second
-  prompt past the limit in that window.
+  it. Counting the history and the inbox alone would let a second prompt past
+  a chat's limit in that window, so `SessionLog::images` counts these too.
+- **pi-ai says nearly every OpenAI model reads images.** Of the 63 models
+  copied from its catalog, only `deepseek-v4-pro`, `gpt-4` and `o3-mini` are
+  text alone.
+- **Small JSON values take many times their size in memory.** A 20 MB list of
+  zeros would take hundreds of megabytes once parsed, so a large request is
+  measured before it is parsed: only its long strings may pass the ordinary
+  limit.
 
-**Tests**, 32 new
+**Tests**
 
-- `karaka-attachment-application`, 11: both calls as the application checks
-  them, every status, redirects, broken and silent connections, bodies over
-  the limit with and without a length, wrong lookups, each signature, no
-  request without a grant, and no secret in any error; and the row's config.
-- `karaka-transport-http`, 11: `tests/images.rs` has the logged blocks, the
-  order of the refusals, each limit, a chat's limit across a compaction, two
-  prompts at once, and text prompts looking nothing up; and the wire.
-- `karaka-delegated-access`, 5: steering with an image, refused, repeated,
-  and with its turn over; and the grant choice. They run on
-  `karaka-transport-http`'s test runtime.
-- `karaka-session`, 2, and `karaka-attachment`, 1.
-- The binary, 2: the row, and
-  `the_browser_chat_sends_the_applications_photo`, end to end.
-- Changed: `each_internal_code_is_exposed_without_its_message` leaves out
-  `session/attachment-invalid`, the one code whose message is now shown, and
-  `mistakes_are_said_with_where_they_are` lists the new row.
+- `karaka-attachment`: the reference's JSON, the key rule, each limit and its
+  message, the bound on a message's base64, the codes.
+- `karaka-attachment-local`: each format whole, cut at every byte and with
+  every byte changed; saving, reading and permissions; a file without a
+  marker and a temporary file left behind; a store that fails, hangs or never
+  answers; two stores on one folder; clearing by age and by size, which never
+  takes an uncopied photo; and reading while a photo is cleared.
+- `karaka-transport-http`: what is logged, each refusal, a chat's limit across
+  a compaction and with two prompts at once, and the size, the 4 places and
+  the slow senders of large requests.
+- `karaka-delegated-access`: what the application is sent, that a refused
+  photo never reaches it, and steering.
+- `karaka-model`, `karaka-session`, `karaka-anthropic`, `karaka-openai`,
+  `karaka-agent-loop`, `karaka-retry` and `karaka-token-meter`: from a logged
+  reference to the exact provider body, and every way a photo can fail to
+  load.
+- The binary: `a_photo_goes_from_a_prompt_to_the_model_and_the_log`, end to
+  end, and the row with and without a lasting store.

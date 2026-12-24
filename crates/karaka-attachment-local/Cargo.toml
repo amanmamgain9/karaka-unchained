@@ -1,0 +1,28 @@
+[package]
+name = "karaka-attachment-local"
+description = "The photos in chats, kept on local disk, with a lasting copy made in the background"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The port this implements, and the one its lasting copy goes to.
+karaka-attachment.workspace = true
+# A temporary file's random name.
+karaka-jws.workspace = true
+karaka-kernel.workspace = true
+# The registry whose models read photos through it.
+karaka-model.workspace = true
+# SHA-256; already in the tree through rustls.
+ring = "0.17"
+# The row's config.
+serde_json.workspace = true
+# File work runs on Tokio's blocking pool, and one task copies and clears.
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+bytes.workspace = true
+# A paused clock, for the waits between copies.
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time", "test-util"] }

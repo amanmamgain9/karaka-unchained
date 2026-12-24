@@ -9,7 +9,6 @@ use std::sync::Arc;
 use bytes::Bytes;
 use http::header::{AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_TYPE};
 use http::{HeaderValue, Method, StatusCode};
-use http_body_util::BodyExt;
 use karaka_agent::ModelSelection;
 use karaka_identity::{ApplicationId, ApplicationOwner, TenantId, UserId};
 use karaka_server_auth::ServerAuth;
@@ -19,6 +18,7 @@ use karaka_user_questions::{AskUserQuestionAnswer, AskUserQuestionAnswerItem};
 use karaka_webserver::{Request, Response, body, pathname};
 use serde_json::{Value, json};
 
+use crate::body::RequestBody;
 use crate::controller::{Address, ApplicationChats, Follow, FollowFrame};
 use crate::error::{AppError, expose};
 use crate::hub::Hub;
@@ -54,35 +54,6 @@ fn error_response(error: &AppError) -> Response {
         exposed.status,
         &json!({ "code": exposed.code, "message": exposed.message }),
     )
-}
-
-/// The body as one JSON object, at most `max` bytes. (Karaka:
-/// `readObject`.)
-pub(crate) async fn read_object<B>(body: B, max: usize) -> Result<Value, AppError>
-where
-    B: http_body::Body<Data = Bytes> + Unpin,
-    B::Error: std::fmt::Display,
-{
-    let mut body = body;
-    let mut bytes: Vec<u8> = Vec::new();
-    while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|error| AppError::internal(error.to_string()))?;
-        if let Ok(data) = frame.into_data() {
-            if bytes.len() + data.len() > max {
-                return Err(AppError::bad_request(format!(
-                    "request body exceeds {max} bytes"
-                )));
-            }
-            bytes.extend_from_slice(&data);
-        }
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    let parsed: Value =
-        serde_json::from_str(&text).map_err(|error| AppError::bad_request(error.to_string()))?;
-    if !parsed.is_object() {
-        return Err(AppError::bad_request("request body must be an object"));
-    }
-    Ok(parsed)
 }
 
 /// `decodeURIComponent`: every `%XX` decoded, the result UTF-8.
@@ -170,7 +141,8 @@ impl Routes {
         }
         let max = self.max_body_bytes;
         if method == Method::POST && relative == "/chats" {
-            let body = CreateChat::parse(&read_object(request.into_body(), max).await?)?;
+            let body = chats.read_object(request.into_body(), max, false).await?;
+            let body = CreateChat::parse(&body.value)?;
             let address = Address::new(
                 SessionId::new(&body.chat_id),
                 owner(application, &body.identity),
@@ -193,14 +165,17 @@ impl Routes {
         };
         let chat_id = decode_uri_component(&chat)?;
         let chat = SessionId::new(&chat_id);
-        let object = read_object(request.into_body(), max).await?;
+        let photos = operation == "messages";
+        let RequestBody {
+            value: object,
+            room,
+        } = chats.read_object(request.into_body(), max, photos).await?;
         match operation.as_str() {
             "messages" => {
-                let body = Prompt::parse(&object)?;
+                let body = Prompt::parse(object)?;
                 let address = Address::new(chat, owner(application, &body.identity));
-                let result = chats
-                    .prompt(&address, &body.request_id, &body.content)
-                    .await?;
+                let content = chats.check_content(body.content, room).await?;
+                let result = chats.prompt(&address, &body.request_id, &content).await?;
                 Ok(json_response(
                     202,
                     &json!({

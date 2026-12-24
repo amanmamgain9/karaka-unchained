@@ -7,16 +7,14 @@
 //! `Invalid request`, as a `ZodError` is exposed, so the checks only need
 //! to agree on what passes.
 
+use karaka_attachment::ImageMediaType;
 use karaka_session::Entry;
 use serde_json::{Map, Value, json};
 
-use crate::error::AppError;
+use crate::error::{ATTACHMENT_INVALID, AppError};
 
 /// The default route prefix. (sdk: `KARAKA_APPLICATION_API_PATH`.)
 pub const KARAKA_APPLICATION_API_PATH: &str = "/v1";
-
-/// The types an inline image may have. (sdk: `ApplicationChatContentSchema`.)
-const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 fn invalid() -> AppError {
     AppError::bad_request("request body does not match its schema")
@@ -92,43 +90,72 @@ impl CreateChat {
     }
 }
 
-/// One part of a prompt. (sdk: `ApplicationChatContentSchema`, whose image
-/// is the inline one.)
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One part of a prompt. (sdk: `ApplicationChatContentSchema`.)
+#[derive(Clone, PartialEq, Eq)]
 pub enum Content {
     Text(String),
-    /// `{ type: "image", attachmentId }`: a photo the application stores, by
-    /// the application's id. (Karaka's own.)
+    /// `{ type: "image", mediaType, data, name? }`: a photo in base64, not
+    /// checked yet.
     Image {
-        attachment_id: String,
+        media_type: ImageMediaType,
+        data: String,
+        name: Option<String>,
     },
-    /// `{ type: "image", mediaType, data, name? }`: the photo itself, as the
-    /// SDK sends it. It still parses, so that its sender is told what to
-    /// send instead rather than `Invalid request`; the bytes aren't kept.
-    InlineImage,
+}
+
+/// Says how long a photo's text is, so a logged prompt doesn't hold one.
+impl std::fmt::Debug for Content {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) => f.debug_tuple("Text").field(text).finish(),
+            Self::Image {
+                media_type, data, ..
+            } => write!(f, "Image({media_type:?}, {} characters)", data.len()),
+        }
+    }
 }
 
 impl Content {
-    fn parse(value: &Value) -> Result<Self, AppError> {
+    /// A prompt's `content`, taken apart rather than copied, since it may
+    /// hold photos.
+    ///
+    /// # Errors
+    ///
+    /// The schema refuses it, or it has an image of another type, in the
+    /// schema too, whose sender is told which types it may be.
+    pub fn parse_list(content: Value) -> Result<Vec<Self>, AppError> {
+        match content {
+            Value::Array(parts) if !parts.is_empty() => {
+                parts.into_iter().map(Self::parse).collect()
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    fn parse(mut value: Value) -> Result<Self, AppError> {
         match value.get("type").and_then(Value::as_str) {
             Some("text") => {
-                let map = strict(value, &["type", "text"])?;
+                let map = strict(&value, &["type", "text"])?;
                 Ok(Self::Text(text(map, "text")?))
             }
-            Some("image") if value.get("attachmentId").is_some() => {
-                let map = strict(value, &["type", "attachmentId"])?;
-                Ok(Self::Image {
-                    attachment_id: text(map, "attachmentId")?,
-                })
-            }
             Some("image") => {
-                let map = strict(value, &["type", "mediaType", "data", "name"])?;
-                if !IMAGE_TYPES.contains(&text(map, "mediaType")?.as_str()) {
-                    return Err(invalid());
+                let map = strict(&value, &["type", "mediaType", "data", "name"])?;
+                let media_type =
+                    ImageMediaType::parse(&text(map, "mediaType")?).ok_or_else(|| {
+                        AppError::coded(
+                            ATTACHMENT_INVALID,
+                            "An image must be a PNG, JPEG, WebP or GIF.",
+                        )
+                    })?;
+                let name = optional_text(map, "name")?;
+                match value["data"].take() {
+                    Value::String(data) if !data.is_empty() => Ok(Self::Image {
+                        media_type,
+                        data,
+                        name,
+                    }),
+                    _ => Err(invalid()),
                 }
-                text(map, "data")?;
-                optional_text(map, "name")?;
-                Ok(Self::InlineImage)
             }
             _ => Err(invalid()),
         }
@@ -146,20 +173,13 @@ pub struct Prompt {
 impl Prompt {
     /// # Errors
     ///
-    /// The schema refuses it.
-    pub fn parse(value: &Value) -> Result<Self, AppError> {
-        let map = strict(value, &keys(&["requestId", "content"]))?;
-        let content = match map.get("content") {
-            Some(Value::Array(parts)) if !parts.is_empty() => parts
-                .iter()
-                .map(Content::parse)
-                .collect::<Result<Vec<_>, _>>()?,
-            _ => return Err(invalid()),
-        };
+    /// Those of [`Content::parse_list`].
+    pub fn parse(mut value: Value) -> Result<Self, AppError> {
+        let map = strict(&value, &keys(&["requestId", "content"]))?;
         Ok(Self {
             identity: identity(map)?,
             request_id: text(map, "requestId")?,
-            content,
+            content: Content::parse_list(value["content"].take())?,
         })
     }
 }
